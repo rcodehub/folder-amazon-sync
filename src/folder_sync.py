@@ -1461,7 +1461,7 @@ def amazon_login() -> int:
     print(
         "Amazon device login\n\n"
         "1. Open this address in a browser (a private window is fine) and sign in with the\n"
-        "   Amazon account of the Echo Show, including the second factor if asked:\n\n"
+        "   Amazon account to back up to, including the second factor if asked:\n\n"
         f"{device_login_url(tld, serial, code_verifier)}\n\n"
         f"2. Amazon then shows an error page (\"page not found\") at https://www.amazon.{tld}/ap/maplanding?...\n"
         "   That is expected. Copy the complete address from the address bar.\n"
