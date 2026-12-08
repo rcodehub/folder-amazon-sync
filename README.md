@@ -2,7 +2,15 @@
 
 One-way sync from one or more [Immich](https://immich.app) albums into an **album** in [Amazon Photos](https://www.amazon.de/photos), with amazon.de as the default region.
 
-This is a fork of [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync) (MIT, based on commit `6d95d8c`). It was built for the same purpose: show self-hosted Immich photos on an **Amazon Echo Show**, which only accepts Amazon Photos as a photo source. Changes compared to upstream:
+**This repository (rcodehub/immich-amazon-sync) combines the work of several forks** of [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync):
+
+| Source | What it contributed |
+|--------|---------------------|
+| [airbone42/immich-amazon-sync](https://github.com/airbone42/immich-amazon-sync) | Immich 3.x support, sync into an Amazon Photos album, device login, gzip reply fix, hardened image |
+| [alandtse/immich-amazon-sync](https://github.com/alandtse/immich-amazon-sync) | `accumulate` mode with optional pruning, 25-item album batches, gzip/deflate decoding |
+| This fork | RAW/archive/tag filters, `IMMICH_ALBUMS=*`, reading originals from a local mount, an upload time window, retries with backoff, storage usage in the log, Unraid template and published image. These features were inspired by [thedavidweng/immich-amazon-sync](https://github.com/thedavidweng/immich-amazon-sync) (a separate Go rewrite) and written from scratch here; no code was copied from it. |
+
+The text below comes from the airbone42/alandtse forks. Their work was based on vanessa's commit `6d95d8c` and built for the same purpose: show self-hosted Immich photos on an **Amazon Echo Show**, which only accepts Amazon Photos as a photo source. Changes compared to upstream:
 
 - Works with **Immich ≥ 3.2**: album contents come from `POST /api/search/metadata` with cursor pagination. Upstream relies on `GET /api/albums/{id}` → `assets`, which Immich 3.x no longer returns.
 - Configurable region (default **Germany / amazon.de**), with the upload host and cookie names derived from it.
@@ -38,6 +46,36 @@ Accumulation pruning is disabled by default (`PRUNE_MODE=none`). Optional polici
 
 Active source-album assets are never pruned. If they alone exceed `PRUNE_MAX_COUNT`, the cap cannot be met; the tool warns and preserves them. Pruning uses the same incomplete-data guard, dry-run behavior and deletion brake as mirror mode; any sync error also blocks pruning for that run. When the brake blocks a prune run, the tool exits with code 2 and retains all candidates for a later run. `PRUNE_MODE` requires `SYNC_MODE=accumulate`; count and age values must be supplied when their policy is selected. `AP_DELETE_MODE=trash` moves pruned nodes to Amazon trash; `album_only` only removes them from the target album.
 
+## Extra features in this fork
+
+All of these are off unless you set them, so an existing setup behaves exactly as before.
+
+- **Skip camera RAW files** with `SKIP_RAW=true` (`.dng`, `.cr2`, `.nef`, `.arw`, … ; the Echo Show cannot display them).
+- **Leave out archived photos** with `INCLUDE_ARCHIVED=false`.
+- **Leave out tagged photos** with `EXCLUDED_TAGS=Private,People/Kids`. Use the tag name, its full path or its ID. The API key then also needs `tag.read`. An unknown or ambiguous tag stops the run before anything is uploaded.
+- Filters only decide what gets **uploaded**. A photo that a filter leaves out still counts as being in its album, so it is never deleted from Amazon because of a filter. Remove it from the Immich album if you want it gone.
+- **All albums**: `IMMICH_ALBUMS=*` syncs every album the API key can read.
+- **Read originals from disk** instead of downloading them from Immich, which helps when both run on the same server (e.g. Unraid). Mount Immich's upload folder read-only and map Immich's path to it: `DIRECT_ROOTS=/data=/immich` (Immich path `=` path in this container; separate several with commas). Every file is checked against Immich's SHA-1 checksum. Anything missing, unreadable or different is downloaded through the API instead; a symlink that points outside the mount is refused. The mounted files are never changed.
+- **Upload window**: `TRANSFER_WINDOW=23:00-06:00` only starts uploads inside that daily window (it may cross midnight), in `TRANSFER_TIMEZONE` (falls back to `TZ`, then UTC). Outside the window, new photos are deferred to a later run; album updates and deletions still happen.
+- **Retries**: Amazon reads and album/trash updates are retried on HTTP 429/5xx with exponential backoff (honouring `Retry-After`, at most 60 s per wait), up to `AMAZON_MAX_RETRIES` times (default 3). Uploads and album creation are never repeated automatically.
+- **Storage usage**: every run ends with a log line showing how much Amazon reports as used for photos and videos.
+
+## Unraid
+
+A ready-made template is in [`unraid/immich-amazon-sync.xml`](unraid/immich-amazon-sync.xml). It uses the image `ghcr.io/rcodehub/immich-amazon-sync:main`, built by GitHub Actions on every push to `main`.
+
+1. Copy the XML to `/boot/config/plugins/dockerMan/templates-user/` on the Unraid flash drive, then go to **Docker → Add Container** and pick it from the template list.
+2. Fill in the Immich URL, API key, album names, `AP_TLD` (`com` for amazon.com) and the Amazon cookies. Keep `DRY_RUN=true` for the first start and check the log.
+3. The template runs the container as `99:100` (Unraid's `nobody:users`) through **Extra Parameters**, so your shares are readable without changing ownership. Create the appdata folder with that owner before the first start, otherwise Docker creates it as root and the state file cannot be written:
+
+   ```bash
+   mkdir -p /mnt/user/appdata/immich-amazon-sync
+   chown 99:100 /mnt/user/appdata/immich-amazon-sync
+   chmod 700 /mnt/user/appdata/immich-amazon-sync
+   ```
+4. Optional: map your Immich upload share (read-only) to `/immich` and set `DIRECT_ROOTS` to `<path Immich reports>=/immich`, e.g. `/data=/immich` for current Immich versions or `/usr/src/app/upload=/immich` for older ones.
+5. For the device login, open the container console (or `docker exec -it immich-amazon-sync python3 /app/immich_sync.py amazon-login`) once.
+
 ## Requirements
 
 - Immich **3.2 or newer** (cursor-based search). Older versions are detected, and the run aborts with an error.
@@ -50,7 +88,7 @@ Active source-album assets are never pruned. If they alone exceed `PRUNE_MAX_COU
 
 ### 1. Build the image locally
 
-The image is built from this repository. Do not pull it from a third-party registry.
+Either use the image this repository publishes (`ghcr.io/rcodehub/immich-amazon-sync:main`) or build it yourself:
 
 ```bash
 git clone <your fork of this repo> immich-amazon-sync
@@ -69,6 +107,7 @@ In Immich, go to **Account Settings → API Keys → New API Key**. Do not grant
 | `album.read`     | `GET /api/albums`, `GET /api/albums/{id}` (`assetCount`)  |
 | `asset.read`     | `POST /api/search/metadata`                               |
 | `asset.download` | `GET /api/assets/{id}/original`                           |
+| `tag.read`       | Only with `EXCLUDED_TAGS`: `GET /api/tags`                |
 
 `GET /api/server/version` (the version check) is public.
 
@@ -223,7 +262,7 @@ Without Swarm, Compose bind-mounts the secret files, so they must be readable by
 |----------|-------------|---------|
 | `IMMICH_URL` | Immich server URL (without `/api`) | - |
 | `IMMICH_API_KEY` | Immich API key (`album.read`, `asset.read`, `asset.download`) | - |
-| `IMMICH_ALBUMS` | Comma-separated Immich album names (exact match, must be unique) | - |
+| `IMMICH_ALBUMS` | Comma-separated Immich album names (exact match, must be unique), or `*` for every album | - |
 | `AP_ALBUM_NAME` | Target album in Amazon Photos (created if missing) | - |
 | `AP_TLD` | Amazon marketplace TLD (`de`, `com`, `co.uk`, …) | `de` |
 | `AP_SESSION_ID` | `session-id` cookie (not needed with the device login) | - |
@@ -242,6 +281,13 @@ Without Swarm, Compose bind-mounts the secret files, so they must be readable by
 | `MAX_DELETE_COUNT` | Deletion brake: maximum number of assets deleted per run | `50` |
 | `SYNC_TYPES` | `IMAGE` or `IMAGE,VIDEO` | `IMAGE` |
 | `MAX_FILE_MB` | Larger files are skipped (logged, retried next run) | `200` |
+| `SKIP_RAW` | Do not upload camera RAW files | `false` |
+| `INCLUDE_ARCHIVED` | Upload archived photos that are in the album | `true` |
+| `EXCLUDED_TAGS` | Comma-separated Immich tags (name, `Parent/Child` path or ID) not to upload | - |
+| `DIRECT_ROOTS` | `immich_path=local_path[,…]`: read originals from a read-only mount | - |
+| `TRANSFER_WINDOW` | Daily upload window, e.g. `23:00-06:00` | always |
+| `TRANSFER_TIMEZONE` | IANA time zone for the window | `TZ`, else `UTC` |
+| `AMAZON_MAX_RETRIES` | Retries for Amazon reads and album/trash updates (0–10) | `3` |
 | `HEALTHCHECK_URL` | `GET` after every fully successful run (never logged) | - |
 | `SYNC_INTERVAL_HOURS` | Hours between runs | `6` |
 | `RUN_ONCE` | Run a single sync and exit (container entrypoint) | `false` |
@@ -325,9 +371,9 @@ Changing `SYNC_TYPES` does not delete anything: only assets that left all Immich
   - EU upload host: `https://content-eu.drive.amazonaws.com/cdproxy/nodes`. North America: `content-na`.
   - Album: `POST /drive/v1/nodes` `{"kind": "VISUAL_COLLECTION", "name": …}`.
   - Add/remove: `PATCH /drive/v1/nodes/{albumId}/children` `{"op": "add" | "remove", "value": [nodeIds]}`.
-  - Trash: `PATCH /drive/v1/trash` `{"op": "add", "value": [nodeIds], …}`, batched 50 at a time.
+  - Trash: `PATCH /drive/v1/trash` `{"op": "add", "value": [nodeIds], …}`, batched 25 at a time (Amazon's limit).
   - The library uploads to a folder via `parentNodeId`, with no way to upload into an album. Albums are collections, not parents.
 
 ## License
 
-MIT, see [LICENSE](LICENSE) (unchanged from upstream [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync)).
+MIT, see [LICENSE](LICENSE) (unchanged from upstream [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync)). thedavidweng/immich-amazon-sync is AGPL-3.0; none of its code is included here.

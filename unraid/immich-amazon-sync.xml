@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>immich-amazon-sync</Name>
+  <Repository>ghcr.io/rcodehub/immich-amazon-sync:main</Repository>
+  <Registry>https://github.com/rcodehub/immich-amazon-sync/pkgs/container/immich-amazon-sync</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/rcodehub/immich-amazon-sync/issues</Support>
+  <Project>https://github.com/rcodehub/immich-amazon-sync</Project>
+  <Overview>One-way sync from Immich albums into an Amazon Photos album, e.g. for an Echo Show slideshow. Start with DRY_RUN=true and check the log before turning it off. Amazon Photos has no public API; this uses the web app's endpoints and may break.</Overview>
+  <Category>Backup: MediaApp:Photos</Category>
+  <WebUI/>
+  <ExtraParams>--user 99:100</ExtraParams>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/immich-amazon-sync" Mode="rw" Description="State file, log and device login." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/immich-amazon-sync</Config>
+  <Config Name="Immich originals (optional, read-only)" Target="/immich" Default="" Mode="ro" Description="Your Immich upload share. Used only together with DIRECT_ROOTS." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="IMMICH_URL" Target="IMMICH_URL" Default="http://192.168.1.10:2283" Description="Immich server URL, without /api." Type="Variable" Display="always" Required="true" Mask="false">http://192.168.1.10:2283</Config>
+  <Config Name="IMMICH_API_KEY" Target="IMMICH_API_KEY" Default="" Description="API key with album.read, asset.read, asset.download (+ tag.read for EXCLUDED_TAGS)." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="IMMICH_ALBUMS" Target="IMMICH_ALBUMS" Default="" Description="Comma-separated album names, or * for every album." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="AP_TLD" Target="AP_TLD" Default="com" Description="Amazon marketplace: com, de, co.uk, ca, fr, it, es ..." Type="Variable" Display="always" Required="true" Mask="false">com</Config>
+  <Config Name="AP_ALBUM_NAME" Target="AP_ALBUM_NAME" Default="Echo Show" Description="Amazon Photos album that receives the photos (created if missing)." Type="Variable" Display="always" Required="true" Mask="false">Echo Show</Config>
+  <Config Name="AP_SESSION_ID" Target="AP_SESSION_ID" Default="" Description="session-id cookie. Leave empty after using the device login." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="AP_UBID_VALUE" Target="AP_UBID_VALUE" Default="" Description="ubid-main cookie (amazon.com) or regional equivalent." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="AP_AT_VALUE" Target="AP_AT_VALUE" Default="" Description="at-main cookie (amazon.com) or regional equivalent." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="DRY_RUN" Target="DRY_RUN" Default="true|false" Description="true = only log what would happen." Type="Variable" Display="always" Required="true" Mask="false">true</Config>
+  <Config Name="SYNC_MODE" Target="SYNC_MODE" Default="accumulate|mirror" Description="accumulate keeps photos on Amazon after they leave Immich; mirror removes them." Type="Variable" Display="always" Required="true" Mask="false">accumulate</Config>
+  <Config Name="AP_DELETE_MODE" Target="AP_DELETE_MODE" Default="trash|album_only" Description="What removal means: move to Amazon trash, or only take out of the album." Type="Variable" Display="always" Required="false" Mask="false">trash</Config>
+  <Config Name="SYNC_INTERVAL_HOURS" Target="SYNC_INTERVAL_HOURS" Default="6" Description="Hours between runs." Type="Variable" Display="always" Required="true" Mask="false">6</Config>
+  <Config Name="SYNC_TYPES" Target="SYNC_TYPES" Default="IMAGE|IMAGE,VIDEO" Description="Media types to upload." Type="Variable" Display="advanced" Required="false" Mask="false">IMAGE</Config>
+  <Config Name="SKIP_RAW" Target="SKIP_RAW" Default="false|true" Description="Do not upload camera RAW files." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="INCLUDE_ARCHIVED" Target="INCLUDE_ARCHIVED" Default="true|false" Description="Upload archived photos that are in the album." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="EXCLUDED_TAGS" Target="EXCLUDED_TAGS" Default="" Description="Comma-separated Immich tags not to upload (name, Parent/Child or ID)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="DIRECT_ROOTS" Target="DIRECT_ROOTS" Default="" Description="Read originals from the /immich mount: Immich path=/immich, e.g. /data=/immich." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="TRANSFER_WINDOW" Target="TRANSFER_WINDOW" Default="" Description="Only upload in this daily window, e.g. 23:00-06:00. Uses the container TZ." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="MAX_FILE_MB" Target="MAX_FILE_MB" Default="200" Description="Larger files are skipped." Type="Variable" Display="advanced" Required="false" Mask="false">200</Config>
+  <Config Name="PRUNE_MODE" Target="PRUNE_MODE" Default="none|max_count|keep_recent|both" Description="Accumulate mode only: prune old retired photos." Type="Variable" Display="advanced" Required="false" Mask="false">none</Config>
+  <Config Name="MAX_DELETE_COUNT" Target="MAX_DELETE_COUNT" Default="50" Description="Deletion brake: max photos removed per run." Type="Variable" Display="advanced" Required="false" Mask="false">50</Config>
+  <Config Name="HEALTHCHECK_URL" Target="HEALTHCHECK_URL" Default="" Description="Pinged after every successful run (e.g. healthchecks.io)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+</Container>
