@@ -7,7 +7,7 @@
 <meta name="color-scheme" content="light dark">
 <!-- no nonce: ui-sdk then adopts constructed style sheets, which style-src 'self' allows -->
 <meta property="csp-nonce">
-<title>Immich → Amazon Photos</title>
+<title>Folder → Amazon Photos</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="{{ui}}/web.css">
 <link rel="stylesheet" href="/static/app.css">
@@ -17,7 +17,7 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <h1>Immich → Amazon Photos</h1>
+    <h1>Folder → Amazon Photos</h1>
     <p class="muted" id="state-line" aria-live="polite">Loading…</p>
   </div>
   <div class="actions">
@@ -106,7 +106,7 @@
         </ui-scroll-area-viewport>
         <ui-scroll-area-scrollbar orientation="vertical"><ui-scroll-area-thumb></ui-scroll-area-thumb></ui-scroll-area-scrollbar>
       </ui-scroll-area>
-      <p class="muted small">Last 300 lines of <code>immich-sync.log</code>. Secrets are masked.</p>
+      <p class="muted small">Last 300 lines of <code>folder-sync.log</code>. Secrets are masked.</p>
     </ui-tabs-panel>
     <ui-tabs-panel value="settings">
       <dl class="facts settings" id="settings"></dl>

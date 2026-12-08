@@ -24,7 +24,7 @@ import dashboard  # noqa: E402
 
 PASSWORD = "correct-horse-battery-staple"
 WEBHOOK = "w" * 40
-API_KEY = "immich-api-key-SECRET-1234567890"
+API_KEY = "ubid-cookie-SECRET-1234567890"
 COOKIE_AT = "Atza|cookie-at-SECRET-abcdef"
 
 # Fake sync: writes a status file and a log line containing secrets, then exits.
@@ -45,10 +45,10 @@ FAKE_SYNC = textwrap.dedent("""
           "started_at": "2026-01-01T00:00:00+00:00", "dry_run": os.environ.get("DRY_RUN") == "true",
           "progress": {"done": 3, "total": 10, "uploaded": 3, "skipped": 0, "errors": 0}}
     json.dump(st, open(os.path.join(d, "status.json"), "w"))
-    with open(os.path.join(d, "immich-sync.log"), "a") as log:
-        log.write("2026-01-01 00:00:01,000 [ERROR] boom x-api-key: " + os.environ.get("IMMICH_API_KEY", "") + "\\n")
+    with open(os.path.join(d, "folder-sync.log"), "a") as log:
+        log.write("2026-01-01 00:00:01,000 [ERROR] boom x-api-key: " + os.environ.get("AP_UBID_VALUE", "") + "\\n")
         log.write("2026-01-01 00:00:02,000 [INFO] cookie at-main=" + os.environ.get("AP_AT_VALUE", "") + "\\n")
-    print("secret in output " + os.environ.get("IMMICH_API_KEY", ""), flush=True)
+    print("secret in output " + os.environ.get("AP_UBID_VALUE", ""), flush=True)
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     st.update(state="finished", phase="done", exit_code=int(os.environ.get("FAKE_EXIT", "0")),
               finished_at="2026-01-01T00:01:00+00:00",
@@ -85,9 +85,8 @@ class DashboardCase(unittest.TestCase):
         script.write_text(FAKE_SYNC)
         env = {
             "STATE_DIR": str(self.state), "SYNC_INTERVAL_HOURS": "6",
-            "IMMICH_API_KEY": API_KEY, "AP_AT_VALUE": COOKIE_AT,
+            "AP_UBID_VALUE": API_KEY, "AP_AT_VALUE": COOKIE_AT,
             "AP_SESSION_ID": "session-SECRET-999", "HEALTHCHECK_URL": "https://hc-ping.com/SECRET-uuid",
-            "IMMICH_URL": "http://user:pw-SECRET@immich.lan:2283/api", "IMMICH_ALBUMS": "Family",
             "WEBHOOK_DEBOUNCE_SECONDS": "1", "FAKE_MARKER": self.marker, "PATH": os.environ.get("PATH", ""),
         }
         if self.password:
@@ -388,7 +387,7 @@ class TestStatusAndSecrets(DashboardCase):
         self.assertEqual(data["recent_errors"][0]["level"], "error")
         settings = {s["name"]: s["value"] for s in data["settings"]}
         self.assertEqual(settings["SYNC_MODE"], "accumulate")
-        self.assertEqual(settings["IMMICH_URL"], "http://immich.lan:2283")
+        self.assertEqual(settings["SOURCE_DIR"], "/photos")
         self.assertEqual(settings["HEALTHCHECK_URL"], "set")
         # the next scheduled run moved to one interval after this run
         self.assertGreater(dashboard._ts(data["next_run_at"]), time.time() + 6 * 3600 - 60)
@@ -443,11 +442,11 @@ class TestStatusAndSecrets(DashboardCase):
         status, headers, body = self.request("GET", "/metrics", self.basic())
         self.assertEqual(status, 200)
         text = body.decode()
-        self.assertIn("immich_sync_last_exit_code 2", text)
-        self.assertIn("immich_sync_last_run_uploaded 7", text)
-        self.assertIn("immich_sync_tracked_assets 99", text)
-        self.assertIn('immich_sync_amazon_storage_bytes{category="photo"} 2048', text)
-        self.assertIn("immich_sync_upload_window_open", text)
+        self.assertIn("folder_sync_last_exit_code 2", text)
+        self.assertIn("folder_sync_last_run_uploaded 7", text)
+        self.assertIn("folder_sync_tracked_assets 99", text)
+        self.assertIn('folder_sync_amazon_storage_bytes{category="photo"} 2048', text)
+        self.assertIn("folder_sync_upload_window_open", text)
 
 
 class TestMetricsOff(DashboardCase):
@@ -568,7 +567,7 @@ class TestProcessSigterm(unittest.TestCase):
         app.mkdir()
         shutil.copy(SRC / "dashboard.py", app / "dashboard.py")
         shutil.copytree(SRC / "static", app / "static", ignore=shutil.ignore_patterns("ui-sdk-web-*"))
-        (app / "immich_sync.py").write_text(FAKE_SYNC)
+        (app / "folder_sync.py").write_text(FAKE_SYNC)
         data = tmp / "data"
         data.mkdir()
         import socket
@@ -646,45 +645,45 @@ class TestConfig(unittest.TestCase):
     def test_recent_errors(self):
         lines = ["2026-01-01 00:00:00,1 [INFO] fine", "2026-01-01 00:00:01,1 [WARNING] careful",
                  "2026-01-01 00:00:02,1 [ERROR] broken"]
-        errors = dashboard.recent_errors(lines, ["Error: IMMICH_URL is not set"])
+        errors = dashboard.recent_errors(lines, ["Error: SOURCE_DIR must be an absolute path"])
         self.assertEqual([e["level"] for e in errors], ["error", "error", "warning"])
-        self.assertEqual(errors[0]["message"], "Error: IMMICH_URL is not set")
+        self.assertEqual(errors[0]["message"], "Error: SOURCE_DIR must be an absolute path")
 
 
 class TestSyncStatusFile(unittest.TestCase):
-    """The status helper added to immich_sync.py."""
+    """The status helper in folder_sync.py."""
 
     def test_status_update_writes_0600_and_throttles(self):
-        import immich_sync
-        with tempfile.TemporaryDirectory() as tmp, patch("immich_sync.STATE_DIR", Path(tmp)):
-            immich_sync._STATUS.clear()
-            immich_sync.status_update(force=True, state="running", pid=1)
+        import folder_sync
+        with tempfile.TemporaryDirectory() as tmp, patch("folder_sync.STATE_DIR", Path(tmp)):
+            folder_sync._STATUS.clear()
+            folder_sync.status_update(force=True, state="running", pid=1)
             path = Path(tmp) / "status.json"
             self.assertEqual(json.loads(path.read_text())["state"], "running")
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            immich_sync.status_update(progress={"done": 1})  # throttled: in memory only
+            folder_sync.status_update(progress={"done": 1})  # throttled: in memory only
             self.assertNotIn("progress", json.loads(path.read_text()))
-            immich_sync.status_update(force=True, state="finished")
+            folder_sync.status_update(force=True, state="finished")
             data = json.loads(path.read_text())
             self.assertEqual((data["state"], data["progress"], data["version"]), ("finished", {"done": 1}, 1))
             self.assertEqual([p.name for p in Path(tmp).iterdir()], ["status.json"])
 
     def test_status_update_never_raises(self):
-        import immich_sync
-        with patch("immich_sync.STATE_DIR", Path("/nonexistent/dir")):
-            immich_sync.status_update(force=True, state="running")
+        import folder_sync
+        with patch("folder_sync.STATE_DIR", Path("/nonexistent/dir")):
+            folder_sync.status_update(force=True, state="running")
 
     def test_main_writes_final_status(self):
-        import immich_sync
+        import folder_sync
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"IMMICH_URL": "http://immich:2283", "IMMICH_API_KEY": "k" * 20, "IMMICH_ALBUMS": "A",
+            env = {"SOURCE_DIR": os.path.join(tmp, "photos"),
                    "AP_ALBUM_NAME": "Echo", "AP_SESSION_ID": "s" * 10, "AP_UBID_VALUE": "u" * 10,
                    "AP_AT_VALUE": "a" * 10, "STATE_DIR": tmp, "DRY_RUN": "true"}
             with patch.dict(os.environ, env, clear=True), \
-                    patch("immich_sync.run", return_value=immich_sync.EXIT_DELETE_BLOCKED), \
+                    patch("folder_sync.run", return_value=folder_sync.EXIT_DELETE_BLOCKED), \
                     patch("sys.stdout", new=io.StringIO()):
-                code = immich_sync.main([])
-            self.assertEqual(code, immich_sync.EXIT_DELETE_BLOCKED)
+                code = folder_sync.main([])
+            self.assertEqual(code, folder_sync.EXIT_DELETE_BLOCKED)
             data = json.loads((Path(tmp) / "status.json").read_text())
             self.assertEqual((data["state"], data["exit_code"], data["dry_run"]), ("finished", 2, True))
 

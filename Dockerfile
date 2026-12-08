@@ -12,18 +12,20 @@ RUN apk upgrade --no-cache \
     && chmod 700 /data
 
 WORKDIR /app
-COPY src/immich_sync.py src/dashboard.py entrypoint.sh ./
+COPY src/folder_sync.py src/dashboard.py entrypoint.sh ./
 # static/ holds the dashboard page and the vendored @ui-sdk/web browser bundle (Apache-2.0)
 COPY src/static ./static
-RUN chmod 0755 entrypoint.sh && chmod 0644 immich_sync.py dashboard.py \
+RUN chmod 0755 entrypoint.sh && chmod 0644 folder_sync.py dashboard.py \
     && chmod -R a+rX,go-w static
 
 ENV STATE_DIR=/data \
+    SOURCE_DIR=/photos \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 USER 10001:10001
 VOLUME ["/data"]
+# Mount the folder to back up at /photos, read-only (e.g. -v /mnt/user/Photos:/photos:ro)
 # Dashboard (DASHBOARD=false turns it off; DASHBOARD_PORT changes the port)
 EXPOSE 8080
 

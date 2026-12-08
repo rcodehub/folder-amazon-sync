@@ -1,7 +1,6 @@
-"""Smoke tests for pure-logic helpers in immich_sync."""
+"""Smoke tests for pure-logic helpers in folder_sync."""
 
 import io
-import json
 import sys
 import tempfile
 import unittest
@@ -18,8 +17,8 @@ class TestState(unittest.TestCase):
     def test_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
-            with patch("immich_sync.STATE_FILE", state_file):
-                from immich_sync import STATE_VERSION, load_state, save_state
+            with patch("folder_sync.STATE_FILE", state_file):
+                from folder_sync import STATE_VERSION, load_state, save_state
 
                 state = load_state()
                 self.assertEqual(state["synced"], {})
@@ -33,52 +32,29 @@ class TestState(unittest.TestCase):
     def test_missing_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "nonexistent" / "state.json"
-            with patch("immich_sync.STATE_FILE", state_file):
-                from immich_sync import load_state
+            with patch("folder_sync.STATE_FILE", state_file):
+                from folder_sync import load_state
 
                 self.assertEqual(load_state()["synced"], {})
 
-    def test_migrates_original_format_without_reupload(self):
+    def test_files_record_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
-            state_file.write_text(json.dumps({"synced": {"a1": "n1", "a2": "n2"}}))
-            with patch("immich_sync.STATE_FILE", state_file):
-                from immich_sync import STATE_VERSION, load_state
+            with patch("folder_sync.STATE_FILE", state_file), patch("folder_sync.DRY_RUN", False):
+                from folder_sync import load_state, save_state
 
                 state = load_state()
-                self.assertEqual(state["version"], STATE_VERSION)
-                self.assertEqual(state["synced"], {"a1": "n1", "a2": "n2"})
-                self.assertIsNone(state["album_node_id"])
-                self.assertEqual(state["pending_album_add"], [])
-
-    def test_migrates_v2_state_without_reupload(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            state_file = Path(tmp) / "state.json"
-            state_file.write_text(json.dumps({
-                "version": 2,
-                "album_node_id": "album-v2",
-                "synced": {"asset1": "node1"},
-                "pending_album_add": ["node2"],
-                "adopted_nodes": ["node1"],
-            }))
-            with patch("immich_sync.STATE_FILE", state_file):
-                from immich_sync import STATE_VERSION, load_state
-
-                state = load_state()
-                self.assertEqual(state["version"], STATE_VERSION)
-                self.assertEqual(state["album_node_id"], "album-v2")
-                self.assertEqual(state["synced"], {"asset1": "node1"})
-                self.assertEqual(state["pending_album_add"], ["node2"])
-                self.assertEqual(state["adopted_nodes"], ["node1"])
-                self.assertIn("asset1", state["first_added"])
-                self.assertEqual(state["last_seen"], {})
+                state["synced"] = {"2024/a.jpg": "node1"}
+                state["files"] = {"2024/a.jpg": {"size": 3, "mtime_ns": 5, "md5": "abc"}}
+                save_state(state)
+                self.assertEqual(load_state()["files"], state["files"])
 
     def test_corrupt_state_is_fatal(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
             state_file.write_text("{not json")
-            with patch("immich_sync.STATE_FILE", state_file):
-                from immich_sync import FatalError, load_state
+            with patch("folder_sync.STATE_FILE", state_file):
+                from folder_sync import FatalError, load_state
 
                 with self.assertRaises(FatalError):
                     load_state()
@@ -86,8 +62,8 @@ class TestState(unittest.TestCase):
     def test_atomic_write_leaves_no_temp_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
-            with patch("immich_sync.STATE_FILE", state_file), patch("immich_sync.DRY_RUN", False):
-                from immich_sync import load_state, save_state
+            with patch("folder_sync.STATE_FILE", state_file), patch("folder_sync.DRY_RUN", False):
+                from folder_sync import load_state, save_state
 
                 save_state(load_state())
                 self.assertEqual([p.name for p in Path(tmp).iterdir()], ["state.json"])
@@ -95,8 +71,8 @@ class TestState(unittest.TestCase):
     def test_dry_run_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
-            with patch("immich_sync.STATE_FILE", state_file), patch("immich_sync.DRY_RUN", True):
-                from immich_sync import load_state, save_state
+            with patch("folder_sync.STATE_FILE", state_file), patch("folder_sync.DRY_RUN", True):
+                from folder_sync import load_state, save_state
 
                 save_state(load_state())
                 self.assertFalse(state_file.exists())
@@ -106,7 +82,7 @@ class TestEncodeMultipart(unittest.TestCase):
     """Test _encode_multipart produces valid multipart body."""
 
     def test_structure(self):
-        from immich_sync import _encode_multipart
+        from folder_sync import _encode_multipart
 
         body, content_type = _encode_multipart(
             {
@@ -129,7 +105,7 @@ class TestEncodeMultipart(unittest.TestCase):
         self.assertIn(b'filename="file.txt"', body)
 
     def test_no_filename(self):
-        from immich_sync import _encode_multipart
+        from folder_sync import _encode_multipart
 
         body, _ = _encode_multipart(
             {"meta": (None, b'{"key": "val"}', "application/json")}
@@ -140,7 +116,7 @@ class TestEncodeMultipart(unittest.TestCase):
         self.assertIn(b'name="meta"', body)
 
     def test_streams_file_in_small_reads(self):
-        from immich_sync import _encode_multipart
+        from folder_sync import _encode_multipart
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "blob"
@@ -160,13 +136,13 @@ class TestUrlWithParams(unittest.TestCase):
     """Test _url_with_params URL construction."""
 
     def test_base_only(self):
-        from immich_sync import _url_with_params, AMAZON_BASE_PARAMS
+        from folder_sync import _url_with_params, AMAZON_BASE_PARAMS
 
         result = _url_with_params("https://example.com/path")
         self.assertEqual(result, f"https://example.com/path?{AMAZON_BASE_PARAMS}")
 
     def test_with_extra_params(self):
-        from immich_sync import _url_with_params, AMAZON_BASE_PARAMS
+        from folder_sync import _url_with_params, AMAZON_BASE_PARAMS
 
         result = _url_with_params("https://example.com/path", "foo=bar")
         self.assertEqual(
@@ -180,7 +156,7 @@ class TestSafeFilename(unittest.TestCase):
     ASSET = "0b0e6d5a-1c1d-4b8e-9c3a-2f1e0d9c8b7a"
 
     def check(self, raw, mime=None):
-        from immich_sync import safe_filename
+        from folder_sync import safe_filename
 
         name = safe_filename(raw, self.ASSET, mime)
         self.assertNotIn("/", name)
@@ -228,7 +204,7 @@ class TestRegion(unittest.TestCase):
     """Hosts and cookie names are derived from AP_TLD."""
 
     def test_germany(self):
-        from immich_sync import region_settings
+        from folder_sync import region_settings
 
         r = region_settings("de")
         self.assertEqual(r["drive_url"], "https://www.amazon.de/drive/v1")
@@ -237,7 +213,7 @@ class TestRegion(unittest.TestCase):
         self.assertEqual(r["at_key"], "at-acbde")
 
     def test_us(self):
-        from immich_sync import region_settings
+        from folder_sync import region_settings
 
         r = region_settings("com")
         self.assertEqual(r["drive_url"], "https://www.amazon.com/drive/v1")
@@ -245,7 +221,7 @@ class TestRegion(unittest.TestCase):
         self.assertEqual((r["ubid_key"], r["at_key"]), ("ubid-main", "at-main"))
 
     def test_uk(self):
-        from immich_sync import region_settings
+        from folder_sync import region_settings
 
         r = region_settings("co.uk")
         self.assertEqual(r["drive_url"], "https://www.amazon.co.uk/drive/v1")
@@ -253,12 +229,12 @@ class TestRegion(unittest.TestCase):
         self.assertEqual((r["ubid_key"], r["at_key"]), ("ubid-acbuk", "at-acbuk"))
 
     def test_unknown_region_has_no_upload_host(self):
-        from immich_sync import region_settings
+        from folder_sync import region_settings
 
         self.assertIsNone(region_settings("co.jp")["content_url"])
 
     def test_invalid_tld(self):
-        from immich_sync import ConfigError, region_settings
+        from folder_sync import ConfigError, region_settings
 
         for bad in ("evil.com/x", "", "d e"):
             with self.assertRaises(ConfigError):

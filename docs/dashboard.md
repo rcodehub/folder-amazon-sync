@@ -4,11 +4,11 @@
 
 ```
 entrypoint.sh
- ├─ RUN_ONCE=true    → exec python3 /app/immich_sync.py           (one run, no dashboard)
+ ├─ RUN_ONCE=true    → exec python3 /app/folder_sync.py           (one run, no dashboard)
  ├─ DASHBOARD=false  → shell loop: run, sleep SYNC_INTERVAL_HOURS (unchanged behaviour)
  └─ default          → exec python3 /app/dashboard.py             (PID 1)
                          ├─ HTTP thread pool (ThreadingHTTPServer) on DASHBOARD_PORT
-                         └─ scheduler thread → subprocess: python3 /app/immich_sync.py
+                         └─ scheduler thread → subprocess: python3 /app/folder_sync.py
 ```
 
 - The scheduler starts the first sync right after the container starts, then every
@@ -35,7 +35,7 @@ entrypoint.sh
 | POST | `/logout` | login + CSRF | End the session |
 | GET | `/api/status` | login | JSON status (below). `?log=1&lines=N` adds the last N (≤1000) log lines |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` read-only or bad CSRF |
-| POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging the Immich `trigger` name and asset ID. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
+| POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
 | GET | `/metrics` | login | Prometheus text format, only with `METRICS=true` (else 404) |
 | GET | `/static/…` | none | Page assets and the vendored UI SDK. Served from a fixed list built at startup; nothing else on disk is reachable |
 
@@ -52,14 +52,13 @@ rest of the 5 minutes. Request bodies are capped (64 KiB, 256 KiB for the webhoo
 Responses carry a strict Content-Security-Policy (`script-src 'self'`, no inline
 script), `X-Frame-Options: DENY`, `nosniff` and `Cache-Control: no-store`.
 
-Secrets are never shown: the Settings tab lists only non-secret variables (the Immich URL
-is reduced to scheme, host and port), the log tail is masked again with every configured
+Secrets are never shown: the Settings tab lists only non-secret variables, the log tail is masked again with every configured
 secret value and common token patterns, and every HTML/JSON response is scrubbed of those
 values before it is sent.
 
 ## `status.json`
 
-Written by `immich_sync.py` to `STATE_DIR/status.json` (atomic replace, mode 0600), also
+Written by `folder_sync.py` to `STATE_DIR/status.json` (atomic replace, mode 0600), also
 in dry-run mode. Progress updates are throttled to one write every 2 seconds.
 
 ```jsonc
@@ -77,7 +76,7 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "progress": {"done": 12, "total": 340, "uploaded": 11, "skipped": 0, "errors": 1},
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
-    "tracked": 18342, "delete_blocked": false, "immich_complete": true
+    "tracked": 18342, "delete_blocked": false, "source_complete": true
   },
   "storage": {                   // as reported by Amazon (account/usage)
     "photo": {"count": 18342, "bytes": 61234567890},

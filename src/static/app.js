@@ -17,7 +17,7 @@ function notify(title, description, type) {
 
 const TRIGGERS = {
   schedule: "Schedule",
-  webhook: "Webhook (Immich)",
+  webhook: "Webhook",
   "sync button": "Sync now button",
   "dry run button": "Dry run button",
   earlier: "Before the last container start",
@@ -98,7 +98,7 @@ function render(s) {
         `${num(p.uploaded)} uploaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
     } else {
       progress.removeAttribute("value");
-      $("progress-label").textContent = run.phase === "finishing" ? "Finishing…" : "Checking Immich and Amazon…";
+      $("progress-label").textContent = run.phase === "finishing" ? "Finishing…" : "Scanning the folder and checking Amazon…";
       $("progress-detail").textContent = run.dry_run ? "Dry run: nothing is uploaded or deleted." : "";
     }
   }

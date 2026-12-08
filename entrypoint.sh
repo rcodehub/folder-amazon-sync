@@ -20,8 +20,8 @@ fi
 
 case "${RUN_ONCE:-false}" in
     1 | true | yes)
-        echo "Immich -> Amazon Photos sync: single run"
-        exec python3 /app/immich_sync.py
+        echo "Folder -> Amazon Photos sync: single run"
+        exec python3 /app/folder_sync.py
         ;;
 esac
 
@@ -49,11 +49,11 @@ stop() {
 }
 trap stop TERM INT
 
-echo "Immich -> Amazon Photos sync starting. Interval: every ${INTERVAL_HOURS}h"
+echo "Folder -> Amazon Photos sync starting. Interval: every ${INTERVAL_HOURS}h"
 
 while true; do
     echo "=== Sync run: $(date -Iseconds) ==="
-    python3 /app/immich_sync.py &
+    python3 /app/folder_sync.py &
     child=$!
     rc=0
     wait "$child" || rc=$?

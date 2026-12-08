@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Local web dashboard and scheduler for immich-amazon-sync.
+Local web dashboard and scheduler for folder-amazon-sync.
 
-Runs `immich_sync.py` as a subprocess every SYNC_INTERVAL_HOURS (and on demand),
+Runs `folder_sync.py` as a subprocess every SYNC_INTERVAL_HOURS (and on demand),
 never two at once, and serves a small dashboard plus a JSON API from the same
 process. Stdlib only. See docs/dashboard.md.
 """
@@ -35,7 +35,7 @@ UI_SDK_VERSION = "0.1.0-beta.23"
 UI_SDK_PATH = f"/static/ui-sdk-web-{UI_SDK_VERSION}"
 
 MAX_BODY = 64 * 1024  # bytes accepted in a request body
-MAX_TRIGGER_BODY = 256 * 1024  # Immich workflow payloads can carry OCR text
+MAX_TRIGGER_BODY = 256 * 1024  # webhook senders (e.g. Immich workflows) may send large bodies
 WEBHOOK_MAX_DELAY = 600  # a burst of triggers starts a sync at most this long after its first call
 MIN_WEBHOOK_SECRET = 32
 SESSION_TTL = 12 * 3600
@@ -43,20 +43,20 @@ MAX_SESSIONS = 50
 LOGIN_MAX_FAILURES = 5  # per client address ...
 LOGIN_WINDOW = 300  # ... within this many seconds
 STOP_GRACE = 8  # seconds a sync gets to exit after SIGTERM (docker stop waits 10 s)
-LOG_FILE_NAME = "immich-sync.log"
+LOG_FILE_NAME = "folder-sync.log"
 STATUS_FILE_NAME = "status.json"
-COOKIE_NAME = "ias_session"
+COOKIE_NAME = "fas_session"
 
 EXIT_MEANINGS = {
     0: ("ok", "Success"),
-    1: ("error", "Finished with errors (config, Immich, or failed uploads). See the log."),
-    2: ("blocked", "Planned deletions were held back (deletion brake or incomplete Immich data)."),
+    1: ("error", "Finished with errors (config, unreadable folder, or failed uploads). See the log."),
+    2: ("blocked", "Planned deletions were held back (deletion brake or incomplete folder scan)."),
     3: ("auth", "Amazon rejected the sign-in: cookies expired or device login removed."),
 }
 
 # Variables whose values must never leave this process (checked in every response).
 SECRET_VARS = (
-    "IMMICH_API_KEY", "AP_SESSION_ID", "AP_UBID_VALUE", "AP_AT_VALUE",
+    "AP_SESSION_ID", "AP_UBID_VALUE", "AP_AT_VALUE",
     "HEALTHCHECK_URL", "DASHBOARD_PASSWORD", "WEBHOOK_SECRET",
 )
 # Removed from the environment of the sync subprocess (it does not need them).
@@ -64,11 +64,13 @@ DASHBOARD_ONLY_VARS = ("DASHBOARD_PASSWORD", "DASHBOARD_PASSWORD_FILE", "WEBHOOK
 
 # Shown on the Settings tab: (variable, default shown when unset). Nothing secret here.
 SHOWN_SETTINGS = (
-    ("SYNC_MODE", "mirror"), ("DRY_RUN", "false"), ("IMMICH_ALBUMS", ""), ("AP_TLD", "de"),
-    ("AP_ALBUM_NAME", ""), ("AP_DELETE_MODE", "trash"), ("PRUNE_MODE", "none"),
+    ("SOURCE_DIR", "/photos"), ("SYNC_MODE", "accumulate"), ("DRY_RUN", "false"), ("AP_TLD", "de"),
+    ("AP_ALBUM_NAME", ""), ("FOLDER_ALBUMS", "off"), ("FOLDER_ALBUM_PREFIX", ""),
+    ("AP_PARENT_FOLDER", ""), ("AP_DELETE_MODE", "trash"), ("PRUNE_MODE", "none"),
     ("PRUNE_MAX_COUNT", ""), ("PRUNE_KEEP_RECENT_DAYS", ""), ("SYNC_TYPES", "IMAGE"),
-    ("MAX_FILE_MB", "200"), ("SKIP_RAW", "false"), ("INCLUDE_ARCHIVED", "true"),
-    ("EXCLUDED_TAGS", ""), ("DIRECT_ROOTS", ""), ("TRANSFER_WINDOW", ""),
+    ("MAX_FILE_MB", "2048"), ("SKIP_RAW", "false"), ("EXCLUDE_PATTERNS", ""),
+    ("MIN_FILE_AGE_SECONDS", "120"), ("UPLOAD_WORKERS", "1"), ("MAX_UPLOAD_KBPS", ""),
+    ("VIDEO_USAGE_LIMIT_GB", ""), ("TRANSFER_WINDOW", ""),
     ("TRANSFER_TIMEZONE", ""), ("MAX_DELETE_COUNT", "50"), ("MAX_DELETE_FRACTION", "0.2"),
     ("AMAZON_MAX_RETRIES", "3"), ("SYNC_INTERVAL_HOURS", "6"),
 )
@@ -175,7 +177,6 @@ class Config:
         for name, default in SHOWN_SETTINGS:
             value = (self._get(name) or default or "").strip()
             self.settings.append((name, value or "-"))
-        self.settings.insert(2, ("IMMICH_URL", _safe_url(self._get("IMMICH_URL", ""))))
         device = (self.state_dir / "amazon_device.json").exists()
         self.settings.append(("Amazon login", "device login" if device else "browser cookies"))
         self.settings.append(("HEALTHCHECK_URL", "set" if self._get("HEALTHCHECK_URL") else "-"))
@@ -619,28 +620,28 @@ class Dashboard:
                 out.append(f"# TYPE {name} gauge")
             out.append(f"{name}{labels} {value}")
 
-        metric("immich_sync_up", 1, "Dashboard process is running.")
-        metric("immich_sync_running", s["running"], "A sync is running.")
-        metric("immich_sync_next_run_timestamp_seconds", _ts(s["next_run_at"]), "Next scheduled run.")
+        metric("folder_sync_up", 1, "Dashboard process is running.")
+        metric("folder_sync_running", s["running"], "A sync is running.")
+        metric("folder_sync_next_run_timestamp_seconds", _ts(s["next_run_at"]), "Next scheduled run.")
         window = s["upload_window"]
         if window["open"] is not None:
-            metric("immich_sync_upload_window_open", window["open"], "Uploads may start now.")
+            metric("folder_sync_upload_window_open", window["open"], "Uploads may start now.")
         last = s["last_run"]
         if last:
-            metric("immich_sync_last_run_timestamp_seconds", _ts(last["finished_at"]), "End of the last run.")
-            metric("immich_sync_last_run_duration_seconds", last["duration_seconds"], "Duration of the last run.")
+            metric("folder_sync_last_run_timestamp_seconds", _ts(last["finished_at"]), "End of the last run.")
+            metric("folder_sync_last_run_duration_seconds", last["duration_seconds"], "Duration of the last run.")
             if last["exit_code"] is not None:
-                metric("immich_sync_last_exit_code", last["exit_code"], "Exit code of the last run.")
-            metric("immich_sync_last_run_success", last["result"] == "ok", "Last run succeeded.")
+                metric("folder_sync_last_exit_code", last["exit_code"], "Exit code of the last run.")
+            metric("folder_sync_last_run_success", last["result"] == "ok", "Last run succeeded.")
             for key, value in (last["summary"] or {}).items():
                 if isinstance(value, int) and not isinstance(value, bool):
-                    name = "immich_sync_tracked_assets" if key == "tracked" else f"immich_sync_last_run_{key}"
+                    name = "folder_sync_tracked_assets" if key == "tracked" else f"folder_sync_last_run_{key}"
                     metric(name, value, f"Last run: {key}.")
         for category, values in s["storage"].items():
             if category in ("photo", "video", "other"):
-                metric("immich_sync_amazon_storage_bytes", values.get("bytes"), "Amazon storage used.",
+                metric("folder_sync_amazon_storage_bytes", values.get("bytes"), "Amazon storage used.",
                        f'{{category="{category}"}}')
-                metric("immich_sync_amazon_storage_files", values.get("count"), "Amazon file count.",
+                metric("folder_sync_amazon_storage_files", values.get("count"), "Amazon file count.",
                        f'{{category="{category}"}}')
         return "\n".join(out) + "\n"
 
@@ -692,7 +693,7 @@ CONTENT_TYPES = {
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "immich-amazon-sync"
+    server_version = "folder-amazon-sync"
     protocol_version = "HTTP/1.1"
     timeout = 20  # seconds per socket operation: slow clients cannot hold a thread forever
 
@@ -805,7 +806,7 @@ class Handler(BaseHTTPRequestHandler):
             self._redirect("/login")
         else:
             self._error(HTTPStatus.UNAUTHORIZED, "authentication required",
-                        {"WWW-Authenticate": 'Basic realm="immich-amazon-sync", charset="UTF-8"'})
+                        {"WWW-Authenticate": 'Basic realm="folder-amazon-sync", charset="UTF-8"'})
         return None
 
     def _same_origin(self):
@@ -1014,7 +1015,7 @@ _SAFE_ID = re.compile(r"[0-9a-fA-F-]{8,64}")
 
 
 def _describe_trigger(body):
-    """' (AssetCreate, asset <id>)' from an Immich workflow payload, else ''.
+    """' (<event>, asset <id>)' from a JSON webhook payload (e.g. Immich), else ''.
 
     The body is never validated or rejected; only these two fields are read, and only
     when they look like an event name and an ID (never file names or paths).
@@ -1066,7 +1067,7 @@ def main():
         return 1
     if config.webhook_problem:
         print(f"Warning: {config.webhook_problem}", file=sys.stderr)
-    command = [sys.executable, str(APP_DIR / "immich_sync.py")]
+    command = [sys.executable, str(APP_DIR / "folder_sync.py")]
     try:
         server, app, scheduler = make_server(config, command)
     except OSError as e:
@@ -1085,7 +1086,7 @@ def main():
     sched_thread = threading.Thread(target=scheduler.loop, name="scheduler", daemon=True)
     sched_thread.start()
     mode = "password required" if app.auth_enabled else "read-only, no password set"
-    print(f"Immich -> Amazon Photos sync starting. Interval: every {config.interval_hours}h. "
+    print(f"Folder -> Amazon Photos sync starting. Interval: every {config.interval_hours}h. "
           f"Dashboard on port {config.port} ({mode}); webhook trigger "
           f"{'enabled' if config.webhook_secret else 'disabled'}.", flush=True)
 

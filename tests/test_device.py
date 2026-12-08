@@ -1,4 +1,4 @@
-"""Device login: registration, cookie exchange before each run, deregistration (HTTP mocked)."""
+"""Device login (folder sync): registration, cookie exchange before each run, deregistration (HTTP mocked)."""
 
 import base64
 import hashlib
@@ -15,8 +15,8 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import immich_sync  # noqa: E402
-from test_sync import SECRETS, Backend, FakeResponse, SyncTestCase, aid  # noqa: E402
+from amazon_fake import SECRETS, AmazonBackend, FakeResponse, FolderTestCase  # noqa: E402
+import folder_sync  # noqa: E402
 
 REFRESH = "Atnr|refresh-secret-777"
 ACCESS = "Atna|access-secret-888"
@@ -28,7 +28,7 @@ def cookie_list(**values):
             for k, v in values.items()]
 
 
-class IdentityBackend(Backend):
+class IdentityBackend(AmazonBackend):
     """Backend plus Amazon's identity endpoints (register, exchange, token, deregister)."""
 
     def __init__(self):
@@ -97,7 +97,7 @@ def device_file_data(**overrides):
 
 class TestLoginUrl(unittest.TestCase):
     def test_pkce_and_client_id(self):
-        url = immich_sync.device_login_url("de", "SERIAL1", "verifier-123")
+        url = folder_sync.device_login_url("de", "SERIAL1", "verifier-123")
         parts = urlsplit(url)
         self.assertEqual((parts.scheme, parts.netloc, parts.path), ("https", "www.amazon.de", "/ap/signin"))
         q = {k: v[0] for k, v in parse_qs(parts.query).items()}
@@ -110,18 +110,18 @@ class TestLoginUrl(unittest.TestCase):
         self.assertEqual(q["marketPlaceId"], "AN7V1F1VY261K")
 
     def test_unknown_marketplace(self):
-        with self.assertRaises(immich_sync.ConfigError):
-            immich_sync.device_login_url("co.jp", "S", "v")
+        with self.assertRaises(folder_sync.ConfigError):
+            folder_sync.device_login_url("co.jp", "S", "v")
 
 
 class TestParseCode(unittest.TestCase):
     def test_full_address(self):
         url = ("https://www.amazon.de/ap/maplanding?openid.assoc_handle=amzn_audible_ios_de"
                f"&openid.oa2.authorization_code={CODE}&openid.mode=id_res")
-        self.assertEqual(immich_sync.parse_authorization_code(f"  {url}\n", "de"), CODE)
+        self.assertEqual(folder_sync.parse_authorization_code(f"  {url}\n", "de"), CODE)
 
     def test_bare_code(self):
-        self.assertEqual(immich_sync.parse_authorization_code(CODE, "de"), CODE)
+        self.assertEqual(folder_sync.parse_authorization_code(CODE, "de"), CODE)
 
     def test_rejects_other_hosts_and_garbage(self):
         for bad in (f"https://evil.example/ap/maplanding?openid.oa2.authorization_code={CODE}",
@@ -129,10 +129,10 @@ class TestParseCode(unittest.TestCase):
                     "https://www.amazon.de/ap/maplanding?openid.mode=cancel",
                     "abc", "code with spaces in it"):
             with self.assertRaises(ValueError, msg=bad):
-                immich_sync.parse_authorization_code(bad, "de")
+                folder_sync.parse_authorization_code(bad, "de")
 
 
-class DeviceTestCase(SyncTestCase):
+class DeviceTestCase(FolderTestCase):
     def setUp(self):
         super().setUp()
         self.backend = IdentityBackend()
@@ -145,18 +145,18 @@ class DeviceTestCase(SyncTestCase):
 
     def run_cli(self, command, pasted=""):
         with patch.dict(os.environ, self.env, clear=True), \
-                patch("immich_sync.urlopen", self.backend), \
-                patch("immich_sync.getpass.getpass", return_value=pasted), \
+                patch("folder_sync.urlopen", self.backend), \
+                patch("folder_sync.getpass.getpass", return_value=pasted), \
                 patch("sys.stdout", new_callable=io.StringIO) as out, \
                 patch("sys.stderr", new_callable=io.StringIO) as err:
-            code = immich_sync.main([command])
+            code = folder_sync.main([command])
         self.output = out.getvalue() + err.getvalue()
         return code
 
     def assert_no_secrets_in_output(self):
         for secret in (REFRESH, ACCESS, CODE, "fresh-x-secret", "fresh-session-token", "fresh-at-"):
             self.assertNotIn(secret, self.output)
-        log_file = self.state_dir / "immich-sync.log"
+        log_file = self.state_dir / "folder-sync.log"
         if log_file.exists():
             text = log_file.read_text()
             for secret in (REFRESH, "fresh-x-secret", "fresh-session-token"):
@@ -166,8 +166,8 @@ class DeviceTestCase(SyncTestCase):
 class TestDeviceSync(DeviceTestCase):
     def test_run_uses_fresh_cookies(self):
         self.write_device()
-        self.backend.add_album("Echo", [aid(1)])
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_OK, self.output)
+        self.put("a.jpg")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
         self.assertEqual(self.backend.exchanges, 1)
         headers = self.backend.drive_headers()
         self.assertTrue(headers)
@@ -185,15 +185,15 @@ class TestDeviceSync(DeviceTestCase):
     def test_device_file_wins_over_cookie_secrets(self):
         self.write_device()
         self.env.update(SECRETS)
-        self.backend.add_album("Echo", [aid(1)])
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_OK, self.output)
+        self.put("a.jpg")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
         self.assertNotIn(SECRETS["AP_AT_VALUE"], self.backend.drive_headers()[0]["Cookie"])
 
     def test_revoked_device_is_auth_error(self):
         self.write_device()
-        self.backend.add_album("Echo", [aid(1)])
+        self.put("a.jpg")
         self.backend.exchange_status = 400
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_AUTH)
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_AUTH)
         self.assertIn("device login expired or removed", self.output)
         self.assertIn("amazon-login", self.output)
         self.assertIn("token revoked", self.output)
@@ -202,20 +202,20 @@ class TestDeviceSync(DeviceTestCase):
 
     def test_throttling_is_not_auth_error(self):
         self.write_device()
-        self.backend.add_album("Echo", [aid(1)])
+        self.put("a.jpg")
         self.backend.exchange_status = 429
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_ERROR)
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
 
     def test_wrong_tld_or_corrupt_file(self):
         self.write_device(tld="fr")
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_ERROR)
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
         self.assertIn("AP_TLD", self.output)
         self.device_file.write_text("{broken")
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_ERROR)
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
         self.assertIn("amazon-login", self.output)
 
     def test_without_device_file_cookie_secrets_are_required(self):
-        self.assertEqual(self.run_sync(), immich_sync.EXIT_ERROR)
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
         self.assertIn("AP_SESSION_ID", self.output)
 
 
@@ -223,7 +223,7 @@ class TestLoginCommand(DeviceTestCase):
     MAPLANDING = f"https://www.amazon.de/ap/maplanding?openid.oa2.authorization_code={CODE}&openid.mode=id_res"
 
     def test_login_registers_and_saves(self):
-        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), immich_sync.EXIT_OK, self.output)
+        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), folder_sync.EXIT_OK, self.output)
         data = json.loads(self.device_file.read_text())
         self.assertEqual(data["refresh_token"], REFRESH)
         self.assertEqual(data["tld"], "de")
@@ -232,18 +232,18 @@ class TestLoginCommand(DeviceTestCase):
         self.assertEqual(self.device_file.stat().st_mode & 0o777, 0o600)
         auth = self.backend.register_body["auth_data"]
         self.assertEqual(auth["authorization_code"], CODE)
-        self.assertEqual(auth["client_id"], immich_sync.device_client_id(data["device_serial"]))
+        self.assertEqual(auth["client_id"], folder_sync.device_client_id(data["device_serial"]))
         # the verifier sent at registration matches the challenge in the printed sign-in address
         url = next(line for line in self.output.splitlines() if line.startswith("https://www.amazon.de/ap/signin"))
         challenge = parse_qs(urlsplit(url).query)["openid.oa2.code_challenge"][0]
-        self.assertEqual(immich_sync._b64url(hashlib.sha256(auth["code_verifier"].encode()).digest()), challenge)
+        self.assertEqual(folder_sync._b64url(hashlib.sha256(auth["code_verifier"].encode()).digest()), challenge)
         self.assertIn("Tobias' Audible for iPhone", self.output)
         self.assertEqual(self.backend.deregistered, [])
         self.assert_no_secrets_in_output()
 
     def test_login_rejected_by_drive_removes_device(self):
         self.backend.drive_rejects = True
-        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), immich_sync.EXIT_AUTH)
+        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), folder_sync.EXIT_AUTH)
         self.assertFalse(self.device_file.exists())
         self.assertEqual(self.backend.deregistered, [f"Bearer {ACCESS}"])
         self.assertIn("Nothing was saved", self.output)
@@ -251,30 +251,30 @@ class TestLoginCommand(DeviceTestCase):
 
     def test_login_with_expired_code(self):
         self.backend.register_status = 400
-        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), immich_sync.EXIT_AUTH)
+        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), folder_sync.EXIT_AUTH)
         self.assertIn("code expired", self.output)
         self.assertFalse(self.device_file.exists())
 
     def test_login_with_wrong_paste(self):
-        self.assertEqual(self.run_cli("amazon-login", "https://www.amazon.de/"), immich_sync.EXIT_ERROR)
+        self.assertEqual(self.run_cli("amazon-login", "https://www.amazon.de/"), folder_sync.EXIT_ERROR)
         self.assertFalse(self.device_file.exists())
 
     def test_login_again_replaces_previous_device(self):
         self.write_device(refresh_token="Atnr|old-refresh-token")
-        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), immich_sync.EXIT_OK, self.output)
+        self.assertEqual(self.run_cli("amazon-login", self.MAPLANDING), folder_sync.EXIT_OK, self.output)
         self.assertEqual(json.loads(self.device_file.read_text())["refresh_token"], REFRESH)
         self.assertEqual(len(self.backend.deregistered), 1)
         self.assertIn("Removed the previous device", self.output)
 
     def test_logout(self):
         self.write_device()
-        self.assertEqual(self.run_cli("amazon-logout"), immich_sync.EXIT_OK, self.output)
+        self.assertEqual(self.run_cli("amazon-logout"), folder_sync.EXIT_OK, self.output)
         self.assertFalse(self.device_file.exists())
         self.assertEqual(self.backend.deregistered, [f"Bearer {ACCESS}"])
         self.assert_no_secrets_in_output()
 
     def test_unknown_command(self):
-        self.assertEqual(self.run_cli("amazon-dance"), immich_sync.EXIT_ERROR)
+        self.assertEqual(self.run_cli("amazon-dance"), folder_sync.EXIT_ERROR)
         self.assertIn("Usage", self.output)
 
 
