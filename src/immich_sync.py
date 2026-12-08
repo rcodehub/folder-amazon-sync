@@ -1633,6 +1633,40 @@ def ping_healthcheck() -> None:
         log.warning(f"Healthcheck ping failed: {type(e).__name__}")
 
 
+# Run status for the dashboard (STATE_DIR/status.json, shape documented in docs/dashboard.md)
+
+STATUS_FILE_NAME = "status.json"
+STATUS_VERSION = 1
+_STATUS: dict = {}
+_status_written = 0.0
+
+
+def status_update(force: bool = False, **fields) -> None:
+    """Merge fields into the run status and write it atomically (0600).
+
+    Unforced writes are throttled to one every 2 s so per-asset progress costs
+    nothing. Also written in dry-run mode. Never raises: the status file is
+    informational and must not break a sync.
+    """
+    global _status_written
+    _STATUS.update(fields)
+    now = time.monotonic()
+    if not force and now - _status_written < 2:
+        return
+    _status_written = now
+    tmp_name = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=STATE_DIR, prefix=".status-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"version": STATUS_VERSION, "updated_at": _now_iso(), **_STATUS}, f)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, STATE_DIR / STATUS_FILE_NAME)
+    except Exception as e:  # noqa: BLE001 - informational only
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
+        log.warning(f"Could not write {STATUS_FILE_NAME}: {type(e).__name__}")
+
+
 # Main
 
 
@@ -1756,6 +1790,8 @@ def log_storage_usage() -> None:
         total = (usage.get(category) or {}).get("total") or {}
         if isinstance(total.get("bytes"), (int, float)) and isinstance(total.get("count"), int):
             parts.append(f"{category}s {total['count']} ({_fmt_bytes(total['bytes'])})")
+            status_update(storage={**_STATUS.get("storage", {}), category: {
+                "count": total["count"], "bytes": total["bytes"]}})
     if parts:
         when = usage.get("lastCalculated")
         log.info("Amazon storage: " + ", ".join(parts) + (f" [as of {when}]" if when else ""))
@@ -1895,6 +1931,9 @@ def run() -> int:
     total_deferred = 0
     with tempfile.TemporaryDirectory(prefix="immich-sync-") as tmp:
         for index, asset in enumerate(new_assets):
+            status_update(phase="uploading", progress={
+                "done": index, "total": len(new_assets), "uploaded": total_uploaded,
+                "skipped": total_skipped, "errors": errors})
             if not transfer_window_open():
                 total_deferred = len(new_assets) - index
                 log.info(f"Upload window closed: {total_deferred} new asset(s) deferred to a later run")
@@ -1984,6 +2023,10 @@ def run() -> int:
             synced = state["synced"]
 
     log_storage_usage()
+    status_update(force=True, phase="finishing", summary={
+        "uploaded": total_uploaded, "deleted": total_deleted, "skipped": total_skipped,
+        "deferred": total_deferred, "errors": errors, "tracked": len(synced),
+        "delete_blocked": delete_blocked, "immich_complete": immich_complete})
     sources = ""
     if DIRECT_ROOTS and SOURCE_COUNTS:
         sources = f" (from disk: {SOURCE_COUNTS.get('direct', 0)}, via Immich: {SOURCE_COUNTS.get('api', 0)})"
@@ -2085,6 +2128,10 @@ def main(argv: list[str] | tuple = ()) -> int:
         return EXIT_ERROR
 
     _setup_logging()
+    _STATUS.clear()
+    status_update(force=True, state="running", phase="starting", pid=os.getpid(),
+                  started_at=_now_iso(), dry_run=DRY_RUN, sync_mode=SYNC_MODE)
+    code = EXIT_ERROR
     try:
         code = run()
     except AmazonAuthError as e:
@@ -2110,6 +2157,8 @@ def main(argv: list[str] | tuple = ()) -> int:
         if code == EXIT_OK and not DRY_RUN:
             ping_healthcheck()
     finally:
+        status_update(force=True, state="finished", phase="done",
+                      finished_at=_now_iso(), exit_code=code)
         _teardown_logging()
     return code
 
