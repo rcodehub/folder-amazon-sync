@@ -25,6 +25,17 @@ case "${RUN_ONCE:-false}" in
         ;;
 esac
 
+# Default: the dashboard (src/dashboard.py) is the scheduler. It runs the sync
+# every SYNC_INTERVAL_HOURS and on demand, serves the web UI on DASHBOARD_PORT and
+# handles SIGTERM itself. DASHBOARD=false keeps the plain shell loop below.
+case "${DASHBOARD:-true}" in
+    1 | true | yes | on)
+        exec python3 /app/dashboard.py
+        ;;
+    0 | false | no | off) ;;
+    *) echo "DASHBOARD must be true or false" >&2; exit 1 ;;
+esac
+
 # PID 1 ignores SIGTERM by default: forward it so `docker stop` ends promptly
 # instead of waiting for SIGKILL. State writes are atomic, so stopping mid-run is safe.
 child=""

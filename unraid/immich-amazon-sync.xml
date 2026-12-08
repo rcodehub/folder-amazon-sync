@@ -7,15 +7,21 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/rcodehub/immich-amazon-sync/issues</Support>
   <Project>https://github.com/rcodehub/immich-amazon-sync</Project>
-  <Overview>One-way sync from Immich albums into an Amazon Photos album, e.g. for an Echo Show slideshow. Start with DRY_RUN=true and check the log before turning it off. Amazon Photos has no public API; this uses the web app's endpoints and may break.</Overview>
+  <Overview>One-way sync from Immich albums into an Amazon Photos album, e.g. for an Echo Show slideshow. Includes a web dashboard (status, progress, log, Sync now) on port 8080. Start with DRY_RUN=true and check the log before turning it off. Amazon Photos has no public API; this uses the web app's endpoints and may break.</Overview>
   <Category>Backup: MediaApp:Photos</Category>
-  <WebUI/>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <ExtraParams>--user 99:100</ExtraParams>
   <PostArgs/>
   <DonateText/>
   <DonateLink/>
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/immich-amazon-sync" Mode="rw" Description="State file, log and device login." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/immich-amazon-sync</Config>
   <Config Name="Immich originals (optional, read-only)" Target="/immich" Default="" Mode="ro" Description="Your Immich upload share. Used only together with DIRECT_ROOTS." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Web dashboard: status, live progress, log, Sync now. Also /healthz and the webhook endpoint /api/trigger." Type="Port" Display="always" Required="false" Mask="false">8080</Config>
+  <Config Name="DASHBOARD_PASSWORD" Target="DASHBOARD_PASSWORD" Default="" Description="Password for the dashboard. Without one the dashboard is read-only (no Sync now button)." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="WEBHOOK_SECRET" Target="WEBHOOK_SECRET" Default="" Description="At least 32 characters. Enables POST /api/trigger with header Authorization: Bearer &lt;secret&gt; (e.g. from an Immich workflow). Generate one with: openssl rand -hex 32" Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="WEBHOOK_DEBOUNCE_SECONDS" Target="WEBHOOK_DEBOUNCE_SECONDS" Default="90" Description="A webhook sync starts after this many seconds without a new call (at most 10 minutes after the first)." Type="Variable" Display="advanced" Required="false" Mask="false">90</Config>
+  <Config Name="METRICS" Target="METRICS" Default="false|true" Description="Serve Prometheus metrics at /metrics (needs the dashboard password if one is set)." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="DASHBOARD" Target="DASHBOARD" Default="true|false" Description="false = no web dashboard, plain timer loop as before." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
   <Config Name="IMMICH_URL" Target="IMMICH_URL" Default="http://192.168.1.10:2283" Description="Immich server URL, without /api." Type="Variable" Display="always" Required="true" Mask="false">http://192.168.1.10:2283</Config>
   <Config Name="IMMICH_API_KEY" Target="IMMICH_API_KEY" Default="" Description="API key with album.read, asset.read, asset.download (+ tag.read for EXCLUDED_TAGS)." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="IMMICH_ALBUMS" Target="IMMICH_ALBUMS" Default="" Description="Comma-separated album names, or * for every album." Type="Variable" Display="always" Required="true" Mask="false"/>
