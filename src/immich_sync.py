@@ -2,19 +2,24 @@
 """
 Immich → Amazon Photos sync.
 
-Syncs photos from specified Immich albums into an Amazon Photos album using
-the (unofficial) Amazon Drive v1 API directly. Zero external dependencies -
+Backs up photos (and optionally videos) from Immich to Amazon Photos using the
+(unofficial) Amazon Drive v1 API directly. Zero external dependencies -
 stdlib only.
 
 Features:
-  - One-way sync: Immich albums → Amazon Photos album (files live in root)
-  - Two sync modes: 'mirror' (album equals the Immich albums) and
-    'accumulate' (photos stay after they leave Immich, so the Echo Show
-    slideshow has a larger pool to pick from)
-  - Deletion: in mirror mode photos removed from all Immich albums are
-    removed from the Amazon album and (optionally) trashed - guarded by a
-    deletion brake. In accumulate mode nothing is deleted unless an explicit
-    PRUNE_MODE policy selects it.
+  - One-way sync from Immich albums and/or the whole Immich library
+    (IMMICH_LIBRARY=true) into Amazon Photos, optionally into a target album
+    (AP_ALBUM_NAME), a destination folder (AP_PARENT_FOLDER) and one mirrored
+    Amazon album per Immich album (MIRROR_ALBUMS=true)
+  - Two sync modes: 'mirror' (Amazon follows Immich) and 'accumulate'
+    (photos stay after they leave Immich, e.g. a larger Echo Show pool)
+  - Deletion: in mirror mode assets that left every source are removed from
+    the album and (optionally) trashed - guarded by a deletion brake and by
+    completeness checks of every Immich listing. In accumulate mode nothing is
+    deleted unless an explicit PRUNE_MODE policy selects it.
+  - Favorites (FAVORITES=add_only|mirror), Apple Live Photo pairs
+    (LIVE_PHOTO_MODE=original_pair), an upload bandwidth cap, a video budget
+    and optional parallel uploads
   - State tracking: maps Immich asset IDs → Amazon node IDs in a JSON file,
     with first-added / last-seen timestamps for age- and count-based pruning
   - Deduplication: skips assets already synced (by ID); upload conflicts are
@@ -40,8 +45,10 @@ import stat
 import zlib
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
@@ -77,9 +84,12 @@ AMAZON_MAX_OFFSET = 9999  # Amazon refuses offset + limit > 9999
 # HTTP 400 and forces a slow one-by-one fallback, so stay at the real limit.
 AMAZON_BATCH_SIZE = 25  # nodes per album/trash PATCH (Amazon hard cap is 25)
 DOWNLOAD_CHUNK = 1024 * 1024
-STATE_VERSION = 3
+STATE_VERSION = 4
 
 SYNC_MODES = ("mirror", "accumulate")
+FAVORITE_MODES = ("off", "add_only", "mirror")
+LIVE_PHOTO_MODES = ("still_only", "original_pair")
+MAX_UPLOAD_WORKERS = 8
 
 # Camera RAW extensions skipped with SKIP_RAW=true (Echo Show cannot display them)
 RAW_EXTENSIONS = frozenset({
@@ -136,8 +146,18 @@ TRANSFER_WINDOW: tuple[int, int] | None = None  # (start, end) in minutes after 
 TRANSFER_TZ: ZoneInfo | None = None
 DIRECT_ROOTS: list[tuple[str, str]] = []  # (Immich path prefix, local dir), longest first
 AMAZON_MAX_RETRIES: int = 3
+LIBRARY_MODE: bool = False  # IMMICH_LIBRARY=true backs up every asset the API key's user owns
+MIRROR_ALBUMS: bool = False  # one Amazon album per Immich source album
+MIRROR_ALBUM_PREFIX: str = ""
+AP_PARENT_FOLDER: str = ""  # upload into this folder under the Amazon root instead of the root
+FAVORITES: str = "off"
+LIVE_PHOTO_MODE: str = "still_only"
+MAX_UPLOAD_BYTES_PER_SEC: float = 0  # 0 = unlimited
+VIDEO_USAGE_LIMIT_BYTES: int = 0  # 0 = no video budget
+UPLOAD_WORKERS: int = 1
 
 SOURCE_COUNTS: dict[str, int] = {}  # where originals came from this run: direct / api
+_SOURCE_LOCK = threading.Lock()
 
 # Values that must never show up in logs (see _RedactingFormatter)
 _SECRETS: set[str] = set()
@@ -316,16 +336,25 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global ALL_ALBUMS, SKIP_RAW, INCLUDE_ARCHIVED, EXCLUDED_TAGS
     global TRANSFER_WINDOW, TRANSFER_TZ, DIRECT_ROOTS, AMAZON_MAX_RETRIES
+    global LIBRARY_MODE, MIRROR_ALBUMS, MIRROR_ALBUM_PREFIX, AP_PARENT_FOLDER, FAVORITES
+    global LIVE_PHOTO_MODE, MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS
+    global _UPLOAD_LIMITER
 
     _SECRETS.clear()
 
     IMMICH_URL = _http_url("IMMICH_URL", _require_env("IMMICH_URL"))
     immich_api_key = _secret("IMMICH_API_KEY")
-    ALBUMS_TO_SYNC = [
-        a.strip() for a in _require_env("IMMICH_ALBUMS").split(",") if a.strip()
-    ]
-    if not ALBUMS_TO_SYNC:
+    LIBRARY_MODE = _env_bool("IMMICH_LIBRARY")
+    MIRROR_ALBUMS = _env_bool("MIRROR_ALBUMS")
+    albums_value = _env("IMMICH_ALBUMS") if LIBRARY_MODE else _require_env("IMMICH_ALBUMS")
+    ALBUMS_TO_SYNC = [a.strip() for a in (albums_value or "").split(",") if a.strip()]
+    if not ALBUMS_TO_SYNC and (albums_value or not LIBRARY_MODE):
         raise ConfigError("IMMICH_ALBUMS does not contain any album name")
+    if MIRROR_ALBUMS and not ALBUMS_TO_SYNC:
+        raise ConfigError("MIRROR_ALBUMS needs IMMICH_ALBUMS (album names or *)")
+    MIRROR_ALBUM_PREFIX = _env("MIRROR_ALBUM_PREFIX", "") or ""
+    if not MIRROR_ALBUM_PREFIX.isprintable():
+        raise ConfigError("MIRROR_ALBUM_PREFIX contains control characters")
     ALL_ALBUMS = "*" in ALBUMS_TO_SYNC
     if ALL_ALBUMS and len(ALBUMS_TO_SYNC) > 1:
         raise ConfigError("IMMICH_ALBUMS=* cannot be combined with album names")
@@ -377,7 +406,16 @@ def _configure() -> None:
         })
     IMMICH_HEADERS = {"x-api-key": immich_api_key, "Accept": "application/json"}
 
-    AP_ALBUM_NAME = _require_env("AP_ALBUM_NAME").strip()
+    # In library or album-mirror mode a single target album is optional (files only)
+    if LIBRARY_MODE or MIRROR_ALBUMS:
+        AP_ALBUM_NAME = (_env("AP_ALBUM_NAME") or "").strip()
+    else:
+        AP_ALBUM_NAME = _require_env("AP_ALBUM_NAME").strip()
+    AP_PARENT_FOLDER = (_env("AP_PARENT_FOLDER") or "").strip()
+    if AP_PARENT_FOLDER and (
+            "/" in AP_PARENT_FOLDER or "\\" in AP_PARENT_FOLDER or AP_PARENT_FOLDER in (".", "..")
+            or not AP_PARENT_FOLDER.isprintable() or len(AP_PARENT_FOLDER) > 200):
+        raise ConfigError("AP_PARENT_FOLDER must be a single folder name (no slashes)")
     DELETE_MODE = _env("AP_DELETE_MODE", "trash").lower()
     if DELETE_MODE not in ("trash", "album_only"):
         raise ConfigError("AP_DELETE_MODE must be 'trash' or 'album_only'")
@@ -422,6 +460,22 @@ def _configure() -> None:
     AMAZON_MAX_RETRIES = _env_number("AMAZON_MAX_RETRIES", 3, int)
     if AMAZON_MAX_RETRIES > 10:
         raise ConfigError("AMAZON_MAX_RETRIES must be between 0 and 10")
+
+    FAVORITES = (_env("FAVORITES", "off") or "off").lower()
+    if FAVORITES not in FAVORITE_MODES:
+        raise ConfigError("FAVORITES must be 'off', 'add_only' or 'mirror'")
+    LIVE_PHOTO_MODE = (_env("LIVE_PHOTO_MODE", "still_only") or "still_only").lower()
+    if LIVE_PHOTO_MODE not in LIVE_PHOTO_MODES:
+        raise ConfigError("LIVE_PHOTO_MODE must be 'still_only' or 'original_pair'")
+    MAX_UPLOAD_BYTES_PER_SEC = _env_number("MAX_UPLOAD_KBPS", 0) * 1024
+    _UPLOAD_LIMITER = _RateLimiter(MAX_UPLOAD_BYTES_PER_SEC) if MAX_UPLOAD_BYTES_PER_SEC else None
+    video_limit_gb = _env_number("VIDEO_USAGE_LIMIT_GB", 0)
+    if _env("VIDEO_USAGE_LIMIT_GB") is not None and video_limit_gb <= 0:
+        raise ConfigError("VIDEO_USAGE_LIMIT_GB must be greater than 0 (leave it unset to disable)")
+    VIDEO_USAGE_LIMIT_BYTES = int(video_limit_gb * 1024 ** 3)
+    UPLOAD_WORKERS = _env_number("UPLOAD_WORKERS", 1, int)
+    if not 1 <= UPLOAD_WORKERS <= MAX_UPLOAD_WORKERS:
+        raise ConfigError(f"UPLOAD_WORKERS must be between 1 and {MAX_UPLOAD_WORKERS}")
 
     HEALTHCHECK_URL = _env("HEALTHCHECK_URL", "")
     if HEALTHCHECK_URL:
@@ -564,11 +618,39 @@ def _error_body(e: HTTPError, limit: int = 4096) -> str:
 # Streaming multipart form-data encoder
 
 
+class _RateLimiter:
+    """Caps the combined upload rate of every upload stream (MAX_UPLOAD_KBPS).
+
+    A shared "free at" timeline: each chunk reserves len/rate seconds on it and
+    the reading thread sleeps until its reservation ends. Idle time is not
+    banked, so a pause between files never turns into a burst.
+    """
+
+    def __init__(self, bytes_per_sec: float):
+        self.rate = float(bytes_per_sec)
+        self._free_at = 0.0
+        self._lock = threading.Lock()
+
+    def consume(self, n: int) -> None:
+        if n <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            self._free_at = max(self._free_at, now) + n / self.rate
+            delay = self._free_at - now
+        if delay > 0:
+            time.sleep(delay)
+
+
+_UPLOAD_LIMITER: _RateLimiter | None = None
+
+
 class _MultipartStream:
     """File-like multipart body that streams file parts instead of loading them."""
 
-    def __init__(self, parts: list):
+    def __init__(self, parts: list, limiter: _RateLimiter | None = None):
         self._parts = parts
+        self._limiter = limiter
         self._length = 0
         for part in parts:
             if isinstance(part, bytes):
@@ -597,10 +679,12 @@ class _MultipartStream:
                     self._parts.pop(0)
                     continue
             out += chunk
+        if self._limiter is not None:
+            self._limiter.consume(len(out))
         return bytes(out)
 
 
-def _encode_multipart(fields: dict) -> tuple[_MultipartStream, str]:
+def _encode_multipart(fields: dict, limiter: _RateLimiter | None = None) -> tuple[_MultipartStream, str]:
     """Encode fields as a streaming multipart/form-data body.
 
     Each field value is a tuple of (filename | None, bytes | binary file, content_type).
@@ -626,7 +710,7 @@ def _encode_multipart(fields: dict) -> tuple[_MultipartStream, str]:
         parts.append(b"\r\n")
 
     parts.append(f"--{boundary}--\r\n".encode())
-    return _MultipartStream(parts), f"multipart/form-data; boundary={boundary}"
+    return _MultipartStream(parts, limiter), f"multipart/form-data; boundary={boundary}"
 
 
 # File names
@@ -659,17 +743,24 @@ def _disambiguated_name(name: str, asset_id: str) -> str:
 
 
 # State
-# state.json schema (v3):
-# {"version": 3, "album_node_id": "<amazon album id>" | null,
+# state.json schema (v4):
+# {"version": 4, "album_node_id": "<amazon album id>" | null,
 #  "synced": {"<immich_asset_id>": "<amazon_node_id>", ...},
 #  "pending_album_add": ["<amazon_node_id>", ...],
 #  "adopted_nodes": ["<amazon_node_id>", ...],
 #  "first_added": {"<immich_asset_id>": "<iso8601 utc>", ...},
-#  "last_seen": {"<immich_asset_id>": "<iso8601 utc>", ...}}
+#  "last_seen": {"<immich_asset_id>": "<iso8601 utc>", ...},
+#  "parent_folder": {"name": "<AP_PARENT_FOLDER>", "id": "<folder node id>"} | null,
+#  "mirror_albums": {"<immich_album_id>": {"node_id": "<amazon album id>",
+#                    "name": "<name this tool gave it>", "members": ["<node id>", ...]}},
+#  "favorites": {"<amazon_node_id>": "applied" | "observed"},
+#  "live_pairs": {"<still asset id>": {"video_id": "<immich id>", "node_id": "<node id>"}}}
 #
-# `last_seen` is refreshed on every run for assets still in Immich albums, so
+# `last_seen` is refreshed on every run for assets still in a source, so
 # "how long ago did this photo leave Immich" is known in accumulate mode.
 # `first_added` is retained as a migration fallback and audit timestamp.
+# `mirror_albums` and `favorites` record what this tool created or set, so it
+# never changes Amazon albums or stars it does not own.
 
 
 def _now_iso() -> str:
@@ -689,7 +780,13 @@ def _parse_iso(value) -> datetime | None:
 def _empty_state() -> dict:
     return {"version": STATE_VERSION, "album_node_id": None, "synced": {},
             "pending_album_add": [], "adopted_nodes": [],
-            "first_added": {}, "last_seen": {}}
+            "first_added": {}, "last_seen": {},
+            "parent_folder": None, "mirror_albums": {}, "favorites": {}, "live_pairs": {}}
+
+
+def _dict_field(data: dict, key: str) -> dict:
+    value = data.get(key)
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def load_state() -> dict:
@@ -707,7 +804,7 @@ def load_state() -> dict:
         ) from None
 
     version = data.get("version", 1)
-    if version == STATE_VERSION:
+    if version in (3, STATE_VERSION):
         state = _empty_state()
         state.update(
             album_node_id=data.get("album_node_id"),
@@ -717,6 +814,26 @@ def load_state() -> dict:
             first_added=dict(data.get("first_added") or {}),
             last_seen=dict(data.get("last_seen") or {}),
         )
+        if version == 3:
+            # v3 → v4 only adds the new, empty sections: nothing is re-uploaded
+            log.info(f"Migrating state v3 → v{STATE_VERSION} ({len(state['synced'])} tracked assets, no re-upload)")
+            return state
+        folder = data.get("parent_folder")
+        if isinstance(folder, dict) and isinstance(folder.get("id"), str) and isinstance(folder.get("name"), str):
+            state["parent_folder"] = {"name": folder["name"], "id": folder["id"]}
+        for album_id, entry in _dict_field(data, "mirror_albums").items():
+            if isinstance(entry, dict) and isinstance(entry.get("node_id"), str):
+                state["mirror_albums"][album_id] = {
+                    "node_id": entry["node_id"],
+                    "name": str(entry.get("name") or ""),
+                    "members": [n for n in entry.get("members") or [] if isinstance(n, str)],
+                }
+        state["favorites"] = {n: v for n, v in _dict_field(data, "favorites").items()
+                              if v in ("applied", "observed")}
+        for still_id, pair in _dict_field(data, "live_pairs").items():
+            if isinstance(pair, dict) and isinstance(pair.get("node_id"), str):
+                state["live_pairs"][still_id] = {"video_id": str(pair.get("video_id") or ""),
+                                                 "node_id": pair["node_id"]}
         return state
     if version not in (1, 2):
         raise FatalError(f"State file version {version} is newer than this tool supports.")
@@ -840,10 +957,12 @@ def get_root_id() -> str:
     return data["data"][0]["id"]
 
 
-def find_or_create_album(name: str, known_id: str | None) -> str | None:
+def find_or_create_album(name: str, known_id: str | None, exclude: set | frozenset = frozenset()) -> str | None:
     """Return the node ID of the Amazon Photos album called `name`, creating it if needed.
 
-    Returns None only in dry-run mode when the album would have to be created.
+    `exclude` holds album IDs that must never be picked by name (the albums
+    MIRROR_ALBUMS manages). Returns None only in dry-run mode when the album
+    would have to be created.
     """
     if known_id:
         try:
@@ -862,6 +981,7 @@ def find_or_create_album(name: str, known_id: str | None) -> str | None:
     matches = [
         n for n in list_nodes("kind:VISUAL_COLLECTION")
         if n.get("name") == name and n.get("status", "AVAILABLE") == "AVAILABLE"
+        and n.get("id") not in exclude
     ]
     if matches:
         matches.sort(key=lambda n: n.get("createdDate", ""))
@@ -875,6 +995,100 @@ def find_or_create_album(name: str, known_id: str | None) -> str | None:
     created = ap_write("POST", "nodes", {"kind": "VISUAL_COLLECTION", "name": name})
     log.info(f"Created Amazon Photos album '{name}' → {created['id']}")
     return created["id"]
+
+
+def get_node(node_id: str) -> dict | None:
+    """GET a node; None when Amazon answers 404."""
+    try:
+        node = ap_get(f"nodes/{quote(node_id, safe='')}")
+    except AmazonAuthError:
+        raise
+    except AmazonError as e:
+        if e.code == 404:
+            return None
+        raise
+    return node if isinstance(node, dict) else None
+
+
+def _available(node: dict | None, kind: str) -> bool:
+    return bool(node) and node.get("kind") == kind and node.get("status", "AVAILABLE") == "AVAILABLE"
+
+
+def create_album(name: str) -> str:
+    """POST a new album (never retried: a lost reply may hide a created album)."""
+    created = ap_write("POST", "nodes", {"kind": "VISUAL_COLLECTION", "name": name})
+    if not isinstance(created.get("id"), str) or not created["id"]:
+        raise AmazonError(200, "album creation reply without node id")
+    return created["id"]
+
+
+def rename_node(node_id: str, name: str) -> None:
+    """PATCH /nodes/{id} {"name": ...} (amazon-photos RenameNode). Idempotent."""
+    ap_write("PATCH", f"nodes/{quote(node_id, safe='')}", {"name": name})
+
+
+def resolve_parent_folder(state: dict, root_id: str) -> str | None:
+    """Node ID of AP_PARENT_FOLDER directly under the Amazon root, created if missing.
+
+    The stored ID is re-read first: Amazon's node search can lag behind a
+    fresh create, so looking up by name alone could create a second folder.
+    Refuses (FatalError) when several folders with that name exist. Returns
+    None only in dry-run mode when the folder would have to be created.
+    """
+    name = AP_PARENT_FOLDER
+    known = state.get("parent_folder") or {}
+    if known.get("name") == name and known.get("id"):
+        node = get_node(known["id"])
+        if _available(node, "FOLDER") and node.get("name") == name and root_id in (node.get("parents") or []):
+            return known["id"]
+        log.info(f"Stored folder {known['id']} is gone, moved or renamed - looking up '{name}'")
+    matches = [
+        n for n in list_nodes(f"kind:FOLDER AND parents:{root_id} AND name:{_escape_filter(name)}")
+        if _available(n, "FOLDER") and n.get("name") == name and n.get("id")
+        and root_id in (n.get("parents") or [root_id])
+    ]
+    if len(matches) > 1:
+        raise FatalError(f"AP_PARENT_FOLDER: {len(matches)} folders named '{name}' exist in the Amazon "
+                         "root - rename or remove the extra ones; nothing was uploaded")
+    if matches:
+        folder_id = matches[0]["id"]
+    elif DRY_RUN:
+        log.info(f"[dry-run] Would create folder '{name}' in the Amazon root")
+        return None
+    else:
+        created = ap_write("POST", "nodes", {"kind": "FOLDER", "name": name, "parents": [root_id]})
+        folder_id = created.get("id")
+        if not isinstance(folder_id, str) or not folder_id:
+            raise AmazonError(200, "folder creation reply without node id")
+        log.info(f"Created folder '{name}' → {folder_id}")
+    state["parent_folder"] = {"name": name, "id": folder_id}
+    save_state(state)
+    return folder_id
+
+
+def node_favorite(node: dict) -> bool | None:
+    """Amazon's star on a node: True/False, or None when the reply does not say.
+
+    Amazon omits the whole `settings` object on a node nobody ever changed a
+    setting on, which means "not a favorite". A `settings` object without a
+    boolean `favorite` is treated as unknown.
+    """
+    if "settings" not in node or node["settings"] is None:
+        return False
+    settings = node["settings"]
+    if isinstance(settings, dict) and isinstance(settings.get("favorite"), bool):
+        return settings["favorite"]
+    return None
+
+
+def set_favorite(node_id: str, value: bool) -> bool:
+    """Star/unstar a node and verify by re-reading it. Returns True if verified."""
+    ap_write("PATCH", f"nodes/{quote(node_id, safe='')}", {"settings": {"favorite": value}})
+    node = get_node(node_id)
+    if not node:
+        return False
+    settings = node.get("settings")
+    return isinstance(settings, dict) and settings.get("favorite") is value
 
 
 def album_children(album_id: str, op: str, node_ids: list[str]) -> None:
@@ -928,18 +1142,19 @@ def _apply_in_batches(action, node_ids: list[str], what: str) -> tuple[set, set,
     return done, gone, failed
 
 
-def upload_to_amazon(local_path: Path, name: str, root_id: str) -> str:
-    """Stream a file into the Amazon Photos root folder and return its node ID.
+def upload_to_amazon(local_path: Path, name: str, parent_id: str) -> str:
+    """Stream a file into an Amazon folder (the root or AP_PARENT_FOLDER) and return its node ID.
 
     Raises AmazonError (code 409 on name/content conflict).
     """
-    metadata = json.dumps({"name": name, "kind": "FILE", "parents": [root_id]}).encode()
+    metadata = json.dumps({"name": name, "kind": "FILE", "parents": [parent_id]}).encode()
     with open(local_path, "rb") as f:
         body, content_type = _encode_multipart(
             {
                 "metadata": (None, metadata, "application/json"),
                 "content": (name, f, "application/octet-stream"),
-            }
+            },
+            _UPLOAD_LIMITER,
         )
         raw = _amazon_call(
             _url_with_params(f"{AMAZON_CONTENT_URL}/nodes"),
@@ -965,8 +1180,13 @@ def _conflict_node_id(body: str) -> str | None:
     return match.group(1) if match else None
 
 
-def find_existing_node(conflict_body: str, name: str, md5: str, root_id: str) -> str | None:
-    """After a 409, find an AVAILABLE node with identical content (MD5)."""
+def find_existing_node(conflict_body: str, name: str, md5: str, parent_id: str) -> str | None:
+    """After a 409, find an AVAILABLE node with identical content (MD5).
+
+    `parent_id` is the folder the upload went to: a name conflict can only
+    happen there. The MD5 lookup is account-wide, so a copy elsewhere (e.g.
+    the phone's own backup in the root) is adopted, not duplicated.
+    """
     candidates: list[dict] = []
     node_id = _conflict_node_id(conflict_body)
     if node_id:
@@ -978,7 +1198,7 @@ def find_existing_node(conflict_body: str, name: str, md5: str, root_id: str) ->
             pass
     for label, filters in (
         ("md5", f"kind:FILE AND contentProperties.md5:{md5}"),
-        ("name", f"kind:FILE AND parents:{root_id} AND name:{_escape_filter(name)}"),
+        ("name", f"kind:FILE AND parents:{parent_id} AND name:{_escape_filter(name)}"),
     ):
         try:
             candidates.extend(list_nodes(filters))
@@ -1446,16 +1666,16 @@ def check_immich_version() -> str:
     return text
 
 
-def search_album_assets(album_id: str, extra_filter: dict | None = None) -> list[dict]:
-    """All non-trashed, visible assets of an album via POST /search/metadata.
+def search_assets(extra_filter: dict | None = None) -> list[dict]:
+    """All non-trashed, visible assets matching a filter via POST /search/metadata.
 
     Uses the structured search shape (Immich >= 3.2): flat `albumIds`/`page`
     are deprecated and cannot be combined with `cursor`.
-    `visibility in [archive, timeline]` mirrors the album's assetCount.
+    `visibility in [archive, timeline]` mirrors the album's assetCount and the
+    statistics used for the library completeness check.
     """
     body: dict = {
         "filter": {
-            "albumIds": {"any": [album_id]},
             "visibility": {"in": ["archive", "timeline"]},
             "trashedAt": {"eq": None},
             **(extra_filter or {}),
@@ -1482,6 +1702,48 @@ def search_album_assets(album_id: str, extra_filter: dict | None = None) -> list
             raise ValueError("Immich returned the same search cursor twice")
         seen_cursors.add(cursor)
         body = {**body, "cursor": cursor}
+
+
+def search_album_assets(album_id: str, extra_filter: dict | None = None) -> list[dict]:
+    """All non-trashed, visible assets of an album (see search_assets)."""
+    return search_assets({"albumIds": {"any": [album_id]}, **(extra_filter or {})})
+
+
+def immich_user_id() -> str:
+    """ID of the user the API key belongs to (GET /users/me, permission user.read)."""
+    try:
+        me = immich_get("users/me")
+    except HTTPError as e:
+        raise FatalError(f"Immich answered HTTP {e.code} for GET /users/me - IMMICH_LIBRARY needs "
+                         "the user.read permission on the API key") from None
+    user_id = me.get("id") if isinstance(me, dict) else None
+    if not isinstance(user_id, str) or not UUID_RE.fullmatch(user_id):
+        raise FatalError("Immich returned no user id for GET /users/me - IMMICH_LIBRARY needs user.read")
+    return user_id
+
+
+def library_asset_count() -> int:
+    """Non-trashed timeline + archive assets the user owns (GET /assets/statistics)."""
+    total = 0
+    for visibility in ("timeline", "archive"):
+        stats = immich_get(f"assets/statistics?visibility={visibility}&isTrashed=false")
+        if not isinstance(stats, dict) or not isinstance(stats.get("total"), int):
+            raise ValueError("Immich statistics reply has no 'total'")
+        total += stats["total"]
+    return total
+
+
+def fetch_companion(video_id: str) -> dict:
+    """The hidden video of a Live Photo (GET /assets/{id}); SkipAsset if unusable."""
+    try:
+        asset = immich_get(f"assets/{video_id}")
+    except HTTPError as e:
+        raise SkipAsset(f"Immich answered HTTP {e.code} for the Live Photo video") from None
+    if not isinstance(asset, dict) or asset.get("id") != video_id:
+        raise SkipAsset("Immich returned a different asset for the Live Photo video")
+    if asset.get("type") != "VIDEO" or asset.get("isTrashed"):
+        raise SkipAsset("Live Photo video is not an available video")
+    return asset
 
 
 def get_album_asset_count(album_id: str) -> int:
@@ -1599,23 +1861,29 @@ def fetch_original(asset: dict, dest: Path) -> tuple[str, int, str]:
     return md5, size, "api"
 
 
-def sync_asset(asset: dict, name: str, tmp_dir: str, root_id: str) -> tuple[str, str]:
-    """Stage one asset and upload it. Returns (node_id, how) with how in uploaded/adopted."""
+def sync_asset(asset: dict, name: str, tmp_dir: str, parent_id: str) -> tuple[str, str, int]:
+    """Stage one asset and upload it into `parent_id`.
+
+    Returns (node_id, how, size) with how in uploaded/adopted. Safe to call
+    from several threads at once: each asset has its own staging file and the
+    caller applies the result to the state.
+    """
     asset_id = asset["id"]
     local_path = Path(tmp_dir) / asset_id  # asset_id is a validated UUID
     try:
-        md5, _, source = fetch_original(asset, local_path)
-        SOURCE_COUNTS[source] = SOURCE_COUNTS.get(source, 0) + 1
+        md5, size, source = fetch_original(asset, local_path)
+        with _SOURCE_LOCK:
+            SOURCE_COUNTS[source] = SOURCE_COUNTS.get(source, 0) + 1
         upload_name = name
         for attempt in range(2):
             try:
-                return upload_to_amazon(local_path, upload_name, root_id), "uploaded"
+                return upload_to_amazon(local_path, upload_name, parent_id), "uploaded", size
             except AmazonError as e:
                 if isinstance(e, AmazonAuthError) or e.code != 409:
                     raise
-                existing = find_existing_node(e.body, upload_name, md5, root_id)
+                existing = find_existing_node(e.body, upload_name, md5, parent_id)
                 if existing:
-                    return existing, "adopted"
+                    return existing, "adopted", size
                 if attempt == 0:
                     upload_name = _disambiguated_name(name, asset_id)
                     log.info(f"  Name conflict with different content, retrying as {upload_name}")
@@ -1640,8 +1908,8 @@ def flush_pending_album_adds(state: dict) -> int:
     """Add uploaded-but-not-yet-linked nodes to the album. Returns number of failures."""
     pending = list(dict.fromkeys(state["pending_album_add"]))  # de-duplicate, keep order
     album_id = state["album_node_id"]
-    if not pending:
-        return 0
+    if not pending or not AP_ALBUM_NAME:
+        return 0  # without a target album, pending links wait until one is configured again
     if DRY_RUN or not album_id:
         log.info(f"[dry-run] Would add {len(pending)} node(s) to the Amazon album")
         return 0
@@ -1661,6 +1929,8 @@ def flush_pending_album_adds(state: dict) -> int:
 
 def _resolve_albums() -> tuple[list[tuple[str, str]], bool]:
     """Map IMMICH_ALBUMS names to IDs. Returns (albums, all_found)."""
+    if not ALBUMS_TO_SYNC:
+        return [], True  # library mode without albums
     albums = immich_get("albums")
     if ALL_ALBUMS:
         targets = []
@@ -1800,46 +2070,45 @@ def select_prune_candidates(state: dict, retired: list[str]) -> list[str]:
     return sorted(chosen, key=lambda a: (_retired_timestamp(state, a), a))
 
 
-def run() -> int:
-    log.info("Starting Immich → Amazon Photos sync" + (" [DRY RUN]" if DRY_RUN else ""))
-    state = load_state()
-    synced: dict[str, str] = state["synced"]
+class _Sources:
+    """Everything one run learned from Immich."""
 
-    log.info(f"Immich server version {check_immich_version()}")
-    target_albums, immich_complete = _resolve_albums()
-    if not target_albums:
-        log.error("No matching albums found. Check IMMICH_ALBUMS.")
-        return EXIT_ERROR
-    excluded_tag_ids = resolve_excluded_tags()
-    SOURCE_COUNTS.clear()
-    if TRANSFER_WINDOW is not None:
-        start, end = TRANSFER_WINDOW
-        log.info(f"Upload window {start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d} "
-                 f"{TRANSFER_TZ.key}: currently {'open' if transfer_window_open() else 'closed'}")
+    def __init__(self):
+        self.present: dict[str, dict] = {}  # every asset in a source (filters do not matter)
+        self.wanted: dict[str, dict] = {}  # present and eligible for upload
+        self.excluded: dict[str, int] = {}  # filter reason -> count (never deletion evidence)
+        self.album_members: dict[str, set[str]] = {}  # immich album id -> present asset ids
+        self.album_complete: dict[str, bool] = {}
+        self.complete = True
+        self.errors = 0
 
-    if AUTH_MODE == "device":
-        refresh_device_session()
-    root_id = get_root_id()
-    log.info(f"Amazon Photos root node: {root_id}")
+    def consider(self, asset: dict, tagged: set) -> bool:
+        asset_id = asset["id"]
+        self.present[asset_id] = asset
+        reason = exclusion_reason(asset, tagged)
+        if reason is None:
+            self.wanted[asset_id] = asset
+            return True
+        if reason != "type":
+            self.excluded[reason] = self.excluded.get(reason, 0) + 1
+        return False
 
-    album_id = find_or_create_album(AP_ALBUM_NAME, state["album_node_id"])
-    log.info(f"Amazon Photos album '{AP_ALBUM_NAME}': {album_id or '(to be created)'}")
-    if album_id != state["album_node_id"]:
-        if synced:
-            log.info(f"Album is new to this state - linking {len(synced)} tracked photo(s)")
-            pending = set(state["pending_album_add"])
-            state["pending_album_add"] += [n for n in synced.values() if n not in pending]
-        state["album_node_id"] = album_id
-        save_state(state)
 
-    errors = flush_pending_album_adds(state)
-    synced = state["synced"]
+def _valid_asset(asset) -> bool:
+    return isinstance(asset, dict) and isinstance(asset.get("id"), str) and bool(UUID_RE.fullmatch(asset["id"]))
 
-    # Collect all current assets across target albums
-    present_ids: set[str] = set()
-    wanted: dict[str, dict] = {}
-    excluded: dict[str, int] = {}  # filter reason -> count (never deletion evidence)
+
+def collect_sources(target_albums: list[tuple[str, str]], my_id: str | None,
+                    excluded_tag_ids: list[str]) -> _Sources:
+    """List every configured album and (IMMICH_LIBRARY) the user's library.
+
+    A listing counts as complete only when its size matches what Immich
+    reports separately (album assetCount, library statistics). Anything else
+    makes the run incomplete, which blocks every deletion.
+    """
+    src = _Sources()
     for album_name, immich_album_id in target_albums:
+        src.album_complete[immich_album_id] = False
         try:
             assets = search_album_assets(immich_album_id)
             expected = get_album_asset_count(immich_album_id)
@@ -1851,15 +2120,16 @@ def run() -> int:
             raise
         except Exception as e:
             log.error(f"Immich query for album '{album_name}' failed: {e}")
-            immich_complete = False
-            errors += 1
+            src.complete = False
+            src.errors += 1
             continue
 
+        complete = True
         unique = {}
         for a in assets:
-            if not isinstance(a.get("id"), str) or not UUID_RE.fullmatch(a["id"]):
+            if not _valid_asset(a):
                 log.error(f"Album '{album_name}': ignoring asset with invalid id")
-                immich_complete = False
+                complete = False
                 continue
             unique[a["id"]] = a
         if len(unique) != expected:
@@ -1867,73 +2137,603 @@ def run() -> int:
                 f"Album '{album_name}': search returned {len(unique)} assets but album "
                 f"reports assetCount={expected} - no deletions this run"
             )
-            immich_complete = False
+            complete = False
+        src.album_complete[immich_album_id] = complete
+        src.complete &= complete
 
+        members = src.album_members.setdefault(immich_album_id, set())
         album_wanted = 0
         for asset_id, a in unique.items():
             if a.get("isTrashed"):
                 continue
-            present_ids.add(asset_id)
-            reason = exclusion_reason(a, tagged)
-            if reason is None:
-                wanted[asset_id] = a
-                album_wanted += 1
-            elif reason != "type":
-                excluded[reason] = excluded.get(reason, 0) + 1
+            members.add(asset_id)
+            album_wanted += src.consider(a, tagged)
         log.info(f"Album '{album_name}': {len(unique)} assets, {album_wanted} eligible "
                  f"({'/'.join(sorted(SYNC_TYPES))})")
 
-    if excluded:
-        log.info("Filtered out (not uploaded, not deleted): "
-                 + ", ".join(f"{k} {v}" for k, v in sorted(excluded.items())))
-    new_assets = [a for asset_id, a in wanted.items() if asset_id not in synced]
-    log.info(f"{len(wanted)} assets in source albums, {len(new_assets)} new to sync")
+    if LIBRARY_MODE:
+        try:
+            items = search_assets()
+            expected = library_asset_count()
+            tagged = set()
+            if excluded_tag_ids:
+                tagged = {a.get("id") for a in search_assets({"tagIds": {"any": excluded_tag_ids}})}
+        except FatalError:
+            raise
+        except Exception as e:
+            log.error(f"Immich library query failed: {e}")
+            src.complete = False
+            src.errors += 1
+            return src
+        owned: dict[str, dict] = {}
+        others = 0
+        complete = True
+        for a in items:
+            if not _valid_asset(a):
+                log.error("Library: ignoring asset with invalid id")
+                complete = False
+                continue
+            if a.get("ownerId") != my_id:
+                others += 1  # partner assets: only through albums
+                continue
+            owned[a["id"]] = a
+        if len(owned) != expected:
+            log.warning(
+                f"Library: search returned {len(owned)} of your assets but Immich's statistics "
+                f"report {expected} - no deletions this run"
+            )
+            complete = False
+        src.complete &= complete
+        library_wanted = sum(src.consider(a, tagged) for a in owned.values() if not a.get("isTrashed"))
+        log.info(f"Library: {len(owned)} assets, {library_wanted} eligible ({'/'.join(sorted(SYNC_TYPES))})"
+                 + (f"; {others} partner asset(s) ignored (add them through an album)" if others else ""))
+    return src
 
-    tracked_before = len(synced)  # deletion brake base, excluding this run's uploads
-    total_uploaded = 0
-    total_skipped = 0
-    total_deferred = 0
-    with tempfile.TemporaryDirectory(prefix="immich-sync-") as tmp:
-        for index, asset in enumerate(new_assets):
-            if not transfer_window_open():
-                total_deferred = len(new_assets) - index
-                log.info(f"Upload window closed: {total_deferred} new asset(s) deferred to a later run")
-                break
-            asset_id = asset["id"]
-            name = safe_filename(asset.get("originalFileName"), asset_id, asset.get("originalMimeType"))
-            if DRY_RUN:
-                log.info(f"  [dry-run] Would upload {name} ({asset_id})")
-                continue
-            try:
-                node_id, how = sync_asset(asset, name, tmp, root_id)
-            except AmazonAuthError:
-                raise
-            except SkipAsset as e:
-                log.warning(f"  Skipped {name}: {e}")
-                total_skipped += 1
-                continue
-            except Exception as e:
-                log.error(f"  Failed {name}: {e}")
-                errors += 1
-                continue
+
+def companion_id(asset: dict) -> str | None:
+    """livePhotoVideoId of a still image, if it is a usable asset ID."""
+    video_id = asset.get("livePhotoVideoId")
+    if (asset.get("type") == "IMAGE" and isinstance(video_id, str) and UUID_RE.fullmatch(video_id)
+            and video_id != asset.get("id")):
+        return video_id
+    return None
+
+
+def plan_jobs(state: dict, wanted: dict[str, dict]) -> list[dict]:
+    """Upload work for this run: new assets, and Live Photo videos still missing."""
+    jobs: list[dict] = []
+    synced = state["synced"]
+    for asset_id, asset in wanted.items():
+        name = safe_filename(asset.get("originalFileName"), asset_id, asset.get("originalMimeType"))
+        video_id = companion_id(asset) if LIVE_PHOTO_MODE == "original_pair" else None
+        if asset_id not in synced:
+            jobs.append({"asset": asset, "still": asset, "name": name, "companion_id": video_id})
+        elif video_id:
+            pair = state["live_pairs"].get(asset_id)
+            if pair is None:
+                jobs.append({"asset": None, "still": asset, "name": name, "companion_id": video_id})
+            elif pair["video_id"] != video_id:
+                log.warning(f"  Live Photo video of {name} changed in Immich; the uploaded one "
+                            f"({pair['node_id']}) is kept and the new one is not uploaded")
+    return jobs
+
+
+def amazon_video_usage() -> int | None:
+    """Bytes of video Amazon reports (billable, else total), or None if unknown."""
+    try:
+        usage = ap_get("account/usage")
+    except AmazonAuthError:
+        raise
+    except Exception as e:
+        log.info(f"Amazon video usage unavailable ({type(e).__name__})")
+        return None
+    video = usage.get("video") if isinstance(usage, dict) else None
+    if not isinstance(video, dict):
+        return None
+    for key in ("billable", "total"):
+        value = (video.get(key) or {}).get("bytes") if isinstance(video.get(key), dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            return int(value)
+    return None
+
+
+class _VideoBudget:
+    """VIDEO_USAGE_LIMIT_GB: hold new video uploads once Amazon's video usage reaches it.
+
+    Usage is read once per run (lazily, only if a video is about to be
+    uploaded); videos uploaded during the run are added to it. If the usage
+    cannot be read, videos are held for this run rather than risk the budget.
+    """
+
+    def __init__(self):
+        self.loaded = False
+        self.observed: int | None = None
+        self.added = 0
+        self.announced = False
+
+    def held(self) -> bool:
+        if not VIDEO_USAGE_LIMIT_BYTES:
+            return False
+        if not self.loaded:
+            self.loaded = True
+            self.observed = amazon_video_usage()
+            if self.observed is None:
+                log.warning("Amazon video usage unknown - holding new video uploads this run "
+                            "(VIDEO_USAGE_LIMIT_GB)")
+            else:
+                log.info(f"Amazon video usage {_fmt_bytes(self.observed)} of "
+                         f"VIDEO_USAGE_LIMIT_GB {_fmt_bytes(VIDEO_USAGE_LIMIT_BYTES)}")
+        if self.observed is None:
+            return True
+        if self.observed + self.added >= VIDEO_USAGE_LIMIT_BYTES:
+            if not self.announced:
+                self.announced = True
+                log.warning("Video budget reached (VIDEO_USAGE_LIMIT_GB): holding new video uploads")
+            return True
+        return False
+
+
+def _attempt(fn) -> dict:
+    """Run one upload in a worker; turn the outcome into data for the main thread."""
+    try:
+        node_id, how, size = fn()
+    except AmazonAuthError as e:
+        return {"auth": e}
+    except SkipAsset as e:
+        return {"skip": str(e)}
+    except Exception as e:
+        return {"error": e}
+    return {"node": node_id, "how": how, "size": size}
+
+
+def run_job(job: dict, tmp: str, parent_id: str) -> dict:
+    """Upload one asset and/or its Live Photo video. Never raises; touches no state."""
+    out = {"job": job, "main": None, "companion": None}
+    if job["asset"] is not None:
+        out["main"] = _attempt(lambda: sync_asset(job["asset"], job["name"], tmp, parent_id))
+        if "node" not in out["main"]:
+            return out
+    if job["companion_id"]:
+        def companion():
+            video = fetch_companion(job["companion_id"])
+            name = safe_filename(video.get("originalFileName"), video["id"], video.get("originalMimeType"))
+            return sync_asset(video, name, tmp, parent_id)
+        out["companion"] = _attempt(companion)
+    return out
+
+
+def _admit(job: dict, budget: _VideoBudget, totals: dict) -> dict | None:
+    """Main thread, before a job starts: dry-run and video budget."""
+    if DRY_RUN:
+        if job["asset"] is not None:
+            log.info(f"  [dry-run] Would upload {job['name']} ({job['asset']['id']})")
+        if job["companion_id"]:
+            log.info(f"  [dry-run] Would upload the Live Photo video of {job['name']} ({job['companion_id']})")
+        return None
+    if job["asset"] is not None and job["asset"].get("type") == "VIDEO" and budget.held():
+        totals["deferred"] += 1
+        return None
+    if job["companion_id"] and budget.held():
+        if job["asset"] is None:
+            totals["deferred"] += 1
+            return None
+        job = {**job, "companion_id": None}
+    return job
+
+
+def _apply(state: dict, out: dict, totals: dict, budget: _VideoBudget) -> None:
+    """Main thread: record one finished job in the state (saved immediately)."""
+    job = out["job"]
+    name = job["name"]
+    still_id = job["still"]["id"]
+    main = out["main"]
+    if main is not None:
+        if "auth" in main:
+            raise main["auth"]
+        if "skip" in main:
+            log.warning(f"  Skipped {name}: {main['skip']}")
+            totals["skipped"] += 1
+        elif "error" in main:
+            log.error(f"  Failed {name}: {main['error']}")
+            totals["errors"] += 1
+        else:
+            node_id, how = main["node"], main["how"]
             log.info(f"  {how.capitalize()}: {name} → {node_id}")
-            synced[asset_id] = node_id
-            state["first_added"].setdefault(asset_id, _now_iso())
-            state["last_seen"][asset_id] = _now_iso()
-            state["pending_album_add"].append(node_id)
+            state["synced"][still_id] = node_id
+            state["first_added"].setdefault(still_id, _now_iso())
+            state["last_seen"][still_id] = _now_iso()
+            if AP_ALBUM_NAME:
+                state["pending_album_add"].append(node_id)
             if how == "adopted" and node_id not in state["adopted_nodes"]:
                 # not uploaded by us (could be the user's own backup): never trash it
                 state["adopted_nodes"].append(node_id)
+            if job["asset"].get("type") == "VIDEO":
+                budget.added += main["size"]
             save_state(state)
-            total_uploaded += 1
-            if len(state["pending_album_add"]) >= AMAZON_BATCH_SIZE:
-                errors += flush_pending_album_adds(state)
-                synced = state["synced"]
-        errors += flush_pending_album_adds(state)
-        synced = state["synced"]
+            totals["uploaded"] += 1
+    companion = out["companion"]
+    if companion is not None:
+        if "auth" in companion:
+            raise companion["auth"]
+        if "skip" in companion:
+            log.warning(f"  Live Photo video of {name} not uploaded ({companion['skip']}) - pair incomplete")
+            totals["skipped"] += 1
+        elif "error" in companion:
+            log.error(f"  Failed Live Photo video of {name}: {companion['error']}")
+            totals["errors"] += 1
+        else:
+            node_id, how = companion["node"], companion["how"]
+            log.info(f"  {how.capitalize()} Live Photo video: {name} → {node_id}")
+            state["live_pairs"][still_id] = {"video_id": job["companion_id"], "node_id": node_id}
+            if how == "adopted" and node_id not in state["adopted_nodes"]:
+                state["adopted_nodes"].append(node_id)
+            budget.added += companion["size"]
+            save_state(state)
+            totals["pairs"] += 1
+    if AP_ALBUM_NAME and len(state["pending_album_add"]) >= AMAZON_BATCH_SIZE:
+        totals["errors"] += flush_pending_album_adds(state)
 
-    # Refresh the timestamps used by age-based pruning. Assets seen in an Immich
-    # album now get a fresh last_seen; new uploads are stamped as first_added.
+
+def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
+    """Run the upload jobs, UPLOAD_WORKERS at a time.
+
+    Workers only stage and upload; every state change, save and album link
+    happens on this (main) thread, one result at a time, so the state file
+    stays consistent. A rejected Amazon login stops new jobs; the ones
+    already running are finished and recorded before the error is raised.
+    """
+    totals = {"uploaded": 0, "skipped": 0, "deferred": 0, "errors": 0, "pairs": 0}
+    budget = _VideoBudget()
+    auth_error: AmazonAuthError | None = None
+    with tempfile.TemporaryDirectory(prefix="immich-sync-") as tmp:
+        if UPLOAD_WORKERS == 1:
+            for index, job in enumerate(jobs):
+                if not transfer_window_open():
+                    totals["deferred"] += len(jobs) - index
+                    log.info(f"Upload window closed: {len(jobs) - index} upload(s) deferred to a later run")
+                    break
+                job = _admit(job, budget, totals)
+                if job is not None:
+                    _apply(state, run_job(job, tmp, parent_id), totals, budget)
+        else:
+            with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS, thread_name_prefix="upload") as pool:
+                queue = iter(enumerate(jobs))
+                running: set = set()
+                stop = False
+                while True:
+                    while not stop and len(running) < UPLOAD_WORKERS:
+                        item = next(queue, None)
+                        if item is None:
+                            stop = True
+                            break
+                        index, job = item
+                        if not transfer_window_open():
+                            totals["deferred"] += len(jobs) - index
+                            log.info(f"Upload window closed: {len(jobs) - index} upload(s) deferred to a later run")
+                            stop = True
+                            break
+                        try:
+                            job = _admit(job, budget, totals)
+                        except AmazonAuthError as e:
+                            auth_error, stop = e, True
+                            break
+                        if job is not None:
+                            running.add(pool.submit(run_job, job, tmp, parent_id))
+                    if not running:
+                        break
+                    done, running = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        try:
+                            _apply(state, future.result(), totals, budget)
+                        except AmazonAuthError as e:
+                            auth_error = auth_error or e
+                            stop = True
+            if auth_error is not None:
+                raise auth_error
+        totals["errors"] += flush_pending_album_adds(state)
+    return totals
+
+
+def _mirror_album_name(immich_name: str, immich_album_id: str) -> str:
+    name = "".join(ch for ch in f"{MIRROR_ALBUM_PREFIX}{immich_name}" if ch.isprintable()).strip()
+    return name[:200] or f"Immich album {immich_album_id[:8]}"
+
+
+def _forget_gone_nodes(state: dict, gone: set) -> None:
+    """Amazon answered 404 for these nodes: forget them so their assets are uploaded again."""
+    if gone:
+        log.warning(f"  {len(gone)} node(s) no longer exist on Amazon; will re-upload")
+        state["synced"] = {a: n for a, n in state["synced"].items() if n not in gone}
+
+
+def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _Sources) -> tuple[int, bool]:
+    """MIRROR_ALBUMS: one Amazon album per Immich album, created and owned by this tool.
+
+    Only albums recorded in state["mirror_albums"] (created here) are ever
+    changed, and only memberships this tool added are ever removed. Removals
+    need a complete listing of that album and pass the deletion brake.
+    Albums that drop out of the sources are left as they are.
+    Returns (errors, removals_blocked).
+    """
+    errors = 0
+    blocked = False
+    mirrors = state["mirror_albums"]
+    current = {aid for _, aid in target_albums}
+    left = [aid for aid in mirrors if aid not in current]
+    if left:
+        log.info(f"{len(left)} mirrored album(s) are not in this run's sources - left unchanged on Amazon")
+    for immich_name, immich_album_id in target_albums:
+        name = _mirror_album_name(immich_name, immich_album_id)
+        entry = mirrors.get(immich_album_id)
+        if entry is not None:
+            node = get_node(entry["node_id"])
+            if not _available(node, "VISUAL_COLLECTION"):
+                log.warning(f"Mirrored album '{entry['name']}' ({entry['node_id']}) is gone on Amazon - recreating it")
+                entry = None
+            elif entry["name"] != name:
+                if node.get("name") != entry["name"]:
+                    log.info(f"Mirrored album {entry['node_id']} was renamed on Amazon to "
+                             f"'{node.get('name')}' - keeping that name")
+                    if not DRY_RUN:
+                        entry["name"] = name
+                        save_state(state)
+                elif DRY_RUN:
+                    log.info(f"[dry-run] Would rename mirrored album '{entry['name']}' to '{name}'")
+                else:
+                    try:
+                        rename_node(entry["node_id"], name)
+                    except AmazonAuthError:
+                        raise
+                    except Exception as e:
+                        log.error(f"Renaming mirrored album '{entry['name']}' failed: {e}")
+                        errors += 1
+                    else:
+                        log.info(f"Renamed mirrored album '{entry['name']}' → '{name}'")
+                        entry["name"] = name
+                        save_state(state)
+        if entry is None:
+            if DRY_RUN:
+                log.info(f"[dry-run] Would create mirrored album '{name}'")
+                entry = {"node_id": None, "name": name, "members": []}
+            else:
+                try:
+                    node_id = create_album(name)
+                except AmazonAuthError:
+                    raise
+                except Exception as e:
+                    log.error(f"Creating mirrored album '{name}' failed: {e}")
+                    errors += 1
+                    continue
+                log.info(f"Created mirrored album '{name}' → {node_id}")
+                entry = mirrors[immich_album_id] = {"node_id": node_id, "name": name, "members": []}
+                save_state(state)
+
+        album_node = entry["node_id"]
+        members = set(entry["members"])
+        synced = state["synced"]
+        desired = {synced[a] for a in src.album_members.get(immich_album_id, ()) if a in synced}
+        to_add = sorted(desired - members)
+        to_remove = sorted(members - desired)
+        if to_remove and not src.album_complete.get(immich_album_id):
+            log.error(f"Mirrored album '{name}': not removing {len(to_remove)} photo(s) - "
+                      "Immich data for this album is incomplete")
+            blocked, to_remove = True, []
+        elif to_remove and (len(to_remove) > MAX_DELETE_COUNT
+                            or len(to_remove) / max(len(members), 1) > MAX_DELETE_FRACTION):
+            log.error(f"Mirrored album '{name}': deletion brake - {len(to_remove)} of {len(members)} "
+                      f"photos would be removed (limits: MAX_DELETE_COUNT={MAX_DELETE_COUNT}, "
+                      f"MAX_DELETE_FRACTION={MAX_DELETE_FRACTION:g}). Nothing removed.")
+            blocked, to_remove = True, []
+        if DRY_RUN:
+            if to_add or to_remove:
+                log.info(f"[dry-run] Mirrored album '{name}': would add {len(to_add)}, remove {len(to_remove)}")
+            continue
+        if to_add:
+            done, gone, failed = _apply_in_batches(
+                lambda ids: album_children(album_node, "add", ids), to_add, f"Add to album '{name}'")
+            members |= done
+            _forget_gone_nodes(state, gone)
+            errors += len(failed)
+        if to_remove:
+            done, gone, failed = _apply_in_batches(
+                lambda ids: album_children(album_node, "remove", ids), to_remove, f"Remove from album '{name}'")
+            members -= done | gone
+            errors += len(failed)
+        if to_add or to_remove:
+            log.info(f"Mirrored album '{name}': {len(desired)} photo(s), "
+                     f"added {len(to_add)}, removed {len(to_remove)}")
+        entry["members"] = sorted(members)
+        save_state(state)
+    return errors, blocked
+
+
+def sync_favorites(state: dict, present: dict[str, dict]) -> int:
+    """FAVORITES: star Amazon nodes of Immich favorites (and, in mirror mode, unstar).
+
+    Every write is verified by re-reading the node. Only stars this tool set
+    ("applied") are ever removed; a star that was already there is recorded
+    as "observed" and never touched.
+    Returns the number of errors.
+    """
+    synced = state["synced"]
+    favorites = state["favorites"]
+    wishes: dict[str, list] = {}
+    for asset_id, asset in present.items():
+        node_id = synced.get(asset_id)
+        if node_id:
+            wishes.setdefault(node_id, []).append(asset.get("isFavorite"))
+    errors = starred = unstarred = 0
+    changed = False
+    for node_id, values in wishes.items():
+        if any(v is True for v in values):
+            desire = True
+        elif all(v is False for v in values):
+            desire = False
+        else:
+            continue  # Immich did not say: never act on missing data
+        record = favorites.get(node_id)
+        if desire and record:
+            continue
+        if not desire and (record is None or (record == "applied" and FAVORITES != "mirror")):
+            continue
+        if not desire and record == "observed":
+            if not DRY_RUN:
+                del favorites[node_id]
+                changed = True
+            continue
+        if DRY_RUN:
+            log.info(f"  [dry-run] Would {'star' if desire else 'unstar'} {node_id}")
+            continue
+        try:
+            node = get_node(node_id)
+            if not _available(node, "FILE"):
+                if not desire:
+                    del favorites[node_id]
+                    changed = True
+                continue
+            current = node_favorite(node)
+            if desire:
+                if current is True:
+                    favorites[node_id] = "observed"  # starred by someone else: never ours to remove
+                elif set_favorite(node_id, True):
+                    favorites[node_id] = "applied"
+                    starred += 1
+                else:
+                    log.error(f"  Favorite on {node_id} could not be verified")
+                    errors += 1
+                    continue
+            elif current is True:
+                if set_favorite(node_id, False):
+                    del favorites[node_id]
+                    unstarred += 1
+                else:
+                    log.error(f"  Removing the favorite on {node_id} could not be verified")
+                    errors += 1
+                    continue
+            elif current is False:
+                del favorites[node_id]  # already unstarred on Amazon
+            else:
+                log.warning(f"  Favorite state of {node_id} unknown on Amazon - not unstarring")
+                continue
+            changed = True
+        except AmazonAuthError:
+            raise
+        except Exception as e:
+            log.error(f"  Favorite update for {node_id} failed: {e}")
+            errors += 1
+    if changed:
+        save_state(state)
+    if starred or unstarred:
+        log.info(f"Favorites: starred {starred}, unstarred {unstarred}")
+    return errors
+
+
+def retire_companions(state: dict, asset_ids: list[str]) -> tuple[list[str], int]:
+    """Before stills are deleted, retire their Live Photo videos the same way.
+
+    Returns the stills that may now be deleted (a still whose video could not
+    be trashed waits for a later run, so a pair is never split) and the
+    number of errors.
+    """
+    pairs = state["live_pairs"]
+    leaving = set(asset_ids)
+    with_pair = [a for a in asset_ids if a in pairs]
+    if not with_pair:
+        return asset_ids, 0
+    still_used = {n for a, n in state["synced"].items() if a not in leaving}
+    still_used |= {p["node_id"] for a, p in pairs.items() if a not in leaving}
+    adopted = set(state["adopted_nodes"])
+    retired: set[str] = set()
+    to_trash: dict[str, list[str]] = {}
+    for asset_id in with_pair:
+        node_id = pairs[asset_id]["node_id"]
+        if DELETE_MODE == "trash" and node_id not in still_used and node_id not in adopted:
+            to_trash.setdefault(node_id, []).append(asset_id)
+        else:
+            retired.add(asset_id)
+    blocked: set[str] = set()
+    errors = 0
+    if to_trash:
+        done, gone, failed = _apply_in_batches(trash_nodes, list(to_trash), "Trash Live Photo video")
+        already = {n for n in failed if _is_trashed(n)}
+        for node_id, stills in to_trash.items():
+            if node_id in done or node_id in gone or node_id in already:
+                retired.update(stills)
+                log.info(f"  Trashed Live Photo video {node_id}")
+            else:
+                blocked.update(stills)
+                errors += 1
+    nodes = {pairs[a]["node_id"] for a in retired}
+    for asset_id in retired:
+        del pairs[asset_id]
+    unused = nodes - still_used
+    state["adopted_nodes"] = [n for n in state["adopted_nodes"] if n not in unused]
+    for node_id in unused:
+        state["favorites"].pop(node_id, None)
+    save_state(state)
+    return [a for a in asset_ids if a not in blocked], errors
+
+
+def run() -> int:
+    log.info("Starting Immich → Amazon Photos sync" + (" [DRY RUN]" if DRY_RUN else ""))
+    state = load_state()
+
+    log.info(f"Immich server version {check_immich_version()}")
+    target_albums, immich_complete = _resolve_albums()
+    if not target_albums and not LIBRARY_MODE:
+        log.error("No matching albums found. Check IMMICH_ALBUMS.")
+        return EXIT_ERROR
+    my_id = immich_user_id() if LIBRARY_MODE else None
+    excluded_tag_ids = resolve_excluded_tags()
+    SOURCE_COUNTS.clear()
+    if TRANSFER_WINDOW is not None:
+        start, end = TRANSFER_WINDOW
+        log.info(f"Upload window {start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d} "
+                 f"{TRANSFER_TZ.key}: currently {'open' if transfer_window_open() else 'closed'}")
+
+    if AUTH_MODE == "device":
+        refresh_device_session()
+    root_id = get_root_id()
+    log.info(f"Amazon Photos root node: {root_id}")
+    parent_id: str | None = root_id
+    if AP_PARENT_FOLDER:
+        parent_id = resolve_parent_folder(state, root_id)
+        log.info(f"Upload folder '{AP_PARENT_FOLDER}': {parent_id or '(to be created)'}")
+
+    if AP_ALBUM_NAME:
+        mirror_ids = {e["node_id"] for e in state["mirror_albums"].values()}
+        album_id = find_or_create_album(AP_ALBUM_NAME, state["album_node_id"], mirror_ids)
+        log.info(f"Amazon Photos album '{AP_ALBUM_NAME}': {album_id or '(to be created)'}")
+        if album_id != state["album_node_id"]:
+            if state["synced"]:
+                log.info(f"Album is new to this state - linking {len(state['synced'])} tracked photo(s)")
+                pending = set(state["pending_album_add"])
+                state["pending_album_add"] += [n for n in state["synced"].values() if n not in pending]
+            state["album_node_id"] = album_id
+            save_state(state)
+
+    errors = flush_pending_album_adds(state)
+
+    src = collect_sources(target_albums, my_id, excluded_tag_ids)
+    immich_complete = immich_complete and src.complete
+    errors += src.errors
+    present_ids = set(src.present)
+    if src.excluded:
+        log.info("Filtered out (not uploaded, not deleted): "
+                 + ", ".join(f"{k} {v}" for k, v in sorted(src.excluded.items())))
+    jobs = plan_jobs(state, src.wanted)
+    new_count = sum(1 for j in jobs if j["asset"] is not None)
+    videos = sum(1 for j in jobs if j["companion_id"])
+    log.info(f"{len(src.wanted)} assets in sources, {new_count} new to sync"
+             + (f", {videos} Live Photo video(s) to add" if videos else ""))
+
+    tracked_before = len(state["synced"])  # deletion brake base, excluding this run's uploads
+    totals = transfer(state, jobs, parent_id)
+    errors += totals["errors"]
+    synced = state["synced"]
+
+    # Refresh the timestamps used by age-based pruning. Assets seen in a source
+    # now get a fresh last_seen; new uploads are stamped as first_added.
     stamp = _now_iso()
     for asset_id in present_ids:
         if asset_id in synced:
@@ -1941,7 +2741,15 @@ def run() -> int:
             state["first_added"].setdefault(asset_id, stamp)
     save_state(state)
 
-    # Assets that left all target albums since the last run
+    delete_blocked = False
+    if MIRROR_ALBUMS:
+        mirror_errors, delete_blocked = sync_mirror_albums(state, target_albums, src)
+        errors += mirror_errors
+    if FAVORITES != "off":
+        errors += sync_favorites(state, src.present)
+    synced = state["synced"]
+
+    # Assets that left every source since the last run
     removed = sorted(set(synced) - present_ids)
     if SYNC_MODE == "mirror":
         candidates = removed
@@ -1956,7 +2764,6 @@ def run() -> int:
             log.info(f"Prune policy {PRUNE_MODE}: {len(candidates)} retired asset(s) selected")
 
     total_deleted = 0
-    delete_blocked = False
     if candidates:
         fraction = len(candidates) / max(tracked_before, 1)
         if not immich_complete:
@@ -1975,12 +2782,17 @@ def run() -> int:
             )
             delete_blocked = True
         elif DRY_RUN:
+            where = "from album" if AP_ALBUM_NAME else "from tracking"
             for asset_id in candidates:
                 log.info(f"  [dry-run] Would remove {asset_id} ({synced[asset_id]}) "
-                         f"from album{' and trash it' if DELETE_MODE == 'trash' else ''}")
+                         f"{where}{' and trash it' if DELETE_MODE == 'trash' else ''}"
+                         + (" with its Live Photo video" if asset_id in state["live_pairs"] else ""))
         else:
-            total_deleted, delete_errors = delete_assets(state, candidates)
-            errors += delete_errors
+            candidates, companion_errors = retire_companions(state, candidates)
+            errors += companion_errors
+            if candidates:
+                total_deleted, delete_errors = delete_assets(state, candidates)
+                errors += delete_errors
             synced = state["synced"]
 
     log_storage_usage()
@@ -1988,8 +2800,9 @@ def run() -> int:
     if DIRECT_ROOTS and SOURCE_COUNTS:
         sources = f" (from disk: {SOURCE_COUNTS.get('direct', 0)}, via Immich: {SOURCE_COUNTS.get('api', 0)})"
     log.info(
-        f"Done. Uploaded: {total_uploaded}{sources}, Deleted: {total_deleted}, Skipped: {total_skipped}, "
-        + (f"Deferred: {total_deferred}, " if total_deferred else "")
+        f"Done. Uploaded: {totals['uploaded']}{sources}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
+        + (f"Live Photo videos: {totals['pairs']}, " if totals["pairs"] else "")
+        + (f"Deferred: {totals['deferred']}, " if totals["deferred"] else "")
         + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")
     )
     if delete_blocked:
@@ -2012,10 +2825,11 @@ def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
     """Remove assets' nodes from the album (and trash them). Returns (deleted, errors).
 
     Nodes adopted from an existing Amazon file are only removed from the album,
-    never trashed. State is saved after every batch.
+    never trashed. Nodes are also taken out of the mirrored albums this tool
+    added them to. State is saved after every batch.
     """
     synced = state["synced"]
-    album_id = state["album_node_id"]
+    album_id = state["album_node_id"] if AP_ALBUM_NAME else None
     leaving = set(asset_ids)
     # identical content can map two Immich assets to one adopted node - keep shared nodes
     still_used = {n for a, n in synced.items() if a not in leaving}
@@ -2038,11 +2852,23 @@ def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
         batch = node_ids[i:i + AMAZON_BATCH_SIZE]
         # nodes still waiting for "add to album" are not in the album yet
         pending = set(state["pending_album_add"])
-        in_album = [n for n in batch if n not in pending]
-        done, gone, failed = _apply_in_batches(
-            lambda ids: album_children(album_id, "remove", ids), in_album, "Remove from album"
-        )
-        removed_ok = [n for n in batch if n in done or n in gone or n in pending]
+        if album_id:
+            in_album = [n for n in batch if n not in pending]
+            done, gone, failed = _apply_in_batches(
+                lambda ids: album_children(album_id, "remove", ids), in_album, "Remove from album"
+            )
+            removed_ok = [n for n in batch if n in done or n in gone or n in pending]
+        else:
+            failed = set()
+            removed_ok = list(batch)
+        for entry in state["mirror_albums"].values():
+            members = set(entry["members"])
+            linked = [n for n in removed_ok if n in members]
+            if linked:
+                m_done, m_gone, _ = _apply_in_batches(
+                    lambda ids: album_children(entry["node_id"], "remove", ids), linked,
+                    f"Remove from album '{entry['name']}'")
+                entry["members"] = sorted(members - m_done - m_gone)
 
         finished = {n for n in removed_ok if DELETE_MODE != "trash" or n in adopted}
         to_trash = [n for n in removed_ok if n not in finished]
@@ -2055,7 +2881,8 @@ def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
         for node_id in batch:
             if node_id not in finished:
                 continue
-            action = "Trashed" if node_id in to_trash else "Removed from album"
+            action = "Trashed" if node_id in to_trash else ("Removed from album" if album_id else "Forgotten")
+            state["favorites"].pop(node_id, None)
             for asset_id in node_to_assets[node_id]:
                 del synced[asset_id]
                 state["first_added"].pop(asset_id, None)

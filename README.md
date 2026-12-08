@@ -1,6 +1,14 @@
 # immich-amazon-sync
 
-One-way sync from one or more [Immich](https://immich.app) albums into an **album** in [Amazon Photos](https://www.amazon.de/photos), with amazon.de as the default region.
+One-way backup from a self-hosted [Immich](https://immich.app) server to [Amazon Photos](https://www.amazon.com/photos). Pick what to send (whole Immich albums, every album, or your whole library) and where it goes (the Amazon root or a folder of your choice, optionally into one shared album or into one Amazon album per Immich album). amazon.de is the default region; any Amazon marketplace works via `AP_TLD`.
+
+Typical uses:
+
+- **Off-site copy of your library**: `IMMICH_LIBRARY=true`, optionally with `AP_PARENT_FOLDER=Immich` and `MIRROR_ALBUMS=true` so the Amazon side keeps your album structure.
+- **Amazon Echo Show / Fire TV slideshow**: these devices only show Amazon Photos albums, so sync a few Immich albums into one Amazon album (`AP_ALBUM_NAME`), often with `SYNC_MODE=accumulate`. This is what the project was originally built for.
+- **Sharing selected albums** with family members who use Amazon Photos.
+
+Everything beyond the original album → album sync is opt-in, so an existing setup keeps working unchanged.
 
 **This repository (rcodehub/immich-amazon-sync) combines the work of several forks** of [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync):
 
@@ -8,14 +16,14 @@ One-way sync from one or more [Immich](https://immich.app) albums into an **albu
 |--------|---------------------|
 | [airbone42/immich-amazon-sync](https://github.com/airbone42/immich-amazon-sync) | Immich 3.x support, sync into an Amazon Photos album, device login, gzip reply fix, hardened image |
 | [alandtse/immich-amazon-sync](https://github.com/alandtse/immich-amazon-sync) | `accumulate` mode with optional pruning, 25-item album batches, gzip/deflate decoding |
-| This fork | RAW/archive/tag filters, `IMMICH_ALBUMS=*`, reading originals from a local mount, an upload time window, retries with backoff, storage usage in the log, Unraid template and published image. These features were inspired by [thedavidweng/immich-amazon-sync](https://github.com/thedavidweng/immich-amazon-sync) (a separate Go rewrite) and written from scratch here; no code was copied from it. |
+| This fork | Whole-library backup, one Amazon album per Immich album, a destination folder, favorites, Apple Live Photo pairs, bandwidth cap, video budget, parallel uploads, RAW/archive/tag filters, `IMMICH_ALBUMS=*`, reading originals from a local mount, an upload time window, retries with backoff, storage usage in the log, Unraid template and published image. These features were inspired by [thedavidweng/immich-amazon-sync](https://github.com/thedavidweng/immich-amazon-sync) (a separate Go rewrite, AGPL-3.0) and written from scratch here; its code and documentation were only read to learn how the Amazon and Immich APIs behave, and no code was copied or translated from it. |
 
-The text below comes from the airbone42/alandtse forks. Their work was based on vanessa's commit `6d95d8c` and built for the same purpose: show self-hosted Immich photos on an **Amazon Echo Show**, which only accepts Amazon Photos as a photo source. Changes compared to upstream:
+The airbone42/alandtse forks were based on vanessa's commit `6d95d8c`. Changes compared to upstream:
 
 - Works with **Immich ≥ 3.2**: album contents come from `POST /api/search/metadata` with cursor pagination. Upstream relies on `GET /api/albums/{id}` → `assets`, which Immich 3.x no longer returns.
 - Configurable region (default **Germany / amazon.de**), with the upload host and cookie names derived from it.
-- Targets an Amazon Photos **album** (created if missing), not just the library root.
-- Safety: a deletion brake, dry-run mode, file name sanitising, secrets from files, no secrets in logs, non-root container.
+- Can target an Amazon Photos **album** (created if missing), not just the library root.
+- Safety: a deletion brake, completeness checks before any deletion, dry-run mode, file name sanitising, secrets from files, no secrets in logs, non-root container.
 - Robustness: streaming downloads and uploads, atomic and versioned state, clear handling of expired cookies, 409 conflict resolution by MD5.
 
 > [!WARNING]
@@ -24,13 +32,15 @@ The text below comes from the airbone42/alandtse forks. Their work was based on 
 ## How it works
 
 ```
-Immich albums ──(search/metadata, download original)──▶ Amazon Drive v1 upload (root folder)
-                                                         └─▶ add node to Amazon Photos album
+Immich albums / library ──(search/metadata, download original)──▶ Amazon Drive v1 upload
+                                                                   (root or AP_PARENT_FOLDER)
+                                                                   ├─▶ add to AP_ALBUM_NAME
+                                                                   └─▶ add to mirrored albums
 ```
 
-- Every run collects all assets of the configured Immich albums (non-trashed, visibility `timeline` or `archive`, i.e. exactly what the album shows).
-- New assets are downloaded, streamed to the Amazon Photos root folder and then added to the album `AP_ALBUM_NAME` in batches.
-- In `SYNC_MODE=mirror`, assets no longer in **any** configured album are removed from the Amazon album and, with `AP_DELETE_MODE=trash` (the default), moved to Amazon trash.
+- Every run collects all assets of the configured sources: the Immich albums in `IMMICH_ALBUMS` and, with `IMMICH_LIBRARY=true`, your whole library (non-trashed, visibility `timeline` or `archive`, i.e. exactly what Immich shows).
+- New assets are downloaded and streamed to Amazon (the root folder, or `AP_PARENT_FOLDER`). If `AP_ALBUM_NAME` is set they are then added to that album in batches; with `MIRROR_ALBUMS=true` each one is also added to the Amazon album that mirrors its Immich album.
+- In `SYNC_MODE=mirror`, assets no longer in **any** source are removed from the Amazon album and, with `AP_DELETE_MODE=trash` (the default), moved to Amazon trash.
 - In `SYNC_MODE=accumulate`, assets that leave Immich stay in the Amazon album to increase the Echo Show's rotation pool. `PRUNE_MODE=none` keeps them indefinitely; optional pruning only considers retired assets, never assets still in a source album. The `.env.example` starts in accumulate mode. Deleting an asset in Immich does not delete its Amazon copy in accumulate mode.
 - Only nodes this tool uploaded or adopted (those listed in the state file) are ever touched. The state file maps Immich asset IDs to Amazon node IDs and is saved after every upload.
 
@@ -59,6 +69,63 @@ All of these are off unless you set them, so an existing setup behaves exactly a
 - **Upload window**: `TRANSFER_WINDOW=23:00-06:00` only starts uploads inside that daily window (it may cross midnight), in `TRANSFER_TIMEZONE` (falls back to `TZ`, then UTC). Outside the window, new photos are deferred to a later run; album updates and deletions still happen.
 - **Retries**: Amazon reads and album/trash updates are retried on HTTP 429/5xx with exponential backoff (honouring `Retry-After`, at most 60 s per wait), up to `AMAZON_MAX_RETRIES` times (default 3). Uploads and album creation are never repeated automatically.
 - **Storage usage**: every run ends with a log line showing how much Amazon reports as used for photos and videos.
+
+## Backup features
+
+All of these are off unless you set them.
+
+### Whole library (`IMMICH_LIBRARY=true`)
+
+Backs up every photo (and, with `SYNC_TYPES=IMAGE,VIDEO`, every video) **you own** in Immich, not just albums: everything in your timeline and archive, minus trashed and locked assets. `IMMICH_ALBUMS` and `AP_ALBUM_NAME` become optional. Without `AP_ALBUM_NAME` the files are only uploaded and not put into any album; set it if you also want them collected in one album. Albums listed in `IMMICH_ALBUMS` are synced in addition (that is how a partner's photos get in: library mode leaves out assets a partner shares into your timeline, because their completeness cannot be checked).
+
+The API key additionally needs `user.read` (to know which assets are yours) and `asset.statistics`.
+
+Deletion in library mode: a photo that disappears from the library (for example because you deleted it in Immich) is treated like a photo that left all albums. It is only deleted on Amazon when the library listing was **verified complete**: the number of your assets the search returned must equal what `GET /api/assets/statistics` reports (timeline + archive, not trashed). Any mismatch, failed request or invalid record blocks every deletion in that run, and the deletion brake (`MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`) applies as always. With `SYNC_MODE=accumulate`, nothing is deleted at all unless a prune policy says so.
+
+### One Amazon album per Immich album (`MIRROR_ALBUMS=true`)
+
+Creates an Amazon Photos album for each album in `IMMICH_ALBUMS` (use `*` for all albums the API key can read) and keeps its membership in step with Immich. `MIRROR_ALBUM_PREFIX` (e.g. `Immich/`) is put in front of every album name. `AP_ALBUM_NAME` becomes optional.
+
+- Only albums this tool **created** are ever changed: an existing Amazon album with the same name is never taken over (a new one is created next to it). Their IDs are kept in the state file.
+- Only photos this tool **added** are ever removed from a mirrored album. Photos you add by hand stay.
+- A photo that leaves an Immich album is taken out of the mirrored album (it is not trashed while it is still in another source). These removals need a complete listing of that album (`assetCount` matches) and pass the deletion brake per album; otherwise nothing is removed and the exit code is 2.
+- Mirrored albums follow `SYNC_MODE=mirror` semantics for their membership even in accumulate mode; accumulate only decides what happens to the files themselves.
+- **Renames**: when an Immich album is renamed, the Amazon album is renamed too, unless you renamed it on Amazon yourself, in which case your name is kept.
+- An Immich album that is deleted, no longer found or no longer listed in `IMMICH_ALBUMS` stops being mirrored. Its Amazon album is left exactly as it is.
+- If you delete a mirrored album on Amazon, it is created again on the next run.
+
+### Destination folder (`AP_PARENT_FOLDER`)
+
+Uploads go into a folder of this name directly under the Amazon Drive root instead of into the root itself. The folder is created if it does not exist. If several folders with that name exist in the root, the run stops before uploading anything; rename or remove the extras. The folder's ID is stored and checked on every run, so a folder that was just created is never created twice.
+
+Upload conflicts (HTTP 409) are checked by name inside that folder; the MD5 lookup that adopts an existing copy instead of uploading a duplicate stays account-wide. Photos uploaded before you set the folder stay where they are, and Amazon only reports a name conflict per folder, so resetting the state file after changing the folder can upload a second copy into the new folder.
+
+### Favorites (`FAVORITES`)
+
+- `off` (default): favorites are not touched.
+- `add_only`: a photo that is a favorite in Immich is starred in Amazon Photos. Nothing is ever unstarred.
+- `mirror`: like `add_only`, and a star this tool set is removed again when the photo stops being a favorite in Immich. Stars you set yourself on Amazon (or that were there before) are recorded as "observed" and never removed.
+
+Every change is verified by reading the photo back from Amazon; a change that does not show up counts as an error and is tried again next run. If Immich or Amazon does not report a definite value, nothing is changed. Changing a star on Amazon by hand afterwards is not undone.
+
+### Apple Live Photos (`LIVE_PHOTO_MODE`)
+
+- `still_only` (default): only the photo is uploaded, as before.
+- `original_pair`: the hidden video part of a Live Photo (Immich's `livePhotoVideoId`) is uploaded too, unchanged, as its own file next to the photo. It is tracked together with the photo: when the photo is deleted or pruned, its video goes with it (a photo whose video cannot be trashed waits for the next run, so a pair is never split). The video is not added to albums, and Amazon does not show the two as one Live Photo. `MAX_FILE_MB` and the video budget apply to it, `SYNC_TYPES` does not. A missing video is logged as "pair incomplete" and retried next run.
+
+Switching to `original_pair` later uploads only the missing videos; switching back never deletes anything.
+
+### Bandwidth cap (`MAX_UPLOAD_KBPS`)
+
+Limits the combined upload speed to Amazon to this many kilobytes per second (1 KB = 1024 bytes), across all parallel uploads. Downloads from Immich are not limited. Unset or `0`: unlimited.
+
+### Video budget (`VIDEO_USAGE_LIMIT_GB`)
+
+Amazon Photos counts videos against your storage (with Prime, photos are free but videos are not). With a budget set, the tool reads Amazon's reported video usage (`GET /drive/v1/account/usage`, billable video bytes, falling back to total video bytes) before the first video upload of a run, adds what it uploads during the run, and **holds new video uploads** once the budget is reached. Photos keep uploading. Held videos count as "Deferred" and are retried every run. If Amazon's usage cannot be read, videos are held for that run rather than risk going over. With `UPLOAD_WORKERS` above 1, up to that many videos that were already running can finish past the budget.
+
+### Parallel uploads (`UPLOAD_WORKERS`)
+
+Number of uploads at the same time, 1 to 8 (default 1). Only the download and upload run in parallel; every state change, album link and state-file save still happens one at a time on the main thread, so the state file stays consistent. If Amazon rejects the login during a parallel run, no new uploads start, the ones already running are recorded, and the run stops with exit code 3. More workers mostly help with many small files on a fast connection; Amazon may answer with HTTP 429 if you push it.
 
 ## Unraid
 
@@ -108,6 +175,10 @@ In Immich, go to **Account Settings → API Keys → New API Key**. Do not grant
 | `asset.read`     | `POST /api/search/metadata`                               |
 | `asset.download` | `GET /api/assets/{id}/original`                           |
 | `tag.read`       | Only with `EXCLUDED_TAGS`: `GET /api/tags`                |
+| `user.read`      | Only with `IMMICH_LIBRARY`: `GET /api/users/me`           |
+| `asset.statistics` | Only with `IMMICH_LIBRARY`: `GET /api/assets/statistics` |
+
+`asset.read` also covers `GET /api/assets/{id}`, used for Live Photo videos with `LIVE_PHOTO_MODE=original_pair`.
 
 `GET /api/server/version` (the version check) is public.
 
@@ -262,8 +333,17 @@ Without Swarm, Compose bind-mounts the secret files, so they must be readable by
 |----------|-------------|---------|
 | `IMMICH_URL` | Immich server URL (without `/api`) | - |
 | `IMMICH_API_KEY` | Immich API key (`album.read`, `asset.read`, `asset.download`) | - |
-| `IMMICH_ALBUMS` | Comma-separated Immich album names (exact match, must be unique), or `*` for every album | - |
-| `AP_ALBUM_NAME` | Target album in Amazon Photos (created if missing) | - |
+| `IMMICH_ALBUMS` | Comma-separated Immich album names (exact match, must be unique), or `*` for every album. Optional with `IMMICH_LIBRARY` | - |
+| `IMMICH_LIBRARY` | Back up every asset you own in Immich, not just albums | `false` |
+| `AP_ALBUM_NAME` | Target album in Amazon Photos (created if missing). Optional with `IMMICH_LIBRARY` or `MIRROR_ALBUMS` (then files only) | - |
+| `MIRROR_ALBUMS` | One Amazon album per Immich album in `IMMICH_ALBUMS`, created and kept in step by this tool | `false` |
+| `MIRROR_ALBUM_PREFIX` | Text put in front of every mirrored album name | - |
+| `AP_PARENT_FOLDER` | Upload into this folder under the Amazon root (created if missing) | root |
+| `FAVORITES` | `off`, `add_only` or `mirror` | `off` |
+| `LIVE_PHOTO_MODE` | `still_only` or `original_pair` (also upload the Live Photo video) | `still_only` |
+| `MAX_UPLOAD_KBPS` | Upload speed limit in KB/s for all uploads together, `0` = unlimited | `0` |
+| `VIDEO_USAGE_LIMIT_GB` | Hold new video uploads once Amazon's video usage reaches this | - |
+| `UPLOAD_WORKERS` | Parallel uploads, 1–8 | `1` |
 | `AP_TLD` | Amazon marketplace TLD (`de`, `com`, `co.uk`, …) | `de` |
 | `AP_SESSION_ID` | `session-id` cookie (not needed with the device login) | - |
 | `AP_UBID_VALUE` | `ubid-acbde` cookie (or the regional equivalent) | - |
@@ -311,6 +391,7 @@ In mirror mode, removals happen when **all** of the following are true. Accumula
 - Every album in `IMMICH_ALBUMS` was found, exactly once.
 - Every Immich query succeeded.
 - For every album, the number of assets found by the search equals `assetCount` from `GET /api/albums/{id}`.
+- With `IMMICH_LIBRARY=true`: the number of your assets found by the library search equals the total of `GET /api/assets/statistics` for `timeline` and `archive` (not trashed).
 - The run deletes at most `MAX_DELETE_COUNT` assets and at most `MAX_DELETE_FRACTION` of the assets tracked before the run (photos uploaded in the same run don't count).
 
 Otherwise nothing is deleted, an error is logged and the exit code is 2. An empty or broken Immich response therefore never causes a mass deletion.
@@ -318,6 +399,8 @@ Otherwise nothing is deleted, an error is logged and the exit code is 2. An empt
 With small albums the fraction limit trips quickly (for example, removing 1 of 4 photos is 25%). To deliberately delete more, raise `MAX_DELETE_FRACTION` / `MAX_DELETE_COUNT` for one run. Ideally do a dry run first.
 
 Changing `SYNC_TYPES` does not delete anything: only assets that left all Immich albums are removed.
+
+Removing photos from a mirrored album (`MIRROR_ALBUMS`) uses the same rules per album: that album's listing must be complete and the removal must stay within `MAX_DELETE_COUNT` / `MAX_DELETE_FRACTION` of the photos this tool put in it. Live Photo videos are deleted only together with their photo, and adopted copies (see below) are never trashed.
 
 **Albums that change completely and often** (for example refilled daily by a script) trip the brake on every run, and old photos stay in the Amazon album. Raise the limits permanently, e.g. `MAX_DELETE_FRACTION=1` and `MAX_DELETE_COUNT=500`. Incomplete Immich data still blocks deletions. However, if the automation briefly empties the album and a sync runs at exactly that moment, the Amazon album is emptied as well. Everything is uploaded again on the next run.
 
@@ -327,15 +410,23 @@ Changing `SYNC_TYPES` does not delete anything: only assets that left all Immich
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "album_node_id": "amazon-album-node-id",
   "synced": { "immich-asset-uuid": "amazon-node-id" },
   "pending_album_add": [],
   "adopted_nodes": [],
   "first_added": { "immich-asset-uuid": "2026-01-01T00:00:00+00:00" },
-  "last_seen": { "immich-asset-uuid": "2026-01-01T00:00:00+00:00" }
+  "last_seen": { "immich-asset-uuid": "2026-01-01T00:00:00+00:00" },
+  "parent_folder": { "name": "Immich", "id": "amazon-folder-node-id" },
+  "mirror_albums": {
+    "immich-album-uuid": { "node_id": "amazon-album-node-id", "name": "Family", "members": ["amazon-node-id"] }
+  },
+  "favorites": { "amazon-node-id": "applied" },
+  "live_pairs": { "immich-still-uuid": { "video_id": "immich-video-uuid", "node_id": "amazon-node-id" } }
 }
 ```
+
+- `parent_folder`, `mirror_albums`, `favorites` and `live_pairs` belong to the optional features above. They record what this tool created or set, which is how it knows what it may change again. A version 3 state file is upgraded automatically on the first run, without uploading anything again.
 
 - `first_added` and `last_seen` store UTC timestamps used by age-based pruning. `last_seen` is refreshed while an asset remains in a configured Immich album; age retention is measured from when the asset left the source album.
 - `pending_album_add` holds uploaded nodes that are not yet linked to the album. They are linked on the next run, so an interrupted run loses nothing.
@@ -350,7 +441,10 @@ Changing `SYNC_TYPES` does not delete anything: only assets that left all Immich
 
 - **Cookie auth is fragile.** Cookies expire and must be refreshed by hand. The device login (section 3b) avoids that, but it relies on Amazon's undocumented app registration and can break like the rest of the API.
 - **Undocumented API.** Endpoints and request shapes come from the browser app and the [`amazon-photos`](https://github.com/trevorhobenshield/amazon_photos) library, not from official documentation.
-- **Files land in the root folder.** They are then added to the album. An album is not a folder, so there is no way to upload into it directly.
+- **Files land in a folder** (the root, or `AP_PARENT_FOLDER`). They are then added to albums. An album is not a folder, so there is no way to upload into it directly.
+- **Library mode covers only your own assets.** Photos a partner shares into your timeline are left out unless they are in an album you list in `IMMICH_ALBUMS`.
+- **A lost reply when creating an album** cannot be told apart from a failed request, so in rare cases a mirrored album is created twice. The extra one is never touched again; delete it by hand.
+- **No capture-date, description or people sync.** Only the original file, album membership and the favorite star are transferred.
 - **Deduplication is by Immich asset ID.** On a 409 conflict, the existing Amazon node is adopted only if its MD5 matches. Otherwise the file is uploaded again under `<name>_<assetid8>.<ext>`.
 - **Deleted photos go to the trash**, not permanent deletion. Empty the Amazon trash yourself if needed.
 
@@ -373,6 +467,12 @@ Changing `SYNC_TYPES` does not delete anything: only assets that left all Immich
   - Add/remove: `PATCH /drive/v1/nodes/{albumId}/children` `{"op": "add" | "remove", "value": [nodeIds]}`.
   - Trash: `PATCH /drive/v1/trash` `{"op": "add", "value": [nodeIds], …}`, batched 25 at a time (Amazon's limit).
   - The library uploads to a folder via `parentNodeId`, with no way to upload into an album. Albums are collections, not parents.
+- **Amazon, newer features** (request shapes confirmed against the Go [`amazon-photos`](https://github.com/thedavidweng/amazon-photos) SDK, read for reference only):
+  - Folder: `POST /drive/v1/nodes` `{"kind": "FOLDER", "name": …, "parents": [rootId]}`; lookup `GET /drive/v1/nodes?filters=kind:FOLDER AND parents:<rootId> AND name:<escaped>`.
+  - Rename an album: `PATCH /drive/v1/nodes/{id}` `{"name": …}`.
+  - Favorite: `PATCH /drive/v1/nodes/{id}` `{"settings": {"favorite": true|false}}`, read back from `settings.favorite` on `GET /drive/v1/nodes/{id}`. A node without a `settings` object has never been starred.
+  - Usage: `GET /drive/v1/account/usage` → `video.billable.bytes` / `video.total.bytes`.
+- **Immich, newer features** (from `open-api/immich-openapi-specs.json` and the server source): the library search is the same `POST /api/search/metadata` without `albumIds` (it returns your assets and those of partners who share into your timeline, hence the `ownerId` check); `GET /api/users/me` → `id`; `GET /api/assets/statistics?visibility=…&isTrashed=false` → `total`, counting only your own assets; `livePhotoVideoId` and `isFavorite` from the asset records; `GET /api/assets/{id}` for the Live Photo video.
 
 ## License
 
