@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -60,6 +61,7 @@ class Backend:
         self.gzip_children = False  # answer PATCH .../children gzip-compressed, as amazon.de does
         self.calls = []  # (method, url, body)
         self._n = 0
+        self.lock = threading.RLock()  # UPLOAD_WORKERS > 1 calls in from several threads
 
     # Immich fixtures
 
@@ -85,11 +87,15 @@ class Backend:
     # routing
 
     def __call__(self, req, timeout=None):
-        url = req.full_url
-        method = req.get_method()
         data = req.data
         if data is not None and not isinstance(data, bytes):
-            data = data.read()
+            data = data.read()  # outside the lock: may sleep for MAX_UPLOAD_KBPS
+        with self.lock:
+            return self.route(req, data)
+
+    def route(self, req, data):
+        url = req.full_url
+        method = req.get_method()
         self.calls.append((method, url, data))
         if url.startswith(IMMICH):
             return self.immich(method, url, data)
@@ -327,7 +333,7 @@ class TestAmazonBatchLimit(SyncTestCase):
 
     def test_no_album_patch_exceeds_the_cap(self):
         ids = [aid(i) for i in range(1, 60)]
-        album = self.backend.add_album("Echo", ids)
+        self.backend.add_album("Echo", ids)
         self.assertEqual(self.run_sync(), immich_sync.EXIT_OK)
 
         album_id = self.state()["album_node_id"]
@@ -346,7 +352,7 @@ class TestAmazonBatchLimit(SyncTestCase):
 
     def test_batches_are_not_split_when_at_the_cap(self):
         ids = [aid(i) for i in range(1, 26)]  # exactly 25
-        album = self.backend.add_album("Echo", ids)
+        self.backend.add_album("Echo", ids)
         self.assertEqual(self.run_sync(), immich_sync.EXIT_OK)
         patches = [
             json.loads(data)

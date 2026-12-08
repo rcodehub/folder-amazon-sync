@@ -41,14 +41,14 @@ class FeatureBackend(Backend):
             "other": {"total": {"bytes": 0, "count": 0}},
         }
 
-    def __call__(self, req, timeout=None):
+    def route(self, req, data):
         method, url = req.get_method(), req.full_url
         for i, (pred, status, headers) in enumerate(self.fail_next):
             if pred(method, url):
                 del self.fail_next[i]
                 self.calls.append((method, url, None))
                 raise HTTPError(url, status, "scripted", headers or {}, io.BytesIO(b"{}"))
-        return super().__call__(req, timeout)
+        return super().route(req, data)
 
     def immich(self, method, url, data):
         path = urlsplit(url).path[len("/api/"):]
