@@ -34,15 +34,19 @@ import logging.handlers
 import math
 import mimetypes
 import os
+import posixpath
 import re
+import stat
 import zlib
 import sys
 import tempfile
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.request import HTTPRedirectHandler, Request, build_opener, install_opener, urlopen
 
 # Constants
@@ -76,6 +80,18 @@ DOWNLOAD_CHUNK = 1024 * 1024
 STATE_VERSION = 3
 
 SYNC_MODES = ("mirror", "accumulate")
+
+# Camera RAW extensions skipped with SKIP_RAW=true (Echo Show cannot display them)
+RAW_EXTENSIONS = frozenset({
+    ".3fr", ".ari", ".arw", ".bay", ".cr2", ".cr3", ".crw", ".dcr", ".dng", ".erf",
+    ".fff", ".gpr", ".iiq", ".k25", ".kdc", ".mef", ".mos", ".mrw", ".nef", ".nrw",
+    ".orf", ".pef", ".raf", ".raw", ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".x3f",
+})
+
+# Amazon calls that are safe to repeat (reads, and set-style PATCHes on album
+# children / trash) are retried on these statuses with exponential backoff.
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRY_MAX_DELAY = 60.0
 PRUNE_MODES = ("none", "max_count", "keep_recent", "both")
 
 EXIT_OK = 0
@@ -112,6 +128,16 @@ STATE_FILE: Path = Path("/data/state.json")
 AMAZON_TLD: str = "de"
 DEVICE_FILE: Path = Path("/data/amazon_device.json")
 AUTH_MODE: str = "cookies"  # "cookies" (copied from the browser) or "device" (device login)
+ALL_ALBUMS: bool = False  # IMMICH_ALBUMS=* syncs every album the API key can read
+SKIP_RAW: bool = False
+INCLUDE_ARCHIVED: bool = True
+EXCLUDED_TAGS: list[str] = []  # tag names, values ("Parent/Child") or UUIDs
+TRANSFER_WINDOW: tuple[int, int] | None = None  # (start, end) in minutes after local midnight
+TRANSFER_TZ: ZoneInfo | None = None
+DIRECT_ROOTS: list[tuple[str, str]] = []  # (Immich path prefix, local dir), longest first
+AMAZON_MAX_RETRIES: int = 3
+
+SOURCE_COUNTS: dict[str, int] = {}  # where originals came from this run: direct / api
 
 # Values that must never show up in logs (see _RedactingFormatter)
 _SECRETS: set[str] = set()
@@ -231,6 +257,56 @@ def region_settings(tld: str) -> dict[str, str | None]:
     }
 
 
+def _parse_transfer_window(value: str | None, tz_name: str):
+    """'23:00-06:00' → ((1380, 360), ZoneInfo). Start inclusive, end exclusive."""
+    if not value:
+        return None, None
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", value)
+    if not m:
+        raise ConfigError("TRANSFER_WINDOW must look like 23:00-06:00")
+    h1, m1, h2, m2 = (int(g) for g in m.groups())
+    if h1 > 23 or h2 > 23 or m1 > 59 or m2 > 59:
+        raise ConfigError("TRANSFER_WINDOW times must be between 00:00 and 23:59")
+    start, end = h1 * 60 + m1, h2 * 60 + m2
+    if start == end:
+        raise ConfigError("TRANSFER_WINDOW start and end must differ")
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ConfigError(f"TRANSFER_TIMEZONE '{tz_name}' is not a known time zone") from None
+    return (start, end), tz
+
+
+def transfer_window_open(now: datetime | None = None) -> bool:
+    """True when uploads may start. Windows may cross midnight (23:00-06:00)."""
+    if TRANSFER_WINDOW is None:
+        return True
+    local = (now or datetime.now(timezone.utc)).astimezone(TRANSFER_TZ)
+    minute = local.hour * 60 + local.minute
+    start, end = TRANSFER_WINDOW
+    if start < end:
+        return start <= minute < end
+    return minute >= start or minute < end
+
+
+def _parse_direct_roots(value: str) -> list[tuple[str, str]]:
+    """'/data=/immich,/ext=/photos' → [(immich prefix, local dir)], longest prefix first."""
+    roots: dict[str, str] = {}
+    for entry in (e.strip() for e in value.split(",")):
+        if not entry:
+            continue
+        immich_path, sep, local_path = (p.strip() for p in entry.partition("="))
+        if not sep:
+            raise ConfigError(f"DIRECT_ROOTS entry '{entry}' must look like /immich/path=/local/path")
+        for path in (immich_path, local_path):
+            if not path.startswith("/") or posixpath.normpath(path) != path:
+                raise ConfigError(f"DIRECT_ROOTS path '{path}' must be absolute and clean")
+        if immich_path in roots:
+            raise ConfigError(f"DIRECT_ROOTS lists '{immich_path}' twice")
+        roots[immich_path] = local_path
+    return sorted(roots.items(), key=lambda r: len(r[0]), reverse=True)
+
+
 def _configure() -> None:
     """Read env vars and set up module-level config. Called once from main()."""
     global IMMICH_URL, ALBUMS_TO_SYNC, AP_HEADERS, IMMICH_HEADERS
@@ -238,6 +314,8 @@ def _configure() -> None:
     global SYNC_MODE, PRUNE_MODE, PRUNE_MAX_COUNT, PRUNE_KEEP_RECENT_DAYS
     global MAX_DELETE_FRACTION, MAX_DELETE_COUNT, MAX_FILE_BYTES, SYNC_TYPES
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
+    global ALL_ALBUMS, SKIP_RAW, INCLUDE_ARCHIVED, EXCLUDED_TAGS
+    global TRANSFER_WINDOW, TRANSFER_TZ, DIRECT_ROOTS, AMAZON_MAX_RETRIES
 
     _SECRETS.clear()
 
@@ -248,6 +326,9 @@ def _configure() -> None:
     ]
     if not ALBUMS_TO_SYNC:
         raise ConfigError("IMMICH_ALBUMS does not contain any album name")
+    ALL_ALBUMS = "*" in ALBUMS_TO_SYNC
+    if ALL_ALBUMS and len(ALBUMS_TO_SYNC) > 1:
+        raise ConfigError("IMMICH_ALBUMS=* cannot be combined with album names")
 
     region = region_settings(_env("AP_TLD", "de"))
     AMAZON_TLD = region["tld"]
@@ -328,6 +409,19 @@ def _configure() -> None:
     SYNC_TYPES = {t.strip().upper() for t in _env("SYNC_TYPES", "IMAGE").split(",") if t.strip()}
     if not SYNC_TYPES or not SYNC_TYPES <= {"IMAGE", "VIDEO"}:
         raise ConfigError("SYNC_TYPES must be IMAGE, VIDEO or IMAGE,VIDEO")
+
+    SKIP_RAW = _env_bool("SKIP_RAW")
+    INCLUDE_ARCHIVED = _env_bool("INCLUDE_ARCHIVED", True)
+    EXCLUDED_TAGS = list(dict.fromkeys(
+        t.strip() for t in (_env("EXCLUDED_TAGS", "") or "").split(",") if t.strip()
+    ))
+    TRANSFER_WINDOW, TRANSFER_TZ = _parse_transfer_window(
+        _env("TRANSFER_WINDOW"), _env("TRANSFER_TIMEZONE") or _env("TZ") or "UTC"
+    )
+    DIRECT_ROOTS = _parse_direct_roots(_env("DIRECT_ROOTS", "") or "")
+    AMAZON_MAX_RETRIES = _env_number("AMAZON_MAX_RETRIES", 3, int)
+    if AMAZON_MAX_RETRIES > 10:
+        raise ConfigError("AMAZON_MAX_RETRIES must be between 0 and 10")
 
     HEALTHCHECK_URL = _env("HEALTHCHECK_URL", "")
     if HEALTHCHECK_URL:
@@ -671,17 +765,37 @@ def save_state(state: dict) -> None:
 # Amazon Drive API
 
 
+def _retry_after(e: HTTPError) -> float | None:
+    value = (e.headers.get("Retry-After") if e.headers else None) or ""
+    try:
+        return max(0.0, float(value.strip()))
+    except ValueError:
+        return None
+
+
 def _amazon_call(url: str, *, data=None, method: str | None = None,
                  headers: dict | None = None, timeout: int = 30) -> bytes:
-    try:
-        return _request(url, headers={**AP_HEADERS, **(headers or {})},
-                        data=data, method=method, timeout=timeout)
-    except HTTPError as e:
-        body = _error_body(e)
-        if e.code in (401, 403) or 300 <= e.code < 400:
-            # 3xx: Amazon sends expired sessions to the sign-in page
-            raise AmazonAuthError(e.code, body) from None
-        raise AmazonError(e.code, body) from None
+    # Only requests that are safe to repeat are retried: reads, and PATCHes that
+    # add/remove a set of members. Uploads and album creation are never repeated
+    # here (a lost reply may hide a write that already happened).
+    repeatable = method in (None, "GET") or (method == "PATCH" and isinstance(data, bytes))
+    attempt = 0
+    while True:
+        try:
+            return _request(url, headers={**AP_HEADERS, **(headers or {})},
+                            data=data, method=method, timeout=timeout)
+        except HTTPError as e:
+            body = _error_body(e)
+            if e.code in (401, 403) or 300 <= e.code < 400:
+                # 3xx: Amazon sends expired sessions to the sign-in page
+                raise AmazonAuthError(e.code, body) from None
+            if not (repeatable and e.code in RETRY_STATUSES and attempt < AMAZON_MAX_RETRIES):
+                raise AmazonError(e.code, body) from None
+            delay = _retry_after(e)
+            delay = min(RETRY_MAX_DELAY, delay if delay is not None else 2.0 ** attempt)
+            attempt += 1
+            log.warning(f"Amazon answered HTTP {e.code}; retry {attempt}/{AMAZON_MAX_RETRIES} in {delay:g}s")
+            time.sleep(delay)
 
 
 def ap_get(path: str, extra_params: str = "") -> dict:
@@ -1332,7 +1446,7 @@ def check_immich_version() -> str:
     return text
 
 
-def search_album_assets(album_id: str) -> list[dict]:
+def search_album_assets(album_id: str, extra_filter: dict | None = None) -> list[dict]:
     """All non-trashed, visible assets of an album via POST /search/metadata.
 
     Uses the structured search shape (Immich >= 3.2): flat `albumIds`/`page`
@@ -1344,6 +1458,7 @@ def search_album_assets(album_id: str) -> list[dict]:
             "albumIds": {"any": [album_id]},
             "visibility": {"in": ["archive", "timeline"]},
             "trashedAt": {"eq": None},
+            **(extra_filter or {}),
         },
         "size": IMMICH_PAGE_SIZE,
     }
@@ -1395,12 +1510,102 @@ def download_asset(asset_id: str, dest: Path) -> tuple[str, int]:
     return md5.hexdigest(), size
 
 
+class DirectReadError(Exception):
+    """A mapped original exists but must not be read (escapes its root, not a regular file)."""
+
+
+def direct_source_path(asset: dict) -> Path | None:
+    """Local file for an asset's Immich originalPath, or None to use the Immich API.
+
+    Raises DirectReadError when the path is unsafe: a mapping that points
+    outside its approved root must never silently read some other file.
+    """
+    original = asset.get("originalPath")
+    if not DIRECT_ROOTS or not isinstance(original, str) or not original:
+        return None
+    for immich_prefix, local_root in DIRECT_ROOTS:
+        if original != immich_prefix and not original.startswith(immich_prefix.rstrip("/") + "/"):
+            continue
+        if not original.startswith("/") or posixpath.normpath(original) != original:
+            raise DirectReadError("unclean originalPath")
+        candidate = os.path.join(local_root, original[len(immich_prefix):].lstrip("/"))
+        real_root = os.path.realpath(local_root)
+        real = os.path.realpath(candidate)
+        if os.path.commonpath([real, real_root]) != real_root:
+            raise DirectReadError("path escapes its DIRECT_ROOTS directory")
+        try:
+            mode = os.stat(real).st_mode
+        except OSError:
+            return None  # not mounted, missing or no permission: fall back to the API
+        if not stat.S_ISREG(mode):
+            raise DirectReadError("not a regular file")
+        return Path(real)
+    return None
+
+
+def read_direct_original(src: Path, dest: Path, checksum: str) -> tuple[str, int] | None:
+    """Copy a local original into `dest`, verifying Immich's SHA-1 checksum.
+
+    Returns (md5 hex, size), or None when the bytes do not match (caller falls back).
+    The source is opened read-only and never modified.
+    """
+    try:
+        expected = base64.b64decode(checksum, validate=True)
+    except (ValueError, TypeError):
+        return None
+    if len(expected) != 20:
+        return None  # not a SHA-1 (e.g. path-based checksum): cannot verify
+    limit_mb = MAX_FILE_BYTES / 1024 / 1024
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha1 = hashlib.sha1(usedforsecurity=False)
+    size = 0
+    with open(src, "rb") as f_in:
+        if os.fstat(f_in.fileno()).st_size > MAX_FILE_BYTES:
+            raise SkipAsset(f"exceeds MAX_FILE_MB={limit_mb:g}")
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f_out:
+            while chunk := f_in.read(DOWNLOAD_CHUNK):
+                size += len(chunk)
+                if size > MAX_FILE_BYTES:
+                    raise SkipAsset(f"exceeds MAX_FILE_MB={limit_mb:g}")
+                md5.update(chunk)
+                sha1.update(chunk)
+                f_out.write(chunk)
+    if sha1.digest() != expected:
+        return None
+    return md5.hexdigest(), size
+
+
+def fetch_original(asset: dict, dest: Path) -> tuple[str, int, str]:
+    """Stage an original from the DIRECT_ROOTS mount if possible, else from Immich.
+
+    Returns (md5 hex, size, source) with source in direct/api.
+    """
+    asset_id = asset["id"]
+    try:
+        src = direct_source_path(asset)
+    except DirectReadError as e:
+        raise SkipAsset(f"direct read refused ({e}); fix DIRECT_ROOTS or the mount") from None
+    if src is not None:
+        try:
+            result = read_direct_original(src, dest, asset.get("checksum") or "")
+        except OSError as e:
+            log.info(f"  Direct read of {asset_id} failed ({type(e).__name__}), using the Immich API")
+        else:
+            if result is not None:
+                return (*result, "direct")
+            log.warning(f"  Local copy of {asset_id} does not match Immich's checksum, using the Immich API")
+    md5, size = download_asset(asset_id, dest)
+    return md5, size, "api"
+
+
 def sync_asset(asset: dict, name: str, tmp_dir: str, root_id: str) -> tuple[str, str]:
-    """Download one asset and upload it. Returns (node_id, how) with how in uploaded/adopted."""
+    """Stage one asset and upload it. Returns (node_id, how) with how in uploaded/adopted."""
     asset_id = asset["id"]
     local_path = Path(tmp_dir) / asset_id  # asset_id is a validated UUID
     try:
-        md5, _ = download_asset(asset_id, local_path)
+        md5, _, source = fetch_original(asset, local_path)
+        SOURCE_COUNTS[source] = SOURCE_COUNTS.get(source, 0) + 1
         upload_name = name
         for attempt in range(2):
             try:
@@ -1456,8 +1661,19 @@ def flush_pending_album_adds(state: dict) -> int:
 
 def _resolve_albums() -> tuple[list[tuple[str, str]], bool]:
     """Map IMMICH_ALBUMS names to IDs. Returns (albums, all_found)."""
+    albums = immich_get("albums")
+    if ALL_ALBUMS:
+        targets = []
+        for album in albums:
+            if isinstance(album.get("id"), str) and UUID_RE.fullmatch(album["id"]):
+                targets.append((str(album.get("albumName") or album["id"]), album["id"]))
+            else:
+                log.error("Ignoring an Immich album with an invalid id")
+                return targets, False
+        log.info(f"IMMICH_ALBUMS=*: syncing all {len(targets)} album(s) this API key can read")
+        return targets, True
     by_name: dict[str, list[str]] = {}
-    for album in immich_get("albums"):
+    for album in albums:
         by_name.setdefault(album["albumName"], []).append(album["id"])
 
     targets: list[tuple[str, str]] = []
@@ -1473,6 +1689,76 @@ def _resolve_albums() -> tuple[list[tuple[str, str]], bool]:
             log.error(f"Album name '{name}' is ambiguous or invalid in Immich ({len(ids)} matches)")
             all_found = False
     return targets, all_found
+
+
+def resolve_excluded_tags() -> list[str]:
+    """Turn EXCLUDED_TAGS (names, "Parent/Child" values or UUIDs) into Immich tag IDs.
+
+    An unknown or ambiguous tag stops the run: silently ignoring it could upload
+    photos the user meant to keep off the Echo Show.
+    """
+    if not EXCLUDED_TAGS:
+        return []
+    tags = immich_get("tags")
+    if not isinstance(tags, list):
+        raise FatalError("Immich returned no tag list for EXCLUDED_TAGS")
+    ids: list[str] = []
+    for wanted in EXCLUDED_TAGS:
+        if UUID_RE.fullmatch(wanted):
+            matches = [t["id"] for t in tags if str(t.get("id", "")).lower() == wanted.lower()]
+        else:
+            matches = [t["id"] for t in tags if t.get("value") == wanted]
+            if not matches:
+                matches = [t["id"] for t in tags
+                           if str(t.get("name", "")).casefold() == wanted.casefold()]
+        if len(matches) != 1 or not UUID_RE.fullmatch(str(matches[0])):
+            problem = "not found" if not matches else f"ambiguous ({len(matches)} tags)"
+            raise FatalError(f"EXCLUDED_TAGS: tag '{wanted}' is {problem} in Immich - nothing synced. "
+                             "Use the full tag path (Parent/Child) or its ID.")
+        ids.append(matches[0])
+    return list(dict.fromkeys(ids))
+
+
+def exclusion_reason(asset: dict, tagged: set[str]) -> str | None:
+    """Why an asset is not uploaded, or None if it is eligible.
+
+    Filters only decide what gets uploaded. An excluded asset still counts as
+    present in its album, so it is never deleted from Amazon because of a filter.
+    """
+    if asset.get("type") not in SYNC_TYPES:
+        return "type"
+    if not INCLUDE_ARCHIVED and (asset.get("visibility") == "archive" or asset.get("isArchived") is True):
+        return "archived"
+    if SKIP_RAW and PurePosixPath(str(asset.get("originalFileName") or "")).suffix.lower() in RAW_EXTENSIONS:
+        return "raw"
+    if asset["id"] in tagged:
+        return "tag"
+    return None
+
+
+def _fmt_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n} B"
+
+
+def log_storage_usage() -> None:
+    """Log what Amazon reports as used, by category. Informational only, never fails the run."""
+    try:
+        usage = ap_get("account/usage")
+    except Exception as e:
+        log.info(f"Amazon storage usage unavailable ({type(e).__name__})")
+        return
+    parts = []
+    for category in ("photo", "video", "other"):
+        total = (usage.get(category) or {}).get("total") or {}
+        if isinstance(total.get("bytes"), (int, float)) and isinstance(total.get("count"), int):
+            parts.append(f"{category}s {total['count']} ({_fmt_bytes(total['bytes'])})")
+    if parts:
+        when = usage.get("lastCalculated")
+        log.info("Amazon storage: " + ", ".join(parts) + (f" [as of {when}]" if when else ""))
 
 
 def _retired_timestamp(state: dict, asset_id: str) -> datetime:
@@ -1524,6 +1810,12 @@ def run() -> int:
     if not target_albums:
         log.error("No matching albums found. Check IMMICH_ALBUMS.")
         return EXIT_ERROR
+    excluded_tag_ids = resolve_excluded_tags()
+    SOURCE_COUNTS.clear()
+    if TRANSFER_WINDOW is not None:
+        start, end = TRANSFER_WINDOW
+        log.info(f"Upload window {start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d} "
+                 f"{TRANSFER_TZ.key}: currently {'open' if transfer_window_open() else 'closed'}")
 
     if AUTH_MODE == "device":
         refresh_device_session()
@@ -1546,10 +1838,15 @@ def run() -> int:
     # Collect all current assets across target albums
     present_ids: set[str] = set()
     wanted: dict[str, dict] = {}
+    excluded: dict[str, int] = {}  # filter reason -> count (never deletion evidence)
     for album_name, immich_album_id in target_albums:
         try:
             assets = search_album_assets(immich_album_id)
             expected = get_album_asset_count(immich_album_id)
+            tagged = set()
+            if excluded_tag_ids:
+                tagged = {a.get("id") for a in search_album_assets(
+                    immich_album_id, {"tagIds": {"any": excluded_tag_ids}})}
         except FatalError:
             raise
         except Exception as e:
@@ -1577,20 +1874,31 @@ def run() -> int:
             if a.get("isTrashed"):
                 continue
             present_ids.add(asset_id)
-            if a.get("type") in SYNC_TYPES:
+            reason = exclusion_reason(a, tagged)
+            if reason is None:
                 wanted[asset_id] = a
                 album_wanted += 1
-        log.info(f"Album '{album_name}': {len(unique)} assets, {album_wanted} of type "
-                 f"{'/'.join(sorted(SYNC_TYPES))}")
+            elif reason != "type":
+                excluded[reason] = excluded.get(reason, 0) + 1
+        log.info(f"Album '{album_name}': {len(unique)} assets, {album_wanted} eligible "
+                 f"({'/'.join(sorted(SYNC_TYPES))})")
 
+    if excluded:
+        log.info("Filtered out (not uploaded, not deleted): "
+                 + ", ".join(f"{k} {v}" for k, v in sorted(excluded.items())))
     new_assets = [a for asset_id, a in wanted.items() if asset_id not in synced]
     log.info(f"{len(wanted)} assets in source albums, {len(new_assets)} new to sync")
 
     tracked_before = len(synced)  # deletion brake base, excluding this run's uploads
     total_uploaded = 0
     total_skipped = 0
+    total_deferred = 0
     with tempfile.TemporaryDirectory(prefix="immich-sync-") as tmp:
-        for asset in new_assets:
+        for index, asset in enumerate(new_assets):
+            if not transfer_window_open():
+                total_deferred = len(new_assets) - index
+                log.info(f"Upload window closed: {total_deferred} new asset(s) deferred to a later run")
+                break
             asset_id = asset["id"]
             name = safe_filename(asset.get("originalFileName"), asset_id, asset.get("originalMimeType"))
             if DRY_RUN:
@@ -1675,9 +1983,14 @@ def run() -> int:
             errors += delete_errors
             synced = state["synced"]
 
+    log_storage_usage()
+    sources = ""
+    if DIRECT_ROOTS and SOURCE_COUNTS:
+        sources = f" (from disk: {SOURCE_COUNTS.get('direct', 0)}, via Immich: {SOURCE_COUNTS.get('api', 0)})"
     log.info(
-        f"Done. Uploaded: {total_uploaded}, Deleted: {total_deleted}, Skipped: {total_skipped}, "
-        f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")
+        f"Done. Uploaded: {total_uploaded}{sources}, Deleted: {total_deleted}, Skipped: {total_skipped}, "
+        + (f"Deferred: {total_deferred}, " if total_deferred else "")
+        + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")
     )
     if delete_blocked:
         return EXIT_DELETE_BLOCKED
