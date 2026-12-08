@@ -10,21 +10,26 @@ Typical uses:
 
 Everything beyond the original album → album sync is opt-in, so an existing setup keeps working unchanged.
 
-**This repository (rcodehub/immich-amazon-sync) combines the work of several forks** of [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync):
+## A combined project
 
-| Source | What it contributed |
-|--------|---------------------|
-| [airbone42/immich-amazon-sync](https://github.com/airbone42/immich-amazon-sync) | Immich 3.x support, sync into an Amazon Photos album, device login, gzip reply fix, hardened image |
-| [alandtse/immich-amazon-sync](https://github.com/alandtse/immich-amazon-sync) | `accumulate` mode with optional pruning, 25-item album batches, gzip/deflate decoding |
-| This fork | Whole-library backup, one Amazon album per Immich album, a destination folder, favorites, Apple Live Photo pairs, bandwidth cap, video budget, parallel uploads, RAW/archive/tag filters, `IMMICH_ALBUMS=*`, reading originals from a local mount, an upload time window, retries with backoff, storage usage in the log, Unraid template and published image. These features were inspired by [thedavidweng/immich-amazon-sync](https://github.com/thedavidweng/immich-amazon-sync) (a separate Go rewrite, AGPL-3.0) and written from scratch here; its code and documentation were only read to learn how the Amazon and Immich APIs behave, and no code was copied or translated from it. |
+**This repository brings together the best features of every known version of immich-amazon-sync in one place.** It started as a fork of [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync), merged the improvements from its active forks, and then added features first seen in a separate Go rewrite, rewritten here from scratch in Python. The aim is one well-tested tool instead of several partial ones.
 
-The airbone42/alandtse forks were based on vanessa's commit `6d95d8c`. Changes compared to upstream:
+| Source | What came from it |
+|--------|-------------------|
+| [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync) (MIT) | The original idea and design: one-way sync from Immich albums to Amazon Photos through the Amazon Drive v1 API, state file, Docker image |
+| [airbone42/immich-amazon-sync](https://github.com/airbone42/immich-amazon-sync) | Immich 3.x support, sync into an Amazon Photos album, device login instead of cookies, gzip reply fix, deletion brake and other safety checks, hardened image, German guide |
+| [alandtse/immich-amazon-sync](https://github.com/alandtse/immich-amazon-sync) | `accumulate` mode with optional pruning, Amazon's real 25-item album batch limit, gzip/deflate decoding |
+| [thedavidweng/immich-amazon-sync](https://github.com/thedavidweng/immich-amazon-sync) (Go, AGPL-3.0) | Ideas only: whole-library backup, album mirroring, favorites, Live Photos, filters, reading originals from disk, upload windows, a dashboard and Immich webhooks. Its documentation and code were read only to learn how the Amazon and Immich APIs behave; **no code was copied or translated**, so this project stays MIT. |
+| This repository | The merge itself, every feature reimplemented in Python, the web dashboard, the Immich webhook trigger, the Unraid template and the published image |
 
-- Works with **Immich ≥ 3.2**: album contents come from `POST /api/search/metadata` with cursor pagination. Upstream relies on `GET /api/albums/{id}` → `assets`, which Immich 3.x no longer returns.
-- Configurable region (default **Germany / amazon.de**), with the upload host and cookie names derived from it.
-- Can target an Amazon Photos **album** (created if missing), not just the library root.
-- Safety: a deletion brake, completeness checks before any deletion, dry-run mode, file name sanitising, secrets from files, no secrets in logs, non-root container.
-- Robustness: streaming downloads and uploads, atomic and versioned state, clear handling of expired cookies, 409 conflict resolution by MD5.
+A full list of changes compared to the original is in [CHANGES.md](CHANGES.md). In short:
+
+- **Works with current Immich** (3.2 and newer) and any Amazon marketplace (`AP_TLD`; amazon.de is the default, use `com` for amazon.com).
+- **Choose what to back up**: selected albums, every album (`IMMICH_ALBUMS=*`) or your whole library (`IMMICH_LIBRARY`), with filters for RAW files, archived photos and tags.
+- **Choose where it goes**: the Amazon root or a folder, one combined album and/or one Amazon album per Immich album, favorites as stars, Live Photo videos alongside their stills.
+- **Keep or remove**: `mirror` mirrors removals, `accumulate` keeps photos on Amazon, with optional pruning. Every deletion is guarded by completeness checks and a deletion brake.
+- **Faster and gentler**: originals read straight from disk, parallel uploads, a speed limit, a daily upload window, a video storage cap and automatic retries.
+- **Easier to run**: a web dashboard with Sync now, a webhook that Immich can call after uploads, device login, an Unraid template and a ready-made image (`ghcr.io/rcodehub/immich-amazon-sync`).
 
 > [!WARNING]
 > **Amazon Photos has no public API.** This tool uses the internal Amazon Drive v1 endpoints the web app uses, authenticated with your browser cookies. Amazon can change or block this at any time, and using it may conflict with Amazon's terms of use. Use at your own risk, and always start with a dry run.
@@ -56,7 +61,7 @@ Accumulation pruning is disabled by default (`PRUNE_MODE=none`). Optional polici
 
 Active source-album assets are never pruned. If they alone exceed `PRUNE_MAX_COUNT`, the cap cannot be met; the tool warns and preserves them. Pruning uses the same incomplete-data guard, dry-run behavior and deletion brake as mirror mode; any sync error also blocks pruning for that run. When the brake blocks a prune run, the tool exits with code 2 and retains all candidates for a later run. `PRUNE_MODE` requires `SYNC_MODE=accumulate`; count and age values must be supplied when their policy is selected. `AP_DELETE_MODE=trash` moves pruned nodes to Amazon trash; `album_only` only removes them from the target album.
 
-## Extra features in this fork
+## Filters, disk reads and scheduling
 
 All of these are off unless you set them, so an existing setup behaves exactly as before.
 
