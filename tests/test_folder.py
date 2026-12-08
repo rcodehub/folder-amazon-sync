@@ -244,13 +244,26 @@ class TestDeletionSafety(FolderTestCase):
         self.assertEqual(self.backend.calls, [])
 
     def test_empty_mount_point_blocks_deletions(self):
-        self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1", MAX_DELETE_COUNT="100")
+        self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="0.99", MAX_DELETE_COUNT="100")
         for p in list(self.src.iterdir()):
             p.unlink()
-        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1", MAX_DELETE_COUNT="100")
+        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="0.99", MAX_DELETE_COUNT="100")
         self.assertEqual(code, folder_sync.EXIT_DELETE_BLOCKED)
         self.assertEqual(self.backend.trashed, set())
         self.assertIn("is the right share mounted", self.output)
+
+    def test_emptied_folder_syncs_with_fraction_one(self):
+        for i in range(1, 10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.run_sync(SYNC_MODE="mirror")
+        node = self.state()["synced"]["f0.jpg"]
+        (self.src / "f0.jpg").unlink()  # the only photo: the folder is now empty
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, {node})
+        self.assertEqual(self.state()["synced"], {})
+        self.assertIn("allowed because MAX_DELETE_FRACTION=1", self.output)
 
     def test_unreadable_folder_blocks_deletions(self):
         if os.geteuid() == 0:
