@@ -327,7 +327,7 @@ class TestAmazonBatchLimit(SyncTestCase):
 
     def test_no_album_patch_exceeds_the_cap(self):
         ids = [aid(i) for i in range(1, 60)]
-        album = self.backend.add_album("Echo", ids)
+        self.backend.add_album("Echo", ids)
         self.assertEqual(self.run_sync(), immich_sync.EXIT_OK)
 
         album_id = self.state()["album_node_id"]
@@ -346,7 +346,7 @@ class TestAmazonBatchLimit(SyncTestCase):
 
     def test_batches_are_not_split_when_at_the_cap(self):
         ids = [aid(i) for i in range(1, 26)]  # exactly 25
-        album = self.backend.add_album("Echo", ids)
+        self.backend.add_album("Echo", ids)
         self.assertEqual(self.run_sync(), immich_sync.EXIT_OK)
         patches = [
             json.loads(data)
