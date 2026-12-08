@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>folder-amazon-sync</Name>
+  <Repository>ghcr.io/rcodehub/folder-amazon-sync:main</Repository>
+  <Registry>https://github.com/rcodehub/folder-amazon-sync/pkgs/container/folder-amazon-sync</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/rcodehub/folder-amazon-sync/issues</Support>
+  <Project>https://github.com/rcodehub/folder-amazon-sync</Project>
+  <Overview>One-way backup of a photo folder to Amazon Photos. Uploads new and changed files on a schedule, recognises moved files, can keep or trash files deleted locally, and can make one Amazon album per subfolder. Includes a web dashboard. Start with DRY_RUN=true and check the log. Amazon Photos has no public API; this uses the web app's endpoints and may break.</Overview>
+  <Category>Backup: MediaApp:Photos</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <ExtraParams>--user 99:100</ExtraParams>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Config Name="Photos folder (read-only)" Target="/photos" Default="/mnt/user/Photos" Mode="ro" Description="The share or folder to back up. Mounted read-only; nothing in it is ever changed." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Photos</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/folder-amazon-sync" Mode="rw" Description="State file, log and device login. Create it with owner 99:100 first (see README)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/folder-amazon-sync</Config>
+  <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Web dashboard: status, live progress, log, Sync now. Keep it on your LAN." Type="Port" Display="always" Required="false" Mask="false">8080</Config>
+  <Config Name="AP_TLD" Target="AP_TLD" Default="com" Description="Amazon marketplace: com, de, co.uk, ca, fr, it, es ..." Type="Variable" Display="always" Required="true" Mask="false">com</Config>
+  <Config Name="AP_SESSION_ID" Target="AP_SESSION_ID" Default="" Description="session-id cookie. Leave empty after using the device login." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="AP_UBID_VALUE" Target="AP_UBID_VALUE" Default="" Description="ubid-main cookie (amazon.com) or regional equivalent." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="AP_AT_VALUE" Target="AP_AT_VALUE" Default="" Description="at-main cookie (amazon.com) or regional equivalent." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="DRY_RUN" Target="DRY_RUN" Default="true|false" Description="true = only log what would happen." Type="Variable" Display="always" Required="true" Mask="false">true</Config>
+  <Config Name="SYNC_MODE" Target="SYNC_MODE" Default="accumulate|mirror" Description="accumulate keeps files on Amazon after you delete them locally; mirror moves them to the Amazon trash." Type="Variable" Display="always" Required="true" Mask="false">accumulate</Config>
+  <Config Name="SYNC_TYPES" Target="SYNC_TYPES" Default="IMAGE|IMAGE,VIDEO" Description="Upload photos only, or photos and videos." Type="Variable" Display="always" Required="true" Mask="false">IMAGE</Config>
+  <Config Name="FOLDER_ALBUMS" Target="FOLDER_ALBUMS" Default="off|top|full" Description="One Amazon album per subfolder: top = first-level folders, full = whole folder path." Type="Variable" Display="always" Required="false" Mask="false">off</Config>
+  <Config Name="AP_ALBUM_NAME" Target="AP_ALBUM_NAME" Default="" Description="Optional: one album that receives every uploaded file (created if missing)." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="SYNC_INTERVAL_HOURS" Target="SYNC_INTERVAL_HOURS" Default="6" Description="Hours between runs." Type="Variable" Display="always" Required="true" Mask="false">6</Config>
+  <Config Name="DASHBOARD_PASSWORD" Target="DASHBOARD_PASSWORD" Default="" Description="Password for the dashboard. Without one the dashboard is read-only (no Sync now button)." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="AP_PARENT_FOLDER" Target="AP_PARENT_FOLDER" Default="" Description="Upload into this folder under the Amazon root instead of the root (created if missing)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="FOLDER_ALBUM_PREFIX" Target="FOLDER_ALBUM_PREFIX" Default="" Description="Optional prefix for folder album names, e.g. 'NAS: '." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="AP_DELETE_MODE" Target="AP_DELETE_MODE" Default="trash|album_only" Description="Mirror mode: move removed files to the Amazon trash, or only take them out of the albums." Type="Variable" Display="advanced" Required="false" Mask="false">trash</Config>
+  <Config Name="PRUNE_MODE" Target="PRUNE_MODE" Default="none|max_count|keep_recent|both" Description="Accumulate mode only: clean up files that are no longer in the folder." Type="Variable" Display="advanced" Required="false" Mask="false">none</Config>
+  <Config Name="PRUNE_MAX_COUNT" Target="PRUNE_MAX_COUNT" Default="" Description="max_count / both: keep at most this many tracked files." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="PRUNE_KEEP_RECENT_DAYS" Target="PRUNE_KEEP_RECENT_DAYS" Default="" Description="keep_recent / both: prune files gone from the folder for longer than this." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="MAX_DELETE_COUNT" Target="MAX_DELETE_COUNT" Default="50" Description="Deletion brake: max files removed per run." Type="Variable" Display="advanced" Required="false" Mask="false">50</Config>
+  <Config Name="SKIP_RAW" Target="SKIP_RAW" Default="false|true" Description="Do not upload camera RAW files." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="EXCLUDE_PATTERNS" Target="EXCLUDE_PATTERNS" Default="" Description="Comma-separated patterns to skip, e.g. Screenshots/*,*_thumb.jpg" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="MAX_FILE_MB" Target="MAX_FILE_MB" Default="2048" Description="Larger files are skipped." Type="Variable" Display="advanced" Required="false" Mask="false">2048</Config>
+  <Config Name="MIN_FILE_AGE_SECONDS" Target="MIN_FILE_AGE_SECONDS" Default="120" Description="Only upload files unchanged for this long (skips files still being copied)." Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
+  <Config Name="UPLOAD_WORKERS" Target="UPLOAD_WORKERS" Default="1" Description="Parallel uploads, 1-8." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="MAX_UPLOAD_KBPS" Target="MAX_UPLOAD_KBPS" Default="" Description="Upload speed limit in KB/s (empty = unlimited)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="TRANSFER_WINDOW" Target="TRANSFER_WINDOW" Default="" Description="Only upload in this daily window, e.g. 23:00-06:00. Uses the container TZ." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="VIDEO_USAGE_LIMIT_GB" Target="VIDEO_USAGE_LIMIT_GB" Default="" Description="Hold new video uploads once Amazon reports this much video storage used." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="AMAZON_MAX_RETRIES" Target="AMAZON_MAX_RETRIES" Default="3" Description="Retries for Amazon reads and album updates on busy/server errors (0-10)." Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
+  <Config Name="WEBHOOK_SECRET" Target="WEBHOOK_SECRET" Default="" Description="At least 32 characters. Enables POST /api/trigger with header Authorization: Bearer SECRET." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="WEBHOOK_DEBOUNCE_SECONDS" Target="WEBHOOK_DEBOUNCE_SECONDS" Default="90" Description="A triggered sync starts after this many seconds without another trigger." Type="Variable" Display="advanced" Required="false" Mask="false">90</Config>
+  <Config Name="METRICS" Target="METRICS" Default="false|true" Description="Serve Prometheus metrics at /metrics." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="DASHBOARD" Target="DASHBOARD" Default="true|false" Description="false = no web dashboard, plain timer loop." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="HEALTHCHECK_URL" Target="HEALTHCHECK_URL" Default="" Description="Pinged after every successful run (e.g. healthchecks.io)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+</Container>

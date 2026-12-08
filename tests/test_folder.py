@@ -1,0 +1,389 @@
+"""Folder → Amazon Photos sync: scanning, uploads, changes, moves, deletions, albums, limits."""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from amazon_fake import OLD, FolderTestCase  # noqa: E402
+import folder_sync  # noqa: E402
+
+
+class TestScanAndUpload(FolderTestCase):
+    def test_uploads_photos_and_is_idempotent(self):
+        self.put("a.jpg")
+        self.put("sub/b.HEIC")
+        self.put("notes.txt")
+        self.put("clip.mp4")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(set(self.state()["synced"]), {"a.jpg", "sub/b.HEIC"})
+        self.assertEqual(set(self.backend.files()), {"a.jpg", "b.HEIC"})
+        self.assertEqual(self.backend.content[self.state()["synced"]["a.jpg"]], b"content of a.jpg")
+        self.backend.calls.clear()
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK)
+        self.assertEqual(self.backend.amazon_writes(), [])
+        self.assertIn("Uploaded: 0, Deleted: 0", self.output)
+
+    def test_videos_when_enabled(self):
+        self.put("clip.MOV")
+        self.run_sync(SYNC_TYPES="IMAGE,VIDEO")
+        self.assertIn("clip.MOV", self.state()["synced"])
+
+    def test_hidden_symlinks_and_nas_folders_are_ignored(self):
+        self.put(".hidden.jpg")
+        self.put(".thumbs/x.jpg")
+        self.put("@eaDir/y.jpg")
+        self.put("#recycle/z.jpg")
+        target = self.put("real.jpg")
+        os.symlink(target, self.src / "link.jpg")
+        self.run_sync()
+        self.assertEqual(set(self.state()["synced"]), {"real.jpg"})
+
+    def test_filters(self):
+        self.put("keep.jpg")
+        self.put("raw.CR2")
+        self.put("big.jpg", b"x" * 3 * 1024 * 1024)
+        self.put("empty.jpg", b"")
+        self.put("Screenshots/s.png")
+        code = self.run_sync(SKIP_RAW="true", MAX_FILE_MB="2", EXCLUDE_PATTERNS="Screenshots/*")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        self.assertEqual(set(self.state()["synced"]), {"keep.jpg"})
+        for text in ("raw 1", "size 1", "empty 1", "pattern 1"):
+            self.assertIn(text, self.output)
+
+    def test_exclude_pattern_on_file_name(self):
+        self.put("a/IMG_1.jpg")
+        self.put("a/thumb_1.jpg")
+        self.run_sync(EXCLUDE_PATTERNS="thumb_*")
+        self.assertEqual(set(self.state()["synced"]), {"a/IMG_1.jpg"})
+
+    def test_files_still_being_written_wait(self):
+        self.put("fresh.jpg", mtime=time.time())
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK)
+        self.assertEqual(self.state()["synced"], {})
+        self.assertIn("Deferred: 1", self.output)
+        self.run_sync(MIN_FILE_AGE_SECONDS="0")
+        self.assertIn("fresh.jpg", self.state()["synced"])
+
+    def test_filters_never_delete(self):
+        self.put("a.jpg")
+        self.put("b.dng")
+        self.run_sync(SYNC_MODE="mirror")
+        self.run_sync(SYNC_MODE="mirror", SKIP_RAW="true")
+        self.assertEqual(set(self.state()["synced"]), {"a.jpg", "b.dng"})
+        self.assertEqual(self.backend.trashed, set())
+
+    def test_name_conflict_with_other_content_is_renamed(self):
+        self.put("x/IMG_1.jpg", b"one")
+        self.put("y/IMG_1.jpg", b"two")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
+        names = set(self.backend.files())
+        self.assertEqual(len(names), 2)
+        self.assertIn("IMG_1.jpg", names)
+
+    def test_existing_amazon_copy_is_adopted(self):
+        self.put("a.jpg", b"same bytes")
+        self.put("copy/a.jpg", b"same bytes")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
+        state = self.state()
+        self.assertEqual(state["synced"]["a.jpg"], state["synced"]["copy/a.jpg"])
+        self.assertEqual(len(self.backend.uploads()), 2)  # second one hits 409 and is adopted
+        self.assertEqual(state["adopted_nodes"], [state["synced"]["a.jpg"]])
+
+    def test_upload_into_parent_folder(self):
+        self.put("a.jpg")
+        self.run_sync(AP_PARENT_FOLDER="Backup")
+        node = self.backend.nodes[self.state()["synced"]["a.jpg"]]
+        folder = self.backend.nodes[node["parents"][0]]
+        self.assertEqual((folder["kind"], folder["name"]), ("FOLDER", "Backup"))
+
+
+class TestChangesAndMoves(FolderTestCase):
+    def test_touched_but_identical_file_is_not_reuploaded(self):
+        self.put("a.jpg")
+        self.run_sync()
+        os.utime(self.src / "a.jpg", (OLD + 60, OLD + 60))
+        self.backend.calls.clear()
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK)
+        self.assertEqual(self.backend.uploads(), [])
+        self.assertEqual(self.state()["files"]["a.jpg"]["mtime_ns"], os.stat(self.src / "a.jpg").st_mtime_ns)
+
+    def test_changed_file_is_uploaded_again_and_old_version_kept(self):
+        self.put("a.jpg", b"v1")
+        self.run_sync()
+        old_node = self.state()["synced"]["a.jpg"]
+        self.put("a.jpg", b"version two", mtime=OLD + 60)
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
+        state = self.state()
+        new_node = state["synced"]["a.jpg"]
+        self.assertNotEqual(new_node, old_node)
+        self.assertEqual(self.backend.content[new_node], b"version two")
+        replaced = [k for k in state["synced"] if k.startswith("a.jpg#replaced-")]
+        self.assertEqual(len(replaced), 1)
+        self.assertEqual(state["synced"][replaced[0]], old_node)
+        self.assertEqual(self.backend.trashed, set())  # accumulate keeps the old version
+
+    def test_changed_file_old_version_trashed_in_mirror_mode(self):
+        for i in range(10):
+            self.put(f"f{i}.jpg")
+        self.put("a.jpg", b"v1")
+        self.run_sync(SYNC_MODE="mirror")
+        old_node = self.state()["synced"]["a.jpg"]
+        self.put("a.jpg", b"version two", mtime=OLD + 60)
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, {old_node})
+        self.assertFalse([k for k in self.state()["synced"] if "#replaced-" in k])
+
+    def test_moved_file_keeps_its_amazon_copy(self):
+        self.put("old/IMG_1.jpg", b"unique photo")
+        self.run_sync(SYNC_MODE="mirror")
+        node = self.state()["synced"]["old/IMG_1.jpg"]
+        (self.src / "new").mkdir()
+        os.rename(self.src / "old/IMG_1.jpg", self.src / "new/IMG_1.jpg")
+        self.backend.calls.clear()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.uploads(), [])
+        self.assertEqual(self.state()["synced"], {"new/IMG_1.jpg": node})
+        self.assertEqual(self.backend.trashed, set())
+        self.assertIn("Moved: old/IMG_1.jpg → new/IMG_1.jpg", self.output)
+
+    def test_renamed_file_renames_amazon_copy(self):
+        self.put("IMG_1.jpg", b"unique photo")
+        self.run_sync()
+        node = self.state()["synced"]["IMG_1.jpg"]
+        os.rename(self.src / "IMG_1.jpg", self.src / "Beach.jpg")
+        self.run_sync()
+        self.assertEqual(self.state()["synced"], {"Beach.jpg": node})
+        self.assertEqual(self.backend.nodes[node]["name"], "Beach.jpg")
+
+    def test_dry_run_move_plans_no_upload(self):
+        self.put("a/x.jpg", b"unique")
+        self.run_sync()
+        (self.src / "b").mkdir()
+        os.rename(self.src / "a/x.jpg", self.src / "b/x.jpg")
+        self.backend.calls.clear()
+        self.run_sync(DRY_RUN="true")
+        self.assertIn("Would treat b/x.jpg as moved", self.output)
+        self.assertNotIn("Would upload b/x.jpg", self.output)
+        self.assertEqual(self.backend.amazon_writes(), [])
+
+
+class TestDeletionSafety(FolderTestCase):
+    def setUp(self):
+        super().setUp()
+        for i in range(10):
+            self.put(f"f{i}.jpg")
+
+    def test_accumulate_keeps_deleted_files_by_default(self):
+        self.run_sync()
+        (self.src / "f0.jpg").unlink()
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK)
+        self.assertIn("f0.jpg", self.state()["synced"])
+        self.assertEqual(self.backend.trashed, set())
+
+    def test_mirror_trashes_deleted_file(self):
+        self.run_sync(SYNC_MODE="mirror")
+        node = self.state()["synced"]["f0.jpg"]
+        (self.src / "f0.jpg").unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, {node})
+        self.assertNotIn("f0.jpg", self.state()["synced"])
+        self.assertNotIn("f0.jpg", self.state()["files"])
+
+    def test_album_only_mode_does_not_trash(self):
+        self.run_sync(SYNC_MODE="mirror", AP_ALBUM_NAME="All")
+        node = self.state()["synced"]["f0.jpg"]
+        album = self.state()["album_node_id"]
+        (self.src / "f0.jpg").unlink()
+        self.run_sync(SYNC_MODE="mirror", AP_ALBUM_NAME="All", AP_DELETE_MODE="album_only")
+        self.assertEqual(self.backend.trashed, set())
+        self.assertNotIn(node, self.backend.album_children[album])
+
+    def test_deletion_brake(self):
+        self.run_sync(SYNC_MODE="mirror")
+        for i in range(5):
+            (self.src / f"f{i}.jpg").unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertEqual(self.backend.trashed, set())
+        self.assertIn("Deletion brake", self.output)
+
+    def test_missing_share_changes_nothing(self):
+        self.run_sync(SYNC_MODE="mirror")
+        self.backend.calls.clear()
+        code = self.run_sync(SYNC_MODE="mirror", SOURCE_DIR=str(self.src / "not-mounted"))
+        self.assertEqual(code, folder_sync.EXIT_ERROR)
+        self.assertIn("is the share mounted", self.output)
+        self.assertEqual(self.backend.calls, [])
+
+    def test_empty_mount_point_blocks_deletions(self):
+        self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1", MAX_DELETE_COUNT="100")
+        for p in list(self.src.iterdir()):
+            p.unlink()
+        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1", MAX_DELETE_COUNT="100")
+        self.assertEqual(code, folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertEqual(self.backend.trashed, set())
+        self.assertIn("is the right share mounted", self.output)
+
+    def test_unreadable_folder_blocks_deletions(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read every folder")
+        self.put("locked/a.jpg")
+        self.run_sync(SYNC_MODE="mirror")
+        (self.src / "f0.jpg").unlink()
+        (self.src / "locked").chmod(0)
+        self.addCleanup((self.src / "locked").chmod, 0o755)
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertEqual(self.backend.trashed, set())
+
+    def test_adopted_copies_are_never_trashed(self):
+        # a file whose Amazon copy already existed (409 + same MD5) is adopted, never trashed
+        self.backend.nodes["theirs"] = {"id": "theirs", "name": "dup.jpg", "kind": "FILE",
+                                        "status": "AVAILABLE", "parents": ["root"],
+                                        "contentProperties": {"md5": __import__("hashlib").md5(b"same").hexdigest()}}
+        self.put("dup.jpg", b"same")
+        self.run_sync(SYNC_MODE="mirror")
+        self.assertEqual(self.state()["synced"]["dup.jpg"], "theirs")
+        (self.src / "dup.jpg").unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertNotIn("theirs", self.backend.trashed)
+        self.assertNotIn("dup.jpg", self.state()["synced"])
+
+    def test_pruning_in_accumulate_mode(self):
+        self.run_sync()
+        (self.src / "f0.jpg").unlink()
+        self.run_sync(PRUNE_MODE="max_count", PRUNE_MAX_COUNT="9")
+        self.assertNotIn("f0.jpg", self.state()["synced"])
+        self.assertEqual(len(self.backend.trashed), 1)
+
+    def test_dry_run_writes_nothing(self):
+        self.assertEqual(self.run_sync(DRY_RUN="true", AP_ALBUM_NAME="All", FOLDER_ALBUMS="top"),
+                         folder_sync.EXIT_OK, self.output)
+        self.assertEqual([w for w in self.backend.amazon_writes()], [])
+        self.assertFalse((self.state_dir / "state.json").exists())
+        self.assertIn("Would upload f0.jpg", self.output)
+
+
+class TestFolderAlbums(FolderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.put("root.jpg")
+        self.put("2024/Beach/a.jpg")
+        self.put("2024/Beach/b.jpg")
+        self.put("2024/Ski/c.jpg")
+        self.put("Family/d.jpg")
+
+    def album_names(self):
+        return {n["name"]: n["id"] for n in self.backend.nodes.values() if n["kind"] == "VISUAL_COLLECTION"}
+
+    def members(self, name):
+        synced = self.state()["synced"]
+        node_to_rel = {v: k for k, v in synced.items()}
+        return {node_to_rel[n] for n in self.backend.album_children[self.album_names()[name]]}
+
+    def test_top_level_albums(self):
+        self.assertEqual(self.run_sync(FOLDER_ALBUMS="top"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(set(self.album_names()), {"2024", "Family"})
+        self.assertEqual(self.members("2024"), {"2024/Beach/a.jpg", "2024/Beach/b.jpg", "2024/Ski/c.jpg"})
+
+    def test_full_path_albums_with_prefix(self):
+        self.run_sync(FOLDER_ALBUMS="full", FOLDER_ALBUM_PREFIX="NAS: ")
+        self.assertEqual(set(self.album_names()), {"NAS: 2024 / Beach", "NAS: 2024 / Ski", "NAS: Family"})
+        self.assertEqual(self.members("NAS: 2024 / Beach"), {"2024/Beach/a.jpg", "2024/Beach/b.jpg"})
+
+    def test_combined_album_and_folder_albums(self):
+        self.run_sync(FOLDER_ALBUMS="top", AP_ALBUM_NAME="Everything")
+        self.assertEqual(len(self.members("Everything")), 5)
+
+    def test_existing_same_name_album_is_not_taken_over(self):
+        self.backend.album_children["album99"] = {"foreign"}
+        self.backend.nodes["album99"] = {"id": "album99", "name": "Family", "kind": "VISUAL_COLLECTION",
+                                         "status": "AVAILABLE"}
+        self.run_sync(FOLDER_ALBUMS="top")
+        self.assertEqual(self.backend.album_children["album99"], {"foreign"})
+
+    def test_file_removed_from_folder_leaves_album_in_mirror_mode(self):
+        for i in range(10):
+            self.put(f"2024/Beach/x{i}.jpg")
+        self.run_sync(FOLDER_ALBUMS="full", SYNC_MODE="mirror")
+        node = self.state()["synced"]["2024/Beach/a.jpg"]
+        (self.src / "2024/Beach/a.jpg").unlink()
+        self.assertEqual(self.run_sync(FOLDER_ALBUMS="full", SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertNotIn(node, self.backend.album_children[self.album_names()["2024 / Beach"]])
+        self.assertIn(node, self.backend.trashed)
+
+
+class TestLimits(FolderTestCase):
+    def test_parallel_uploads(self):
+        for i in range(30):
+            self.put(f"p/{i}.jpg")
+        self.assertEqual(self.run_sync(UPLOAD_WORKERS="4", AP_ALBUM_NAME="All"), folder_sync.EXIT_OK, self.output)
+        state = self.state()
+        self.assertEqual(len(state["synced"]), 30)
+        self.assertEqual(len(set(state["synced"].values())), 30)
+        self.assertEqual(self.backend.album_children[state["album_node_id"]], set(state["synced"].values()))
+
+    def test_upload_window_closed_defers(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        window = f"{now + timedelta(hours=2):%H}:00-{now + timedelta(hours=4):%H}:00"
+        self.put("a.jpg")
+        self.assertEqual(self.run_sync(TRANSFER_WINDOW=window, TRANSFER_TIMEZONE="UTC"), folder_sync.EXIT_OK)
+        self.assertEqual(self.state()["synced"], {})
+        self.assertIn("Deferred: 1", self.output)
+
+    def test_video_budget_holds_videos(self):
+        self.backend.usage["video"]["billable"]["bytes"] = 10 * 1024 ** 3
+        self.put("a.jpg")
+        self.put("b.mp4")
+        self.run_sync(SYNC_TYPES="IMAGE,VIDEO", VIDEO_USAGE_LIMIT_GB="5")
+        self.assertEqual(set(self.state()["synced"]), {"a.jpg"})
+
+    def test_retry_on_busy_amazon(self):
+        self.put("a.jpg")
+        self.backend.fail_next = [(lambda m, u: m == "GET" and "isRoot" in u, 503, {"Retry-After": "3"})]
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.sleeps, [3.0])
+
+    def test_auth_error(self):
+        self.put("a.jpg")
+        self.backend.amazon_status = 401
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_AUTH)
+        self.assertIn("cookies expired", self.output)
+
+
+class TestConfig(FolderTestCase):
+    def test_bad_values(self):
+        for env in ({"SOURCE_DIR": "photos"}, {"FOLDER_ALBUMS": "yes"}, {"SYNC_MODE": "copy"},
+                    {"UPLOAD_WORKERS": "9"}, {"AP_PARENT_FOLDER": "a/b"},
+                    {"PRUNE_MODE": "max_count", "PRUNE_MAX_COUNT": "5", "SYNC_MODE": "mirror"},
+                    {"TRANSFER_WINDOW": "5-6"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.run_sync(**env), folder_sync.EXIT_ERROR)
+
+    def test_state_dir_inside_source_is_refused(self):
+        self.assertEqual(self.run_sync(STATE_DIR=str(self.src / "data")), folder_sync.EXIT_ERROR)
+        self.assertIn("must not be inside SOURCE_DIR", self.output)
+
+    def test_secrets_never_logged(self):
+        self.put("a.jpg")
+        self.run_sync()
+        log_text = (self.state_dir / "folder-sync.log").read_text()
+        for secret in ("ubid-secret-333", "Atza|at-secret-444", "262-1111111-2222222"):
+            self.assertNotIn(secret, self.output)
+            self.assertNotIn(secret, log_text)
+
+    def test_status_file(self):
+        import json
+        self.put("a.jpg")
+        self.run_sync()
+        status = json.loads((self.state_dir / "status.json").read_text())
+        self.assertEqual((status["state"], status["exit_code"]), ("finished", 0))
+        self.assertEqual(status["summary"]["uploaded"], 1)
+        self.assertTrue(status["summary"]["source_complete"])
+
+    def test_unsupported_state_version(self):
+        (self.state_dir / "state.json").write_text('{"version": 4, "synced": {}}')
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
+        self.assertIn("not supported", self.output)

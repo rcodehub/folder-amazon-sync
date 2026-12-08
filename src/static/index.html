@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{csrf}}">
+<meta name="color-scheme" content="light dark">
+<!-- no nonce: ui-sdk then adopts constructed style sheets, which style-src 'self' allows -->
+<meta property="csp-nonce">
+<title>Folder → Amazon Photos</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="{{ui}}/web.css">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="{{ui}}/web.js"></script>
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Folder → Amazon Photos</h1>
+    <p class="muted" id="state-line" aria-live="polite">Loading…</p>
+  </div>
+  <div class="actions">
+    <ui-button id="btn-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
+    <ui-button id="btn-dry" disabled><button type="button">Dry run now</button></ui-button>
+    <form method="post" action="/logout" id="logout-form" hidden>
+      <input type="hidden" name="csrf" value="{{csrf}}">
+      <ui-button><button type="submit">Log out</button></ui-button>
+    </form>
+  </div>
+</header>
+
+<main>
+  <p class="notice" id="readonly-note" hidden>
+    Read-only dashboard: no <code>DASHBOARD_PASSWORD</code> is set, so the Sync now and Dry run
+    buttons are turned off. Set a password to enable them.
+  </p>
+  <p class="notice notice-error" id="conn-error" role="alert" hidden>Cannot reach the dashboard server. Retrying…</p>
+
+  <section class="card" id="progress-card" hidden aria-labelledby="progress-title">
+    <h2 id="progress-title">Sync running</h2>
+    <ui-progress id="progress">
+      <ui-progress-label id="progress-label">Starting…</ui-progress-label>
+      <ui-progress-value></ui-progress-value>
+      <ui-progress-track><ui-progress-indicator></ui-progress-indicator></ui-progress-track>
+    </ui-progress>
+    <p class="muted" id="progress-detail"></p>
+  </section>
+
+  <section aria-labelledby="counts-title">
+    <h2 id="counts-title" class="section-title">Last run</h2>
+    <div class="stats" id="stats">
+      <div class="stat"><span class="stat-value" data-count="uploaded">–</span><span class="stat-label">Uploaded</span></div>
+      <div class="stat"><span class="stat-value" data-count="deleted">–</span><span class="stat-label">Deleted</span></div>
+      <div class="stat"><span class="stat-value" data-count="skipped">–</span><span class="stat-label">Skipped</span></div>
+      <div class="stat"><span class="stat-value" data-count="deferred">–</span><span class="stat-label">Deferred</span></div>
+      <div class="stat"><span class="stat-value" data-count="errors">–</span><span class="stat-label">Errors</span></div>
+      <div class="stat"><span class="stat-value" data-count="tracked">–</span><span class="stat-label">Tracked on Amazon</span></div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="run-title">
+      <h2 id="run-title">Result</h2>
+      <p class="result" id="result-line"><span class="dot" aria-hidden="true"></span><span id="result-text">No run yet</span></p>
+      <dl class="facts">
+        <dt>Started</dt><dd id="last-started">–</dd>
+        <dt>Duration</dt><dd id="last-duration">–</dd>
+        <dt>Exit code</dt><dd id="last-code">–</dd>
+        <dt>Started by</dt><dd id="last-trigger">–</dd>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="schedule-title">
+      <h2 id="schedule-title">Schedule</h2>
+      <dl class="facts">
+        <dt>Next run</dt><dd id="next-run">–</dd>
+        <dt>Interval</dt><dd id="interval">–</dd>
+        <dt>Queued</dt><dd id="pending">–</dd>
+        <dt>Upload window</dt><dd id="window">–</dd>
+        <dt>Webhook trigger</dt><dd id="webhook">–</dd>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="storage-title">
+      <h2 id="storage-title">Amazon storage</h2>
+      <dl class="facts" id="storage"><dt>Usage</dt><dd>Not reported yet</dd></dl>
+      <p class="muted small">As reported by Amazon at the end of the last run.</p>
+    </section>
+  </div>
+
+  <ui-tabs default-value="errors" id="tabs">
+    <ui-tabs-list aria-label="Details">
+      <ui-tabs-tab value="errors"><button type="button">Recent errors <span class="count" id="error-count"></span></button></ui-tabs-tab>
+      <ui-tabs-tab value="log"><button type="button">Log</button></ui-tabs-tab>
+      <ui-tabs-tab value="settings"><button type="button">Settings</button></ui-tabs-tab>
+    </ui-tabs-list>
+    <ui-tabs-panel value="errors">
+      <p class="muted" id="errors-empty">No errors or warnings in the recent log.</p>
+      <ol class="errors" id="errors"></ol>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="log">
+      <ui-scroll-area class="log-area" stick-to-end>
+        <ui-scroll-area-viewport role="region" aria-label="Sync log" tabindex="0">
+          <ui-scroll-area-content><pre class="log" id="log">Loading…</pre></ui-scroll-area-content>
+        </ui-scroll-area-viewport>
+        <ui-scroll-area-scrollbar orientation="vertical"><ui-scroll-area-thumb></ui-scroll-area-thumb></ui-scroll-area-scrollbar>
+      </ui-scroll-area>
+      <p class="muted small">Last 300 lines of <code>folder-sync.log</code>. Secrets are masked.</p>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="settings">
+      <dl class="facts settings" id="settings"></dl>
+      <p class="muted small">Change settings in the container template and restart it. Secrets are never shown.</p>
+    </ui-tabs-panel>
+  </ui-tabs>
+
+  <footer class="footer">
+    <span class="muted small">Theme</span>
+    <ui-segmented-control aria-label="Theme" id="theme" default-value="system">
+      <ui-segmented-control-indicator></ui-segmented-control-indicator>
+      <ui-segmented-control-item value="system">System</ui-segmented-control-item>
+      <ui-segmented-control-item value="light">Light</ui-segmented-control-item>
+      <ui-segmented-control-item value="dark">Dark</ui-segmented-control-item>
+    </ui-segmented-control>
+  </footer>
+</main>
+
+<ui-toast-region>
+  <template>
+    <ui-toast>
+      <div class="toast-text">
+        <ui-toast-title></ui-toast-title>
+        <ui-toast-description></ui-toast-description>
+      </div>
+    </ui-toast>
+  </template>
+</ui-toast-region>
+</body>
+</html>
