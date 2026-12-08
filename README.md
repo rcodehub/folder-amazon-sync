@@ -118,6 +118,16 @@ Other marketplaces use `ubid-acb<country>` / `at-acb<country>`. If the `at-` coo
 
 The sync can register itself once as a device of your Amazon account, the way Amazon's mobile apps sign in. It then fetches fresh cookies before every run, so nothing has to be copied again.
 
+**From the dashboard (easiest):** set `DASHBOARD_PASSWORD`, open the dashboard and click **Sign in to Amazon** in the *Amazon sign-in* card:
+
+1. Click **Open Amazon sign-in** and sign in with your Amazon account, including the second factor.
+2. Amazon ends on a "page not found" error at `https://www.amazon.<tld>/ap/maplanding?...`. That is expected: copy the complete address from that tab's address bar.
+3. Paste it into the dialog and click **Finish sign-in**. The dashboard registers the device, checks access to Amazon Photos and saves it. The next run uses it; the card then shows the device and offers **Sign in again** and **Remove device login**.
+
+Only `AP_TLD` needs to be set for this; the cookie variables can stay empty. Without `DASHBOARD_PASSWORD` the dashboard is read-only and the button is turned off.
+
+**From the console:** the same steps work on the command line (Unraid: Docker tab → container icon → **Console**):
+
 ```bash
 docker exec -it folder-amazon-sync python3 /app/folder_sync.py amazon-login
 ```
