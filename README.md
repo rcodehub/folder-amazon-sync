@@ -46,7 +46,7 @@ Deletions (mirror mode and pruning) only happen when all of these hold:
 - `SOURCE_DIR` exists. If the share is not mounted, the run stops before it contacts Amazon.
 - Every folder could be read. A folder with a permission error, or a file with an invalid name, blocks every deletion in that run.
 - The folder is not completely empty while files are tracked (protects against an empty mount point).
-- The **deletion brake** passes: at most `MAX_DELETE_COUNT` (default 50) files and at most `MAX_DELETE_FRACTION` (default 20%) of the tracked files per run. Otherwise nothing is deleted and the run exits with code 2.
+- The **deletion brake** passes: at most `MAX_DELETE_COUNT` (default 50) files and at most `MAX_DELETE_FRACTION` (default 20%) of the tracked files per run. The percentage is only checked once more than 10 files would be deleted, so deleting a few photos from a small folder always goes through, except when it would remove **every** tracked file. Otherwise nothing is deleted and the run exits with code 2.
 - In accumulate mode, pruning additionally needs a run without other errors.
 - `DRY_RUN=true` only logs what would happen.
 

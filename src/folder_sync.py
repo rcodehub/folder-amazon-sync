@@ -139,6 +139,10 @@ PRUNE_MAX_COUNT: int = 0
 PRUNE_KEEP_RECENT_DAYS: float = 0
 DRY_RUN: bool = False
 MAX_DELETE_FRACTION: float = 0.2
+# The fraction limit only applies once more than this many deletions are planned, so
+# deleting a few files from a small library is never held back by the percentage.
+# Removing *everything* that is tracked is always checked against the fraction.
+DELETE_FRACTION_MIN_COUNT = 10
 MAX_DELETE_COUNT: int = 50
 MAX_FILE_BYTES: int = 2048 * 1024 * 1024
 SYNC_TYPES: set[str] = {"IMAGE"}
@@ -2243,7 +2247,8 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
                       "the folder scan was incomplete")
             blocked, to_remove = True, []
         elif to_remove and (len(to_remove) > MAX_DELETE_COUNT
-                            or len(to_remove) / max(len(members), 1) > MAX_DELETE_FRACTION):
+                            or ((len(to_remove) > DELETE_FRACTION_MIN_COUNT or len(to_remove) >= len(members))
+                                and len(to_remove) / max(len(members), 1) > MAX_DELETE_FRACTION)):
             log.error(f"Folder album '{name}': deletion brake - {len(to_remove)} of {len(members)} "
                       f"photos would be removed (limits: MAX_DELETE_COUNT={MAX_DELETE_COUNT}, "
                       f"MAX_DELETE_FRACTION={MAX_DELETE_FRACTION:g}). Nothing removed.")
@@ -2362,7 +2367,9 @@ def run() -> int:
         elif SYNC_MODE == "accumulate" and errors:
             log.error(f"Not pruning {len(candidates)} file(s): {errors} sync error(s) occurred this run")
             delete_blocked = True
-        elif len(candidates) > MAX_DELETE_COUNT or fraction > MAX_DELETE_FRACTION:
+        elif len(candidates) > MAX_DELETE_COUNT or (
+                (len(candidates) > DELETE_FRACTION_MIN_COUNT or len(candidates) >= tracked_before)
+                and fraction > MAX_DELETE_FRACTION):
             log.error(
                 f"Deletion brake: {len(candidates)} of {tracked_before} tracked files "
                 f"({fraction:.0%}) would be deleted (limits: MAX_DELETE_COUNT={MAX_DELETE_COUNT}, "

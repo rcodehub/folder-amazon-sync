@@ -202,12 +202,38 @@ class TestDeletionSafety(FolderTestCase):
         self.assertNotIn(node, self.backend.album_children[album])
 
     def test_deletion_brake(self):
+        for i in range(10, 40):
+            self.put(f"f{i}.jpg")
         self.run_sync(SYNC_MODE="mirror")
-        for i in range(5):
+        for i in range(12):  # 12 of 40 = 30% > 20%, and more than 10 files
             (self.src / f"f{i}.jpg").unlink()
         self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
         self.assertEqual(self.backend.trashed, set())
         self.assertIn("Deletion brake", self.output)
+
+    def test_few_deletions_ignore_the_fraction(self):
+        self.run_sync(SYNC_MODE="mirror")
+        for i in range(5):  # 5 of 10 = 50%, but only 5 files
+            (self.src / f"f{i}.jpg").unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(len(self.backend.trashed), 5)
+
+    def test_single_deletion_in_tiny_folder(self):
+        for i in range(2, 10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.run_sync(SYNC_MODE="mirror")
+        (self.src / "f0.jpg").unlink()  # 1 of 2 = 50%
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(set(self.state()["synced"]), {"f1.jpg"})
+        self.assertEqual(len(self.backend.trashed), 1)
+
+    def test_removing_everything_tracked_is_still_braked(self):
+        self.run_sync(SYNC_MODE="mirror")
+        for i in range(10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.put("other.jpg")  # folder not empty, but every tracked file is gone
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertEqual(self.backend.trashed, set())
 
     def test_missing_share_changes_nothing(self):
         self.run_sync(SYNC_MODE="mirror")
