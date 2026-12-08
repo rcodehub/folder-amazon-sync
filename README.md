@@ -283,11 +283,9 @@ docker logs -f immich-sync
 
 With `--restart unless-stopped` (or `restart: unless-stopped` in Compose), the container comes back after a host reboot, as long as the Docker service starts at boot and the container wasn't stopped by hand. The first sync runs right after start. If Immich comes up later, that run fails without deleting anything, and the next attempt follows after `SYNC_INTERVAL_HOURS`.
 
-Force a sync now:
+Force a sync now: press **Sync now** in the [dashboard](#dashboard), or `docker restart immich-sync`.
 
-```bash
-docker restart immich-sync
-```
+To reach the dashboard, publish its port: add `-p 8080:8080` (and `-e DASHBOARD_PASSWORD=...` to enable the buttons).
 
 <details>
 <summary>Docker Compose with secrets</summary>
@@ -326,6 +324,41 @@ Without Swarm, Compose bind-mounts the secret files, so they must be readable by
 `/tmp` is used for the downloaded original while it is being uploaded. For videos, make sure the tmpfs is larger than `MAX_FILE_MB`.
 
 </details>
+
+## Dashboard
+
+The container serves a small web dashboard on port 8080 (`DASHBOARD_PORT`). On Unraid, use **WebUI** in the container menu.
+
+- **Overview**: result of the last run (with what its exit code means), uploaded / deleted / skipped / deferred / error counts, photos tracked on Amazon, next scheduled run, whether the upload window is open, Amazon storage usage.
+- **Live progress** while a sync runs (photo N of M).
+- **Recent errors** (errors and warnings from the log), the **log** tail and the **settings** in effect. Secrets are never shown: the log is masked again before it is served, and only non-secret settings are listed.
+- **Sync now** and **Dry run now** buttons. A dry run logs what would happen and changes nothing.
+- Light and dark theme (follows the system, or pick one), works on phones.
+
+The dashboard process is also the scheduler: it runs the sync every `SYNC_INTERVAL_HOURS` and on demand, never two at once, and stops a running sync cleanly on `docker stop`. `DASHBOARD=false` turns it off and keeps the plain timer loop; `RUN_ONCE=true` still runs once and exits.
+
+**Security.** Set `DASHBOARD_PASSWORD` (or `DASHBOARD_PASSWORD_FILE`). Then every page except `/healthz` and `/api/trigger` needs a login (form login with a session cookie, or HTTP Basic auth with any user name for scripts and Prometheus), and the buttons work. **Without a password the dashboard is read-only**: anyone who can reach the port can see the status and log, but cannot start a sync. The dashboard speaks plain HTTP and is meant for your LAN; do not forward the port to the internet (put a reverse proxy with HTTPS in front if you need remote access).
+
+Other endpoints: `GET /healthz` (used by the image's `HEALTHCHECK`), `GET /api/status` (JSON), `GET /metrics` (Prometheus format, only with `METRICS=true`). The API, the status file the sync writes for the dashboard (`/data/status.json`) and the security details are described in [docs/dashboard.md](docs/dashboard.md).
+
+The page uses the [@ui-sdk/web](https://www.npmjs.com/package/@ui-sdk/web) web components (Apache-2.0), shipped inside the image so the dashboard works without internet access.
+
+### Trigger a sync from Immich
+
+Immich v3 and later can call the dashboard when photos are added, so new photos reach Amazon without waiting for the next scheduled run:
+
+1. Set `WEBHOOK_SECRET` to a random value of at least 32 characters (`openssl rand -hex 32`) and restart the container.
+2. In Immich, open **Utilities → Workflows** and create a workflow with the trigger **AssetCreate** (or **AssetMetadataExtraction**, which fires a little later, once the photo's metadata has been read).
+3. Add the **Trigger Webhook** step: URL `http://<unraid-ip>:8080/api/trigger`, method `POST`, header name `Authorization`, header value `Bearer <your WEBHOOK_SECRET>`.
+
+Things to know:
+
+- Workflows belong to one Immich user. Every user whose uploads should trigger a sync needs their own workflow.
+- Immich calls the URL from its own container: use the server's LAN IP, not `localhost`.
+- Immich stores the header value (your secret) in plain text in its database.
+- Immich does not retry a failed call. The scheduled sync still runs every `SYNC_INTERVAL_HOURS`, and it is still needed: Immich sends no webhook when a photo is added to or removed from an album, favorited, trashed or deleted.
+- A burst of uploads causes one sync: it starts after `WEBHOOK_DEBOUNCE_SECONDS` (90) without a new call, at most 10 minutes after the first. Calls during a running sync queue one more run after it.
+- The endpoint answers `202` at once, `401` for a wrong token and `503` while `WEBHOOK_SECRET` is not set. Any other tool can call it the same way, e.g. `curl -X POST -H "Authorization: Bearer $SECRET" http://<ip>:8080/api/trigger`.
 
 ## Configuration
 
@@ -371,6 +404,12 @@ Without Swarm, Compose bind-mounts the secret files, so they must be readable by
 | `HEALTHCHECK_URL` | `GET` after every fully successful run (never logged) | - |
 | `SYNC_INTERVAL_HOURS` | Hours between runs | `6` |
 | `RUN_ONCE` | Run a single sync and exit (container entrypoint) | `false` |
+| `DASHBOARD` | Web dashboard and scheduler; `false` = plain timer loop without web UI | `true` |
+| `DASHBOARD_PORT` | Port of the dashboard inside the container | `8080` |
+| `DASHBOARD_PASSWORD` | Dashboard login; without it the dashboard is read-only (`*_FILE` supported) | - |
+| `WEBHOOK_SECRET` | Enables `POST`/`PUT /api/trigger` with `Authorization: Bearer <secret>`; at least 32 characters (`*_FILE` supported) | - |
+| `WEBHOOK_DEBOUNCE_SECONDS` | Quiet period before a webhook-triggered sync starts (0–600) | `90` |
+| `METRICS` | Serve Prometheus metrics at `/metrics` | `false` |
 | `STATE_DIR` | Directory for the state and log files | `/data` |
 
 Every variable can also be read from a file via `<NAME>_FILE`.
@@ -436,6 +475,7 @@ Removing photos from a mirrored album (`MIRROR_ALBUMS`) uses the same rules per 
 - If the state file is corrupt, the run aborts instead of silently starting from scratch.
 - To start over, delete `data/state.json`. Existing uploads are matched again via the 409 conflict and MD5 comparison, not duplicated.
 - Logs go to stdout and `data/immich-sync.log` (rotated at 5 MB, 3 backups, mode `0600`).
+- `data/status.json` (mode `0600`) holds the progress and summary of the current or last run for the dashboard. It is informational only; deleting it is harmless. Its shape is in [docs/dashboard.md](docs/dashboard.md#statusjson).
 
 ## Limitations
 

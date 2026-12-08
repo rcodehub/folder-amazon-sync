@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import immich_sync  # noqa: E402
 from test_features import FeatureBackend, FeatureTestCase  # noqa: E402
-from test_sync import CONTENT, Backend, FakeResponse, aid  # noqa: E402
+from test_sync import CONTENT, Backend, FakeResponse, SyncTestCase, aid  # noqa: E402
 
 ME = aid(80_001)
 PARTNER = aid(80_002)
@@ -813,3 +813,21 @@ class TestStateV4(GeneralTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStatusFileAfterMerge(SyncTestCase):
+    """status.json (dashboard) must reflect the totals of the parallel upload loop."""
+
+    def test_summary_and_progress_with_workers(self):
+        ids = [aid(i) for i in range(1, 7)]
+        self.backend.add_album("Echo", ids)
+        for workers in ("1", "3"):
+            with self.subTest(workers=workers):
+                (self.state_dir / "state.json").unlink(missing_ok=True)
+                self.assertEqual(self.run_sync(UPLOAD_WORKERS=workers), immich_sync.EXIT_OK)
+                status = json.loads((self.state_dir / "status.json").read_text())
+                self.assertEqual(status["state"], "finished")
+                self.assertEqual(status["exit_code"], 0)
+                self.assertEqual(status["summary"]["uploaded"], 6)
+                self.assertEqual(status["summary"]["tracked"], 6)
+                self.assertEqual(status["summary"]["deferred"], 0)

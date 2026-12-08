@@ -12,8 +12,11 @@ RUN apk upgrade --no-cache \
     && chmod 700 /data
 
 WORKDIR /app
-COPY src/immich_sync.py entrypoint.sh ./
-RUN chmod 0755 entrypoint.sh && chmod 0644 immich_sync.py
+COPY src/immich_sync.py src/dashboard.py entrypoint.sh ./
+# static/ holds the dashboard page and the vendored @ui-sdk/web browser bundle (Apache-2.0)
+COPY src/static ./static
+RUN chmod 0755 entrypoint.sh && chmod 0644 immich_sync.py dashboard.py \
+    && chmod -R a+rX,go-w static
 
 ENV STATE_DIR=/data \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -21,5 +24,11 @@ ENV STATE_DIR=/data \
 
 USER 10001:10001
 VOLUME ["/data"]
+# Dashboard (DASHBOARD=false turns it off; DASHBOARD_PORT changes the port)
+EXPOSE 8080
+
+# Only meaningful with the dashboard; with DASHBOARD=false or RUN_ONCE=true it reports healthy.
+HEALTHCHECK --interval=60s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python3", "-c", "import os,sys,urllib.request as u;d=os.environ.get('DASHBOARD','true').lower();o=os.environ.get('RUN_ONCE','false').lower();sys.exit(0) if d in ('0','false','no','off') or o in ('1','true','yes') else u.build_opener(u.ProxyHandler({})).open('http://127.0.0.1:%s/healthz'%os.environ.get('DASHBOARD_PORT','8080'),timeout=4)"]
 
 ENTRYPOINT ["./entrypoint.sh"]
