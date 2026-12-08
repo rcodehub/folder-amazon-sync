@@ -2359,9 +2359,15 @@ def run() -> int:
     # Scan first: a missing share must stop the run before anything touches Amazon
     scan = scan_source()
     if state["synced"] and not scan.present:
-        log.error(f"{SOURCE_DIR} is empty but {len(state['synced'])} files are tracked - "
-                  "is the right share mounted? No deletions this run.")
-        scan.complete = False
+        if MAX_DELETE_FRACTION >= 1:
+            # the user allows deleting everything: an empty folder is taken at face value
+            log.warning(f"{SOURCE_DIR} is empty but {len(state['synced'])} files are tracked - "
+                        "deleting them is allowed because MAX_DELETE_FRACTION=1")
+        else:
+            log.error(f"{SOURCE_DIR} is empty but {len(state['synced'])} files are tracked - "
+                      "is the right share mounted? No deletions this run "
+                      "(set MAX_DELETE_FRACTION=1 for one run if the folder really is empty).")
+            scan.complete = False
     log.info(f"{SOURCE_DIR}: {len(scan.present)} files, {len(scan.wanted)} eligible "
              f"({'/'.join(sorted(SYNC_TYPES))})"
              + (f", {scan.settling} still being written (left for a later run)" if scan.settling else ""))
