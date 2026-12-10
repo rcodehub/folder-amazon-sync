@@ -172,6 +172,10 @@ SETTINGS_SCHEMA = (
     # What and when
     _s("DRY_RUN", "sync", "Dry run", "bool", "false",
        "Only write to the log what would be uploaded or deleted; nothing changes on Amazon."),
+    _s("TWO_WAY_SYNC", "sync", "Two-way sync (download from Amazon)", "bool", "false",
+       "Also download photos that are on Amazon but were never in the folder, into the photos folder "
+       "(in a folder named after their album). Needs the photos folder mapped read/write. Files you "
+       "deleted locally are not downloaded again, and nothing local is ever deleted because of Amazon."),
     _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
        "A sync runs at start-up and then this many hours after the last one ended.", min=1, max=168),
     _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
