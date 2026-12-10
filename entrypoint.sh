@@ -20,7 +20,7 @@ fi
 
 case "${RUN_ONCE:-false}" in
     1 | true | yes)
-        echo "Folder -> Amazon Photos sync: single run"
+        echo "Folder-Amazon-Sync $(cat /app/VERSION 2>/dev/null): single run"
         exec python3 /app/folder_sync.py
         ;;
 esac
@@ -49,7 +49,7 @@ stop() {
 }
 trap stop TERM INT
 
-echo "Folder -> Amazon Photos sync starting. Interval: every ${INTERVAL_HOURS}h"
+echo "Folder-Amazon-Sync $(cat /app/VERSION 2>/dev/null) starting. Interval: every ${INTERVAL_HOURS}h"
 
 while true; do
     echo "=== Sync run: $(date -Iseconds) ==="

@@ -1,4 +1,4 @@
-# Dashboard: process model, API and status file
+# Folder-Amazon-Sync dashboard: process model, API and status file
 
 ## Process model
 
@@ -34,6 +34,9 @@ entrypoint.sh
 | GET/POST | `/login` | none | Login form (only when a password is set) |
 | POST | `/logout` | login + CSRF | End the session |
 | GET | `/api/status` | login | JSON status (below). `?log=1&lines=N` adds the last N (≤1000) log lines |
+| POST | `/api/amazon-login/start` | login + CSRF | Starts an Amazon device login: returns `{"url", "marketplace", "expires_in"}`. The PKCE verifier and device serial stay in the server's memory (15 minutes) and never reach the browser |
+| POST | `/api/amazon-login/finish` | login + CSRF | `{"address": "<maplanding URL>"}`: registers the device, checks Amazon Photos, saves `amazon_device.json`. `200 {"device_name", "notes"}`, `400` bad address / not started / expired, `502` Amazon refused (a new start is needed) |
+| POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` read-only or bad CSRF |
 | POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
 | GET | `/metrics` | login | Prometheus text format, only with `METRICS=true` (else 404) |
@@ -70,13 +73,16 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "pid": 42,
   "started_at": "2026-12-07T20:14:30.000000+00:00",
   "finished_at": null,           // set when state is "finished"
-  "exit_code": null,             // 0 ok, 1 errors, 2 deletions held back, 3 Amazon auth
+  "exit_code": null,             // 0 ok, 1 errors, 2 deletions held back, 3 not signed in / sign-in removed
+  "app_version": "0.3.0",
   "dry_run": false,
   "sync_mode": "accumulate",
   "progress": {"done": 12, "total": 340, "uploaded": 11, "skipped": 0, "errors": 1},
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
-    "tracked": 18342, "delete_blocked": false, "source_complete": true
+    "tracked": 18342, "delete_blocked": false, "source_complete": true,
+    "kept_on_amazon": 0,         // accumulate mode: files deleted locally but kept on Amazon
+    "delete_hints": []           // when deletions were held back: what to change, in plain words
   },
   "storage": {                   // as reported by Amazon (account/usage)
     "photo": {"count": 18342, "bytes": 61234567890},
@@ -107,9 +113,23 @@ the dashboard shows the `Error:` line from the sync's output instead.
   "actions_enabled": true,
   "webhook": {"enabled": true, "problem": null, "debounce_seconds": 90},
   "metrics_enabled": false,
-  "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}]
+  "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}],
+  "amazon_login": {"active": true, "valid": true, "device_name": "…", "registered_at": "…", "marketplace": "amazon.com", "pending": false},
+  "version": {"current": "0.3.0", "latest": "0.3.0", "update_available": false,
+              "url": "https://github.com/rcodehub/folder-amazon-sync/releases/tag/v0.3.0",
+              "checked_at": "…", "check_enabled": true, "check_failed": false}
 }
 ```
+
+`last_run.summary.delete_hints` (at most 5) is shown on the page under "Deletions were held
+back".
+
+`version.current` is read from the `VERSION` file in the image. With `VERSION_CHECK=true`
+(the default) a background thread asks the GitHub API for the latest release of
+`rcodehub/folder-amazon-sync` once at start-up and then every 12 hours (anonymous request,
+nothing is sent besides a `User-Agent`); failures are retried at the next check. The link
+only ever points to `https://github.com/`. Nothing is installed automatically: update the
+container (Unraid: Docker tab, "apply update").
 
 `result` is one of `ok`, `error`, `blocked`, `auth`, `stopped`, `interrupted`, `unknown`.
 `trigger` is `schedule`, `webhook`, `sync button`, `dry run button` or `earlier` (a run

@@ -24,8 +24,9 @@ import dashboard  # noqa: E402
 
 PASSWORD = "correct-horse-battery-staple"
 WEBHOOK = "w" * 40
-API_KEY = "ubid-cookie-SECRET-1234567890"
-COOKIE_AT = "Atza|cookie-at-SECRET-abcdef"
+HC_URL = "https://hc-ping.com/SECRET-uuid-1234567890"
+DEVICE_TOKEN = "Atnr|device-refresh-SECRET-abcdef"  # in amazon_device.json (the Amazon sign-in)
+COOKIE_AT = "Atza|cookie-at-SECRET-abcdef"  # a cookie value seen in a log line
 
 # Fake sync: writes a status file and a log line containing secrets, then exits.
 FAKE_SYNC = textwrap.dedent("""
@@ -45,14 +46,19 @@ FAKE_SYNC = textwrap.dedent("""
           "started_at": "2026-01-01T00:00:00+00:00", "dry_run": os.environ.get("DRY_RUN") == "true",
           "progress": {"done": 3, "total": 10, "uploaded": 3, "skipped": 0, "errors": 0}}
     json.dump(st, open(os.path.join(d, "status.json"), "w"))
+    try:
+        token = json.load(open(os.path.join(d, "amazon_device.json")))["refresh_token"]
+    except OSError:
+        token = ""
     with open(os.path.join(d, "folder-sync.log"), "a") as log:
-        log.write("2026-01-01 00:00:01,000 [ERROR] boom x-api-key: " + os.environ.get("AP_UBID_VALUE", "") + "\\n")
-        log.write("2026-01-01 00:00:02,000 [INFO] cookie at-main=" + os.environ.get("AP_AT_VALUE", "") + "\\n")
-    print("secret in output " + os.environ.get("AP_UBID_VALUE", ""), flush=True)
+        log.write("2026-01-01 00:00:01,000 [ERROR] boom ping " + os.environ.get("HEALTHCHECK_URL", "") + " " + token + "\\n")
+        log.write("2026-01-01 00:00:02,000 [INFO] cookie at-main=Atza|cookie-at-SECRET-abcdef\\n")
+    print("secret in output " + os.environ.get("HEALTHCHECK_URL", "") + " " + token, flush=True)
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     st.update(state="finished", phase="done", exit_code=int(os.environ.get("FAKE_EXIT", "0")),
               finished_at="2026-01-01T00:01:00+00:00",
-              summary={"uploaded": 7, "deleted": 1, "skipped": 2, "deferred": 0, "errors": 0, "tracked": 99},
+              summary={"uploaded": 7, "deleted": 1, "skipped": 2, "deferred": 0, "errors": 0, "tracked": 99,
+                       "delete_hints": ["2 of 3 tracked files (67%) would be deleted. To allow it, set MAX_DELETE_FRACTION to 0.67"]},
               storage={"photo": {"count": 99, "bytes": 2048}})
     json.dump(st, open(os.path.join(d, "status.json"), "w"))
     sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
@@ -83,10 +89,13 @@ class DashboardCase(unittest.TestCase):
         self.marker = str(self.dir / "runs.txt")
         script = self.dir / "fake_sync.py"
         script.write_text(FAKE_SYNC)
+        (self.state / "amazon_device.json").write_text(json.dumps(
+            {"version": 1, "tld": "de", "device_serial": "S", "device_name": "Test device",
+             "registered_at": "2026-12-01T00:00:00+00:00", "refresh_token": DEVICE_TOKEN,
+             "base_cookies": {"session-id": "262-SECRET-sessionid"}}))
         env = {
-            "STATE_DIR": str(self.state), "SYNC_INTERVAL_HOURS": "6",
-            "AP_UBID_VALUE": API_KEY, "AP_AT_VALUE": COOKIE_AT,
-            "AP_SESSION_ID": "session-SECRET-999", "HEALTHCHECK_URL": "https://hc-ping.com/SECRET-uuid",
+            "STATE_DIR": str(self.state), "SYNC_INTERVAL_HOURS": "6", "VERSION_CHECK": "false",
+            "HEALTHCHECK_URL": HC_URL,
             "WEBHOOK_DEBOUNCE_SECONDS": "1", "FAKE_MARKER": self.marker, "PATH": os.environ.get("PATH", ""),
         }
         if self.password:
@@ -381,6 +390,9 @@ class TestStatusAndSecrets(DashboardCase):
         self.assertEqual(last["trigger"], "sync button")
         self.assertEqual(last["summary"]["uploaded"], 7)
         self.assertEqual(last["summary"]["tracked"], 99)
+        self.assertIn("MAX_DELETE_FRACTION to 0.67", last["summary"]["delete_hints"][0])
+        self.assertEqual(data["version"]["current"], dashboard.read_version())
+        self.assertFalse(data["version"]["check_enabled"])  # tests never call GitHub
         self.assertEqual(data["storage"]["photo"]["size"], "2.0 KB")
         self.assertFalse(data["running"])
         self.assertTrue(data["upload_window"]["configured"])
@@ -418,7 +430,8 @@ class TestStatusAndSecrets(DashboardCase):
     def test_no_secret_in_any_response(self):
         self.run_once()
         cookie = self.login()
-        secrets = [API_KEY, COOKIE_AT, "session-SECRET-999", "SECRET-uuid", "pw-SECRET", PASSWORD, WEBHOOK]
+        secrets = [HC_URL, "SECRET-uuid", DEVICE_TOKEN, "262-SECRET-sessionid", COOKIE_AT, "pw-SECRET",
+                   PASSWORD, WEBHOOK]
         responses = [
             self.request("GET", "/", cookie),
             self.request("GET", "/api/status?log=1&lines=1000", cookie),
@@ -474,6 +487,45 @@ class TestStatic(DashboardCase):
 
     def test_html_escaped_template_values(self):
         self.assertEqual(dashboard._html_escape('<a href="x">\'&'), "&lt;a href=&quot;x&quot;&gt;&#x27;&amp;")
+
+
+class TestVersionCheck(unittest.TestCase):
+    def check(self, current, reply):
+        def fetch():
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        vc = dashboard.VersionCheck(current, fetch=fetch, clock=lambda: 1765300000)
+        vc.check()
+        return vc.status()
+
+    def test_newer_release(self):
+        s = self.check("0.3.0", {"tag_name": "v0.4.0",
+                                 "html_url": "https://github.com/rcodehub/folder-amazon-sync/releases/tag/v0.4.0"})
+        self.assertTrue(s["update_available"])
+        self.assertEqual(s["latest"], "0.4.0")
+        self.assertTrue(s["url"].endswith("/tag/v0.4.0"))
+        self.assertIsNotNone(s["checked_at"])
+
+    def test_same_or_older_release(self):
+        self.assertFalse(self.check("0.3.0", {"tag_name": "v0.3.0"})["update_available"])
+        self.assertFalse(self.check("0.10.0", {"tag_name": "v0.9.9"})["update_available"])
+
+    def test_offline_or_bad_reply(self):
+        s = self.check("0.3.0", OSError("offline"))
+        self.assertTrue(s["check_failed"])
+        self.assertFalse(s["update_available"])
+        s = self.check("0.3.0", {"tag_name": "nightly", "html_url": "https://evil.example/"})
+        self.assertTrue(s["check_failed"])
+        self.assertTrue(s["url"].startswith("https://github.com/rcodehub/"))
+
+    def test_foreign_link_is_replaced(self):
+        s = self.check("0.3.0", {"tag_name": "v1.0.0", "html_url": "https://evil.example/x"})
+        self.assertEqual(s["url"], dashboard.RELEASES_PAGE)
+
+    def test_version_file_matches_repo(self):
+        repo_version = (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
+        self.assertEqual(dashboard.read_version(), repo_version)
 
 
 class TestScheduler(unittest.TestCase):
@@ -574,7 +626,7 @@ class TestProcessSigterm(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = {"PATH": os.environ.get("PATH", ""), "STATE_DIR": str(data), "DASHBOARD_PORT": str(port),
+        env = {"VERSION_CHECK": "false", "PATH": os.environ.get("PATH", ""), "STATE_DIR": str(data), "DASHBOARD_PORT": str(port),
                "DASHBOARD_BIND": "127.0.0.1", "FAKE_SLEEP": "60", "FAKE_MARKER": str(tmp / "runs.txt")}
         proc = subprocess.Popen([sys.executable, str(app / "dashboard.py")], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -677,8 +729,7 @@ class TestSyncStatusFile(unittest.TestCase):
         import folder_sync
         with tempfile.TemporaryDirectory() as tmp:
             env = {"SOURCE_DIR": os.path.join(tmp, "photos"),
-                   "AP_ALBUM_NAME": "Echo", "AP_SESSION_ID": "s" * 10, "AP_UBID_VALUE": "u" * 10,
-                   "AP_AT_VALUE": "a" * 10, "STATE_DIR": tmp, "DRY_RUN": "true"}
+                   "AP_ALBUM_NAME": "Echo", "STATE_DIR": tmp, "DRY_RUN": "true"}
             with patch.dict(os.environ, env, clear=True), \
                     patch("folder_sync.run", return_value=folder_sync.EXIT_DELETE_BLOCKED), \
                     patch("sys.stdout", new=io.StringIO()):

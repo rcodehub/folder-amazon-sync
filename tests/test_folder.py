@@ -1,4 +1,4 @@
-"""Folder → Amazon Photos sync: scanning, uploads, changes, moves, deletions, albums, limits."""
+"""Folder-Amazon-Sync: scanning, uploads, changes, moves, deletions, albums, limits."""
 
 import os
 import sys
@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from amazon_fake import OLD, FolderTestCase  # noqa: E402
+from amazon_fake import OLD, SECRETS, FolderTestCase  # noqa: E402
 import folder_sync  # noqa: E402
 
 
@@ -202,12 +202,38 @@ class TestDeletionSafety(FolderTestCase):
         self.assertNotIn(node, self.backend.album_children[album])
 
     def test_deletion_brake(self):
+        for i in range(10, 40):
+            self.put(f"f{i}.jpg")
         self.run_sync(SYNC_MODE="mirror")
-        for i in range(5):
+        for i in range(12):  # 12 of 40 = 30% > 20%, and more than 10 files
             (self.src / f"f{i}.jpg").unlink()
         self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
         self.assertEqual(self.backend.trashed, set())
-        self.assertIn("Deletion brake", self.output)
+        self.assertIn("Deletions held back", self.output)
+
+    def test_few_deletions_ignore_the_fraction(self):
+        self.run_sync(SYNC_MODE="mirror")
+        for i in range(5):  # 5 of 10 = 50%, but only 5 files
+            (self.src / f"f{i}.jpg").unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(len(self.backend.trashed), 5)
+
+    def test_single_deletion_in_tiny_folder(self):
+        for i in range(2, 10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.run_sync(SYNC_MODE="mirror")
+        (self.src / "f0.jpg").unlink()  # 1 of 2 = 50%
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(set(self.state()["synced"]), {"f1.jpg"})
+        self.assertEqual(len(self.backend.trashed), 1)
+
+    def test_removing_everything_tracked_is_still_braked(self):
+        self.run_sync(SYNC_MODE="mirror")
+        for i in range(10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.put("other.jpg")  # folder not empty, but every tracked file is gone
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertEqual(self.backend.trashed, set())
 
     def test_missing_share_changes_nothing(self):
         self.run_sync(SYNC_MODE="mirror")
@@ -218,13 +244,74 @@ class TestDeletionSafety(FolderTestCase):
         self.assertEqual(self.backend.calls, [])
 
     def test_empty_mount_point_blocks_deletions(self):
-        self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1", MAX_DELETE_COUNT="100")
+        self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="0.99", MAX_DELETE_COUNT="100")
         for p in list(self.src.iterdir()):
             p.unlink()
-        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1", MAX_DELETE_COUNT="100")
+        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="0.99", MAX_DELETE_COUNT="100")
         self.assertEqual(code, folder_sync.EXIT_DELETE_BLOCKED)
         self.assertEqual(self.backend.trashed, set())
         self.assertIn("is the right share mounted", self.output)
+
+    def test_emptied_folder_syncs_with_fraction_one(self):
+        for i in range(1, 10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.run_sync(SYNC_MODE="mirror")
+        node = self.state()["synced"]["f0.jpg"]
+        (self.src / "f0.jpg").unlink()  # the only photo: the folder is now empty
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, {node})
+        self.assertEqual(self.state()["synced"], {})
+        self.assertIn("allowed (MAX_DELETE_FRACTION=1)", self.output)
+
+    def test_emptied_folder_syncs_with_allow_empty_folder(self):
+        for i in range(1, 10):
+            (self.src / f"f{i}.jpg").unlink()
+        self.run_sync(SYNC_MODE="mirror")
+        node = self.state()["synced"]["f0.jpg"]
+        (self.src / "f0.jpg").unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertIn("set ALLOW_EMPTY_FOLDER=true", self.output)
+        self.assertIn("set ALLOW_EMPTY_FOLDER=true", " ".join(self.status()["summary"]["delete_hints"]))
+        code = self.run_sync(SYNC_MODE="mirror", ALLOW_EMPTY_FOLDER="true")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, {node})
+        self.assertIn("allowed (ALLOW_EMPTY_FOLDER=true)", self.output)
+
+    def test_last_photo_of_a_subfolder_is_deleted(self):
+        # the folder still has other photos, so one deletion passes with the defaults,
+        # and its folder album is simply left alone
+        self.put("Trip/only.jpg")
+        self.run_sync(SYNC_MODE="mirror", FOLDER_ALBUMS="top")
+        node = self.state()["synced"]["Trip/only.jpg"]
+        (self.src / "Trip" / "only.jpg").unlink()
+        (self.src / "Trip").rmdir()
+        code = self.run_sync(SYNC_MODE="mirror", FOLDER_ALBUMS="top")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, {node})
+
+    def test_deleting_a_whole_subfolder_names_the_setting(self):
+        for i in range(30):
+            self.put(f"Trip/t{i}.jpg")
+        self.run_sync(SYNC_MODE="mirror")
+        for p in list((self.src / "Trip").iterdir()):
+            p.unlink()
+        self.assertEqual(self.run_sync(SYNC_MODE="mirror"), folder_sync.EXIT_DELETE_BLOCKED)
+        self.assertIn("set MAX_DELETE_FRACTION to 0.75 or more", self.output)
+        self.assertEqual(self.backend.trashed, set())
+        code = self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="0.75")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        self.assertEqual(len(self.backend.trashed), 30)
+
+    def test_count_hint(self):
+        for i in range(60):
+            self.put(f"Big/b{i}.jpg")
+        self.run_sync(SYNC_MODE="mirror")
+        for p in list((self.src / "Big").iterdir()):
+            p.unlink()
+        self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="0.9")
+        self.assertIn("set MAX_DELETE_COUNT to 60 or more", self.output)
 
     def test_unreadable_folder_blocks_deletions(self):
         if os.geteuid() == 0:
@@ -350,7 +437,7 @@ class TestLimits(FolderTestCase):
         self.put("a.jpg")
         self.backend.amazon_status = 401
         self.assertEqual(self.run_sync(), folder_sync.EXIT_AUTH)
-        self.assertIn("cookies expired", self.output)
+        self.assertIn("the sign-in expired", self.output)
 
 
 class TestConfig(FolderTestCase):
@@ -370,7 +457,7 @@ class TestConfig(FolderTestCase):
         self.put("a.jpg")
         self.run_sync()
         log_text = (self.state_dir / "folder-sync.log").read_text()
-        for secret in ("ubid-secret-333", "Atza|at-secret-444", "262-1111111-2222222"):
+        for secret in SECRETS + ("fresh-at-1", "fresh-sess-at"):
             self.assertNotIn(secret, self.output)
             self.assertNotIn(secret, log_text)
 

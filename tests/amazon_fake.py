@@ -23,11 +23,24 @@ import folder_sync  # noqa: E402
 DRIVE = "https://www.amazon.de/drive/v1"
 CONTENT = "https://content-eu.drive.amazonaws.com/cdproxy"
 
-SECRETS = {
-    "AP_SESSION_ID": "262-1111111-2222222",
-    "AP_UBID_VALUE": "ubid-secret-333",
-    "AP_AT_VALUE": "Atza|at-secret-444",
-}
+# Device login used by every test (the only way to sign in to Amazon)
+REFRESH = "Atnr|refresh-secret-777"
+ACCESS = "Atna|access-secret-888"
+CODE = "ANcodeSecret999xyz"
+SECRETS = (REFRESH, ACCESS, "fresh-x-secret", "fresh-session-token")
+
+
+def cookie_list(**values):
+    return [{"Name": k.replace("_", "-"), "Value": v, "Path": "/", "Secure": "true"}
+            for k, v in values.items()]
+
+
+def device_file_data(**overrides):
+    data = {"version": 1, "tld": "de", "device_serial": "ABC", "device_name": "Tobias' Audible for iPhone",
+            "registered_at": "2026-11-03T12:00:00+00:00", "refresh_token": REFRESH,
+            "base_cookies": {"session-id": "262-5555555-6666666"}}
+    data.update(overrides)
+    return data
 
 OLD = time.time() - 3600  # mtime for files that are "settled"
 
@@ -59,10 +72,17 @@ def parse_upload(req, body: bytes) -> tuple[dict, bytes]:
 
 
 class AmazonBackend:
-    """Amazon Drive: root, files (with MD5), folders, albums, trash, usage, rename."""
+    """Amazon Drive (root, files with MD5, folders, albums, trash, usage, rename) plus
+    Amazon's identity endpoints for the device login (register, exchange, token, deregister)."""
 
     def __init__(self):
         self._lock = threading.RLock()
+        self.exchange_status = None
+        self.register_status = None
+        self.drive_rejects = False
+        self.deregistered = []
+        self.headers = []  # (url, headers) of every request
+        self.exchanges = 0
         self.nodes = {"root": {"id": "root", "kind": "FOLDER", "isRoot": True, "status": "AVAILABLE"}}
         self.content = {}  # node id -> bytes
         self.album_children = {}  # album node id -> set(node ids)
@@ -79,7 +99,56 @@ class AmazonBackend:
 
     def __call__(self, req, timeout=None):
         with self._lock:
+            identity = self.identity(req)
+            if identity is not None:
+                return identity
             return self.route(req)
+
+    def identity(self, req):
+        url = req.full_url
+        self.headers.append((url, dict(req.header_items())))
+        data = req.data
+        if url.startswith("https://api.amazon.de/auth/register"):
+            body = json.loads(data)
+            self.register_body = body
+            if self.register_status:
+                raise HTTPError(url, self.register_status, "bad", {}, io.BytesIO(json.dumps(
+                    {"response": {"error": {"code": "InvalidValue", "message": "code expired"}}}).encode()))
+            return FakeResponse({"response": {"success": {
+                "tokens": {
+                    "bearer": {"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": "3600"},
+                    "website_cookies": cookie_list(session_id="262-5555555-6666666",
+                                                   ubid_acbde="ubid-from-registration",
+                                                   at_acbde="Atza|at-from-registration"),
+                },
+                "extensions": {"device_info": {"device_name": "Tobias' Audible for iPhone"}},
+            }}})
+        if url == "https://www.amazon.de/ap/exchangetoken/cookies":
+            self.exchanges += 1
+            form = parse_qs(data.decode())
+            self.exchange_form = form
+            if self.exchange_status:
+                raise HTTPError(url, self.exchange_status, "bad", {}, io.BytesIO(json.dumps(
+                    {"response": {"error": {"code": "InvalidToken", "message": "token revoked"}}}).encode()))
+            assert form["source_token"] == [REFRESH]
+            return FakeResponse({"response": {"tokens": {"cookies": {".amazon.de": cookie_list(
+                at_acbde=f"Atza|fresh-at-{self.exchanges}",
+                x_acbde='"fresh-x-secret"',
+                sess_at_acbde='"fresh-sess-at"',
+                session_token="fresh-session-token",
+                ubid_acbde="ubid-fresh",
+            )}}}})
+        if url == "https://api.amazon.de/auth/token":
+            return FakeResponse({"access_token": ACCESS, "token_type": "bearer", "expires_in": 3600})
+        if url == "https://api.amazon.de/auth/deregister":
+            self.deregistered.append(dict(req.header_items()).get("Authorization"))
+            return FakeResponse({"response": {"success": {}}})
+        if self.drive_rejects and url.startswith("https://www.amazon.de/drive/"):
+            raise HTTPError(url, 401, "no", {}, io.BytesIO(b'{"message":"Unauthorized"}'))
+        return None
+
+    def drive_headers(self):
+        return [h for u, h in self.headers if u.startswith("https://www.amazon.de/drive/")]
 
     def route(self, req):
         url = req.full_url
@@ -216,7 +285,13 @@ class FolderTestCase(unittest.TestCase):
         self.state_dir.mkdir()
         self.backend = AmazonBackend()
         self.sleeps = []
-        self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir), **SECRETS}
+        self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir)}
+        self.device_file = self.state_dir / folder_sync.DEVICE_FILE_NAME
+        self.write_device()
+
+    def write_device(self, **overrides):
+        """Signed in to Amazon (device login), as after "Sign in to Amazon" on the dashboard."""
+        self.device_file.write_text(json.dumps(device_file_data(**overrides)))
 
     def tearDown(self):
         folder_sync._teardown_logging()
@@ -241,3 +316,6 @@ class FolderTestCase(unittest.TestCase):
 
     def state(self):
         return json.loads((self.state_dir / "state.json").read_text())
+
+    def status(self):
+        return json.loads((self.state_dir / "status.json").read_text())

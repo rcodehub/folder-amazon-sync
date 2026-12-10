@@ -7,7 +7,7 @@
 <meta name="color-scheme" content="light dark">
 <!-- no nonce: ui-sdk then adopts constructed style sheets, which style-src 'self' allows -->
 <meta property="csp-nonce">
-<title>Folder → Amazon Photos</title>
+<title>Folder-Amazon-Sync</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="{{ui}}/web.css">
 <link rel="stylesheet" href="/static/app.css">
@@ -17,8 +17,12 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <h1>Folder → Amazon Photos</h1>
+    <h1>Folder-Amazon-Sync <span class="version muted" id="app-version"></span></h1>
     <p class="muted" id="state-line" aria-live="polite">Loading…</p>
+    <p class="update-line" id="update-line" hidden>
+      <a id="update-link" href="#" target="_blank" rel="noopener noreferrer">Update available</a>
+      <span class="muted small">Update the container in Unraid (Docker tab → "apply update") to install it.</span>
+    </p>
   </div>
   <div class="actions">
     <ui-button id="btn-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
@@ -63,6 +67,11 @@
     <section class="card" aria-labelledby="run-title">
       <h2 id="run-title">Result</h2>
       <p class="result" id="result-line"><span class="dot" aria-hidden="true"></span><span id="result-text">No run yet</span></p>
+      <div class="held-back" id="held-back" role="note" hidden>
+        <p class="held-back-title">Deletions were held back</p>
+        <ul id="held-back-list"></ul>
+        <p class="muted small">Change the setting in the container's template, let one run go through, then set it back. See "Deleting from Amazon" in the README.</p>
+      </div>
       <dl class="facts">
         <dt>Started</dt><dd id="last-started">–</dd>
         <dt>Duration</dt><dd id="last-duration">–</dd>
@@ -86,6 +95,71 @@
       <h2 id="storage-title">Amazon storage</h2>
       <dl class="facts" id="storage"><dt>Usage</dt><dd>Not reported yet</dd></dl>
       <p class="muted small">As reported by Amazon at the end of the last run.</p>
+    </section>
+
+    <section class="card" aria-labelledby="amazon-title">
+      <h2 id="amazon-title">Amazon sign-in</h2>
+      <dl class="facts" id="amazon-facts"><dt>Signed in with</dt><dd>–</dd></dl>
+      <p class="muted small" id="amazon-hint"></p>
+      <div class="card-actions">
+        <ui-dialog id="login-dialog">
+          <ui-dialog-trigger id="login-trigger" disabled>
+            <button type="button" data-variant="solid" id="login-trigger-button">Sign in to Amazon</button>
+          </ui-dialog-trigger>
+          <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+          <ui-dialog-content hidden class="login-dialog">
+            <ui-dialog-title>Sign in to Amazon</ui-dialog-title>
+            <ui-dialog-description>
+              Register this container once as a device of your Amazon account. It then gets a fresh
+              Amazon session before every run, so you never sign in again.
+            </ui-dialog-description>
+            <ol class="login-steps">
+              <li>
+                <p>Open the Amazon sign-in page and sign in, including the second factor if asked.</p>
+                <p class="login-link-row">
+                  <a id="login-link" class="link-button" href="#" target="_blank" rel="noopener noreferrer" aria-disabled="true">Preparing sign-in…</a>
+                  <span class="muted small" id="login-market"></span>
+                </p>
+              </li>
+              <li>
+                <p>Amazon then shows a <strong>“page not found”</strong> error at <code>amazon.…/ap/maplanding?…</code>.
+                  That is expected: copy the complete address from that tab’s address bar.</p>
+              </li>
+              <li>
+                <ui-field id="login-field" name="address">
+                  <ui-field-label>Paste the address here</ui-field-label>
+                  <ui-input>
+                    <input id="login-address" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://www.amazon.com/ap/maplanding?…">
+                  </ui-input>
+                  <ui-field-description>The code in it is valid for a few minutes. It is sent only to this container.</ui-field-description>
+                </ui-field>
+              </li>
+            </ol>
+            <div class="dialog-buttons">
+              <ui-dialog-close><button type="button">Cancel</button></ui-dialog-close>
+              <ui-dialog-close id="login-finish" action><button type="button" data-variant="solid">Finish sign-in</button></ui-dialog-close>
+            </div>
+          </ui-dialog-content>
+        </ui-dialog>
+
+        <ui-alert-dialog id="logout-dialog">
+          <ui-alert-dialog-trigger id="remove-trigger" hidden>
+            <button type="button">Sign out of Amazon</button>
+          </ui-alert-dialog-trigger>
+          <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+          <ui-alert-dialog-content hidden>
+            <ui-alert-dialog-title>Sign out of Amazon?</ui-alert-dialog-title>
+            <ui-alert-dialog-description>
+              The device is removed from your Amazon account and its token is deleted here. Nothing is
+              synced until you sign in to Amazon again.
+            </ui-alert-dialog-description>
+            <div class="dialog-buttons">
+              <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
+              <ui-alert-dialog-close id="remove-confirm" value="confirm" action><button type="button" data-variant="destructive">Sign out</button></ui-alert-dialog-close>
+            </div>
+          </ui-alert-dialog-content>
+        </ui-alert-dialog>
+      </div>
     </section>
   </div>
 

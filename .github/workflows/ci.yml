@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  pull_request:
   push:
     branches: [main]
-  pull_request:
 
 permissions:
   contents: read
@@ -16,6 +16,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Version, changelog and Unraid template
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # Every pull request must raise VERSION above the target branch's version.
+          base=""
+          if [ -n "$BASE_REF" ]; then
+            base="$(git show "origin/$BASE_REF:VERSION" 2>/dev/null || echo 0.0.0)"
+          fi
+          python3 scripts/release_check.py check ${base:+--base-version "$base"}
 
       - name: Unit tests
         run: python3 -m unittest discover -s tests -v
@@ -23,5 +35,7 @@ jobs:
       - name: Build image (no push)
         run: docker build --pull -t folder-amazon-sync:ci .
 
-      - name: Image runs as non-root
-        run: test "$(docker run --rm --entrypoint id folder-amazon-sync:ci -u)" = "10001"
+      - name: Image runs as non-root and knows its version
+        run: |
+          test "$(docker run --rm --entrypoint id folder-amazon-sync:ci -u)" = "10001"
+          test "$(docker run --rm --entrypoint cat folder-amazon-sync:ci /app/VERSION)" = "$(cat VERSION)"

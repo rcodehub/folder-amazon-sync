@@ -1,0 +1,68 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Folder-Amazon-Sync</Name>
+  <Repository>ghcr.io/rcodehub/folder-amazon-sync:latest</Repository>
+  <Registry>https://github.com/rcodehub/folder-amazon-sync/pkgs/container/folder-amazon-sync</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/rcodehub/folder-amazon-sync/issues</Support>
+  <Project>https://github.com/rcodehub/folder-amazon-sync</Project>
+  <ReadMe>https://github.com/rcodehub/folder-amazon-sync#readme</ReadMe>
+  <TemplateURL>https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/my-Folder-Amazon-Sync.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/icon.png</Icon>
+  <Overview>Folder-Amazon-Sync backs up a photo folder or share to Amazon Photos. It uploads new and changed photos (and videos if you want) on a schedule, recognises moved and renamed files, and can make one Amazon album per subfolder. A web dashboard shows progress, the log and the version, and has Sync now and Sign in to Amazon buttons.[br][br]
+Setup: set a dashboard password, start the container with DRY_RUN=true, open the WebUI and click "Sign in to Amazon". When the log looks right, set DRY_RUN=false.[br][br]
+Deleting: with the default SYNC_MODE=accumulate nothing is ever deleted from Amazon. With SYNC_MODE=mirror, files you delete locally are moved to the Amazon trash. Single photos are deleted with the default limits; for a whole folder or the last photos, the dashboard tells you which limit to raise (see the README section "Deleting from Amazon").[br][br]
+Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
+  <Changes>
+### 0.3.0 (2026-12-09)
+- New official name: Folder-Amazon-Sync. Template file is now my-Folder-Amazon-Sync.xml and the image tag is :latest.
+- Amazon sign-in is device login only: click "Sign in to Amazon" on the dashboard. The cookie settings (AP_SESSION_ID, AP_UBID_VALUE, AP_AT_VALUE) are removed and ignored.
+- Dashboard shows the running version and an "Update available" notice when a newer release is out (VERSION_CHECK=false turns the check off).
+- Deleting a whole folder or the last photos is easier: ALLOW_EMPTY_FOLDER=true allows an emptied folder, and the dashboard and log say exactly which setting to change when deletions are held back.
+- Template cleaned up: every setting is explained; rarely used settings (pruning, retries, webhook delay, DASHBOARD=false) were removed from the template but still work as extra variables.
+- Every release now has its own version number, image tag and GitHub release; CI refuses a release whose version was not raised.
+- Also included: the dashboard "Sign in to Amazon" button, and deleting single photos from small libraries no longer trips the deletion limits.
+### 0.1.0 (2026-12-07)
+- First release: folder-only spin-off of immich-amazon-sync.
+</Changes>
+  <Category>Backup: MediaApp:Photos</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <ExtraParams>--user 99:100</ExtraParams>
+  <PostArgs/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Create the Data folder with owner 99:100 before the first start (see the README). Sign in to Amazon once on the dashboard.</Requires>
+
+  <Config Name="Photos folder (read-only)" Target="/photos" Default="/mnt/user/Photos" Mode="ro" Description="The folder or share to back up. It is mounted read-only, so nothing in it is ever changed. Subfolders are included." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Photos</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/folder-amazon-sync" Mode="rw" Description="Keeps the sync state, the log and the Amazon sign-in. Create it with owner 99:100 first: mkdir -p /mnt/user/appdata/folder-amazon-sync &amp;&amp; chown 99:100 /mnt/user/appdata/folder-amazon-sync" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/folder-amazon-sync</Config>
+  <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Web dashboard (WebUI): status, live progress, log, Sync now and Sign in to Amazon. Keep it on your LAN; do not forward it to the internet." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Dashboard password" Target="DASHBOARD_PASSWORD" Default="" Description="Needed to sign in to Amazon and to use Sync now. Without it the dashboard is read-only. Use a password you do not use elsewhere." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Amazon site (AP_TLD)" Target="AP_TLD" Default="com|ca|co.uk|de|fr|it|es" Description="The Amazon site your account belongs to: com = amazon.com (US), ca = Canada, co.uk = UK, de = Germany, fr = France, it = Italy, es = Spain. If you change it later, sign in to Amazon again." Type="Variable" Display="always" Required="true" Mask="false">com</Config>
+  <Config Name="Dry run (DRY_RUN)" Target="DRY_RUN" Default="true|false" Description="true = only write to the log what would be uploaded or deleted; nothing changes on Amazon. Start with true, check the log, then set false." Type="Variable" Display="always" Required="true" Mask="false">true</Config>
+  <Config Name="What to upload (SYNC_TYPES)" Target="SYNC_TYPES" Default="IMAGE|IMAGE,VIDEO" Description="IMAGE = photos only. IMAGE,VIDEO = photos and videos (videos count against your Amazon storage unless you have unlimited video)." Type="Variable" Display="always" Required="true" Mask="false">IMAGE</Config>
+  <Config Name="Albums per subfolder (FOLDER_ALBUMS)" Target="FOLDER_ALBUMS" Default="off|top|full" Description="off = no albums. top = one Amazon album for each first-level subfolder (Photos/2024/Trip goes in album 2024). full = one album for each folder path (album 2024/Trip)." Type="Variable" Display="always" Required="true" Mask="false">off</Config>
+  <Config Name="Hours between runs (SYNC_INTERVAL_HOURS)" Target="SYNC_INTERVAL_HOURS" Default="6" Description="A sync runs at start-up and then every this many hours. Sync now on the dashboard runs one immediately." Type="Variable" Display="always" Required="true" Mask="false">6</Config>
+
+  <Config Name="Deleting: mode (SYNC_MODE)" Target="SYNC_MODE" Default="accumulate|mirror" Description="accumulate = never delete from Amazon; files you delete locally stay there. mirror = files you delete locally are moved to the Amazon trash on the next run (you can restore them from the trash for a while). The three settings below are safety limits for mirror." Type="Variable" Display="always" Required="true" Mask="false">accumulate</Config>
+  <Config Name="Deleting: max files per run (MAX_DELETE_COUNT)" Target="MAX_DELETE_COUNT" Default="50" Description="If more files than this would be deleted in one run, none are deleted and the dashboard says so. To delete a big folder, raise it for one run (the dashboard shows the number needed), then set it back." Type="Variable" Display="always" Required="true" Mask="false">50</Config>
+  <Config Name="Deleting: max share per run (MAX_DELETE_FRACTION)" Target="MAX_DELETE_FRACTION" Default="0.2" Description="0.2 = when more than 10 files would be deleted, hold back if that is more than 20% of everything synced. Up to 10 deletions are never held back by this limit. To delete a large part of your library, raise it for one run (the dashboard shows the value needed)." Type="Variable" Display="always" Required="true" Mask="false">0.2</Config>
+  <Config Name="Deleting: allow an empty folder (ALLOW_EMPTY_FOLDER)" Target="ALLOW_EMPTY_FOLDER" Default="false|true" Description="false = if the photos folder is empty, or every synced photo would go, nothing is deleted, because an unmounted share looks exactly like that. true = you really removed the last photos; delete them on Amazon too. Set back to false afterwards." Type="Variable" Display="always" Required="true" Mask="false">false</Config>
+
+  <Config Name="One album for everything (AP_ALBUM_NAME)" Target="AP_ALBUM_NAME" Default="" Description="Optional. Every uploaded file is also added to this album (created if missing), e.g. for an Echo Show slideshow." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Album name prefix (FOLDER_ALBUM_PREFIX)" Target="FOLDER_ALBUM_PREFIX" Default="" Description="Optional text in front of every folder album name, e.g. 'NAS: '." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Amazon folder (AP_PARENT_FOLDER)" Target="AP_PARENT_FOLDER" Default="" Description="Optional. Upload into this folder in Amazon Drive instead of the top level (created if missing). Changing it later only affects new uploads; files already on Amazon stay where they are." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Deleting: how (AP_DELETE_MODE)" Target="AP_DELETE_MODE" Default="trash|album_only" Description="Mirror mode only. trash = move deleted files to the Amazon trash. album_only = keep them on Amazon and only take them out of the albums." Type="Variable" Display="advanced" Required="false" Mask="false">trash</Config>
+  <Config Name="Skip RAW files (SKIP_RAW)" Target="SKIP_RAW" Default="false|true" Description="true = do not upload camera RAW files (.cr2, .nef, .arw, .dng ...)." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="Skip these (EXCLUDE_PATTERNS)" Target="EXCLUDE_PATTERNS" Default="" Description="Optional, comma-separated, relative to the photos folder, e.g. Screenshots/*,*_thumb.jpg" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Largest file in MB (MAX_FILE_MB)" Target="MAX_FILE_MB" Default="2048" Description="Larger files are skipped and listed in the log." Type="Variable" Display="advanced" Required="false" Mask="false">2048</Config>
+  <Config Name="Wait for new files, seconds (MIN_FILE_AGE_SECONDS)" Target="MIN_FILE_AGE_SECONDS" Default="120" Description="A file is uploaded only after it has not changed for this long, so files still being copied are not uploaded half-written." Type="Variable" Display="advanced" Required="false" Mask="false">120</Config>
+  <Config Name="Parallel uploads (UPLOAD_WORKERS)" Target="UPLOAD_WORKERS" Default="1" Description="1-8. More is faster on a fast connection; Amazon may slow down very busy accounts." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="Upload speed limit KB/s (MAX_UPLOAD_KBPS)" Target="MAX_UPLOAD_KBPS" Default="" Description="Optional. Empty = no limit." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Upload hours (TRANSFER_WINDOW)" Target="TRANSFER_WINDOW" Default="" Description="Optional. Only upload during these hours, e.g. 23:00-06:00 (server time zone). Outside them a run only checks and catches up later." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Video storage limit GB (VIDEO_USAGE_LIMIT_GB)" Target="VIDEO_USAGE_LIMIT_GB" Default="" Description="Optional. New videos are held back once Amazon reports this much video storage in use." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Webhook secret (WEBHOOK_SECRET)" Target="WEBHOOK_SECRET" Default="" Description="Optional, at least 32 characters. Lets other tools start a sync with POST /api/trigger and the header Authorization: Bearer SECRET." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Health check URL (HEALTHCHECK_URL)" Target="HEALTHCHECK_URL" Default="" Description="Optional. Called after every successful run, e.g. a healthchecks.io ping URL, so you are told when syncs stop." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Update check (VERSION_CHECK)" Target="VERSION_CHECK" Default="true|false" Description="true = the dashboard asks GitHub every 12 hours whether a newer release exists and shows a notice. Nothing is installed automatically." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Prometheus metrics (METRICS)" Target="METRICS" Default="false|true" Description="true = serve metrics for Prometheus at /metrics on the dashboard port." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+</Container>
