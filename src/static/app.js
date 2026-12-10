@@ -25,6 +25,7 @@ const TRIGGERS = {
   "dry run button": "Dry run button",
   "download button": "Download from Amazon button",
   "re-upload missing button": "Re-upload missing button",
+  "verify button": "Verify button",
   "conflict decisions": "Conflict decisions",
   "sign-in": "Amazon sign-in",
   earlier: "Before the last container start",
@@ -56,6 +57,13 @@ function fmtDuration(seconds) {
   return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
+function fmtBytes(n) {
+  if (!Number.isFinite(n)) return "–";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return `${i ? n.toFixed(1) : n} ${units[i]}`;
+}
 const num = (v) => (typeof v === "number" ? v.toLocaleString() : "–");
 
 function setFacts(dl, rows) {
@@ -140,6 +148,7 @@ function render(s) {
   setDisabled($("btn-dry"), !actions || busy);
   setDisabled($("btn-download"), !actions || busy);
   setDisabled($("btn-repair"), !actions || busy);
+  setDisabled($("btn-verify"), !actions || busy);
 
   // header line
   let line;
@@ -172,7 +181,8 @@ function render(s) {
   if (run) {
     $("progress-title").textContent = run.download_only ? "Downloading from Amazon"
       : run.resolve_only ? "Applying conflict decisions"
-      : run.repair ? "Sync running (re-uploading missing photos)" : "Sync running";
+      : run.repair ? "Sync running (re-uploading missing photos)"
+      : run.verify ? "Sync running (verifying contents)" : "Sync running";
     renderProgress(run);
   }
 
@@ -200,7 +210,7 @@ function render(s) {
     $("result-text").textContent = "That run was before you signed in to Amazon. The next run uses the sign-in.";
   } else if (last) {
     resultLine.dataset.result = last.result;
-    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + (last.resolve_only ? "Conflicts · " : "") + (last.repair ? "Re-upload missing · " : "") + last.result_text + repairText(summary);
+    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + (last.resolve_only ? "Conflicts · " : "") + (last.repair ? "Re-upload missing · " : "") + (last.verify ? "Verify · " : "") + last.result_text + repairText(summary);
   } else {
     resultLine.dataset.result = "none";
     $("result-text").textContent = "No run yet";
@@ -344,6 +354,10 @@ function renderProgress(run) {
   } else if (p.kind === "albums" && p.total) {
     bar(p.done, p.total);
     text = `Reading your Amazon albums: ${num(p.done)} of ${num(p.total)}`;
+  } else if (p.kind === "verify" && p.total) {
+    bar(p.done, p.total);
+    text = `Verifying contents: ${num(p.done)} of ${num(p.total)} photos`;
+    more = p.total_bytes ? `${fmtBytes(p.bytes)} of ${fmtBytes(p.total_bytes)} read` : "";
   } else if (p.kind === "checking") {
     indeterminate();
     text = `Checking photos that are missing on one side: ${num(p.done)} looked up`;
@@ -442,6 +456,9 @@ $("btn-rescan").querySelector("button").addEventListener("click", async () => {
 function repairText(summary) {
   const parts = [];
   if (summary.reuploaded_missing) parts.push(`${num(summary.reuploaded_missing)} uploaded again (gone from Amazon)`);
+  if (summary.relinked) parts.push(`${num(summary.relinked)} linked to identical copies already on Amazon`);
+  const v = summary.verify;
+  if (v) parts.push(`verified ${num(v.checked)}: ${num(v.same)} the same, ${num(v.different)} different${v.different ? " (see Conflicts)" : ""}`);
   if (summary.trashed_on_amazon) parts.push(`${num(summary.trashed_on_amazon)} found in the Amazon trash: decide on the Conflicts tab`);
   return parts.length ? ` · ${parts.join(" · ")}` : "";
 }
@@ -618,6 +635,14 @@ $("btn-sync").querySelector("button").addEventListener("click", () => startSync(
 $("btn-dry").querySelector("button").addEventListener("click", () => startSync(true));
 $("btn-download").querySelector("button").addEventListener("click", startDownload);
 $("btn-repair").querySelector("button").addEventListener("click", startRepair);
+$("btn-verify").querySelector("button").addEventListener("click", async () => {
+  for (const id of ["btn-sync", "btn-dry", "btn-download", "btn-repair", "btn-verify"]) setDisabled($(id), true);
+  const { res, body } = await postJSON("/api/verify").catch(() => ({ res: { status: 0 }, body: {} }));
+  if (res.status === 202) notify("Verifying contents", "Every photo is read and compared with Amazon. Differences show up under Conflicts.", "success");
+  else if (res.status === 409) notify("Already running", "Wait for the current sync to finish.", "warning");
+  else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
+  refresh();
+});
 $("btn-clear-errors").querySelector("button").addEventListener("click", async () => {
   const { res, body } = await postJSON("/api/errors/clear").catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
   if (res.ok) notify("List cleared", "New errors and warnings show up here as they happen.", "success");

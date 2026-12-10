@@ -10,6 +10,25 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.4] - 2026-12-10
+
+### Added
+
+- **Identical copies are recognised.** A photo deleted on Amazon that still has an identical
+  copy there (same MD5 and size, for example the phone app's backup) is linked to that copy
+  instead of being asked about or uploaded again; the copy is never trashed automatically. A
+  photo deleted in your folder that still has an identical copy elsewhere in the folder is still
+  asked about, with a note saying where the copy is.
+- **Verify contents** (Run now): reads every synced photo in the folder and compares it with what
+  was uploaded and with Amazon's copy. Differences (a file edited without a new size or date, an
+  Amazon copy replaced or damaged) become a new kind of conflict, "Different in your folder and on
+  Amazon", with **Keep the folder's version**, **Keep Amazon's version** or **Keep both as they
+  are**. Nothing is uploaded or downloaded by itself. Progress shows photos and bytes read; Pause
+  and Stop work.
+- **Previews on the Conflicts tab**: the folder's picture next to each photo, Amazon's on a click
+  (both side by side for differences). Amazon pictures are fetched once with the sync's own
+  sign-in and cached in `/data/previews`.
+
 ## [0.9.3] - 2026-12-10
 
 ### Changed

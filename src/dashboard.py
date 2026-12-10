@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import signal
+import stat
 import subprocess
 import tempfile
 import sys
@@ -752,7 +753,7 @@ class Scheduler:
 
     # requests (called from HTTP threads)
 
-    def request_now(self, dry_run, reason, download_only=False, resolve_only=False, repair=False):
+    def request_now(self, dry_run, reason, download_only=False, resolve_only=False, repair=False, verify=False):
         """Start a run as soon as possible. Returns 'queued' or 'busy'."""
         with self.cond:
             if self.stopping:
@@ -761,7 +762,8 @@ class Scheduler:
                 return "busy"
             now = self.clock()
             self.pending = {"dry_run": dry_run, "reason": reason, "not_before": now, "first": now,
-                            "download_only": download_only, "resolve_only": resolve_only, "repair": repair}
+                            "download_only": download_only, "resolve_only": resolve_only, "repair": repair,
+                            "verify": verify}
             self.cond.notify_all()
             return "queued"
 
@@ -832,6 +834,8 @@ class Scheduler:
             env["FORCE_RESOLVE_ONLY"] = "true"
         if job.get("repair"):
             env["FORCE_REPAIR"] = "true"
+        if job.get("verify"):
+            env["FORCE_VERIFY"] = "true"
         started = self.clock()
         with self.cond:
             if self.stopping:
@@ -855,6 +859,7 @@ class Scheduler:
             self.current = {"started": started, "reason": job["reason"], "dry_run": job["dry_run"],
                             "download_only": bool(job.get("download_only")),
                             "resolve_only": bool(job.get("resolve_only")), "repair": bool(job.get("repair")),
+                            "verify": bool(job.get("verify")),
                             "pid": proc.pid}
         print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}{', resolve only' if job.get('resolve_only') else ''}{', re-upload missing' if job.get('repair') else ''}): "
               f"{_iso(started)} ===", flush=True)
@@ -991,6 +996,7 @@ DECISIONS_FILE_NAME = "conflict_decisions.json"
 CONFLICT_ACTIONS = {
     "deleted_locally": ("delete_on_amazon", "restore_locally", "keep_on_amazon_only"),
     "deleted_on_amazon": ("upload_again", "delete_locally", "keep_locally_only"),
+    "different": ("use_local", "use_amazon", "accept"),
 }
 
 
@@ -1287,6 +1293,117 @@ class AmazonLogin:
             return self.module().remove_device_login(self.device_file())
 
 
+PREVIEW_LOCAL_MAX = 40 * 1024 * 1024
+PREVIEW_CACHE_FILES = 600  # Amazon previews kept in STATE_DIR/previews
+PREVIEW_NONE_TTL = 6 * 3600  # "no preview" answers are asked again after this long
+
+
+def image_type(head):
+    """Content type of a picture a browser shows, from its first bytes (as folder_sync.image_type)."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1"):
+        return "image/heic"
+    return None
+
+
+class Previews:
+    """Pictures for the Conflicts tab: the folder's copy (read from the photos folder, only for
+    a path named in conflicts.json and inside it) and Amazon's copy (fetched by
+    `folder_sync.py preview` with the sync's own sign-in, cached in STATE_DIR/previews)."""
+
+    def __init__(self, config, scheduler):
+        self.config = config
+        self.scheduler = scheduler
+        self.lock = threading.Lock()  # one Amazon fetch at a time
+
+    def _conflict(self, cid):
+        if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{6,40}", cid):
+            return None
+        return next((c for c in read_conflicts(self.config.state_dir)[0] if c.get("id") == cid), None)
+
+    def get(self, cid, side):
+        c = self._conflict(cid)
+        if c is None or side not in ("local", "amazon"):
+            return None
+        return self._local(c) if side == "local" else self._amazon(c)
+
+    def _local(self, c):
+        rel = c.get("rel")
+        if not isinstance(rel, str) or not rel or rel.startswith("/") or "\x00" in rel:
+            return None
+        root = os.path.realpath(_env("SOURCE_DIR", "/photos", self.config.environ))
+        path = os.path.realpath(os.path.join(root, rel))
+        if os.path.commonpath([root, path]) != root:
+            return None
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > PREVIEW_LOCAL_MAX:
+                return None
+            with open(path, "rb") as f:
+                data = f.read(PREVIEW_LOCAL_MAX + 1)
+        except OSError:
+            return None
+        kind = image_type(data[:16])
+        return (kind, data) if kind else None
+
+    def _cache(self):
+        return Path(self.config.state_dir) / "previews"
+
+    def _read_cached(self, node):
+        try:
+            raw = (self._cache() / f"{node}.img").read_bytes()
+        except OSError:
+            return None
+        kind, _, data = raw.partition(b"\n")
+        kind = kind.decode("ascii", "replace")
+        return (kind, data) if kind.startswith("image/") and image_type(data[:16]) == kind else None
+
+    def _amazon(self, c):
+        node = c.get("node")
+        if not isinstance(node, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", node):
+            return None
+        cached = self._read_cached(node)
+        if cached:
+            return cached
+        none = self._cache() / f"{node}.none"
+        with self.lock:
+            cached = self._read_cached(node)
+            if cached:
+                return cached
+            try:
+                if time.time() - none.stat().st_mtime < PREVIEW_NONE_TTL:
+                    return None
+            except OSError:
+                pass
+            env = dict(self.scheduler.env)
+            env["STATE_DIR"] = str(self.config.state_dir)
+            try:
+                subprocess.run([*self.scheduler.command, "preview", str(self._cache()), node],
+                               env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            self._prune()
+            return self._read_cached(node)
+
+    def _prune(self):
+        try:
+            files = sorted(self._cache().iterdir(), key=lambda p: p.stat().st_mtime)
+        except OSError:
+            return
+        for p in files[:max(0, len(files) - PREVIEW_CACHE_FILES)]:
+            with contextlib.suppress(OSError):
+                p.unlink()
+
+
 class LoginBusy(Exception):
     pass
 
@@ -1303,6 +1420,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.static = self._index_static()
         self.amazon_login = AmazonLogin(config)
+        self.previews = Previews(config, scheduler)
         self.version = VersionCheck(read_version(), config.version_check)
         self.store = SettingsStore(config.state_dir)
         self.conflict_lock = threading.Lock()
@@ -1613,6 +1731,7 @@ class Dashboard:
                 "started_at": _iso(current["started"]), "trigger": current["reason"],
                 "dry_run": current["dry_run"], "download_only": bool(current.get("download_only")),
                 "resolve_only": bool(current.get("resolve_only")), "repair": bool(current.get("repair")),
+                "verify": bool(current.get("verify")),
                 "phase": phase, "progress": _clean_progress(progress),
                 # asked for on the dashboard / reached by the sync at a safe point
                 "pause_requested": bool(current.get("paused")),
@@ -1626,7 +1745,8 @@ class Dashboard:
             "pending": None if not pending else {
                 "trigger": pending["reason"], "dry_run": pending["dry_run"],
                 "download_only": bool(pending.get("download_only")),
-                "resolve_only": bool(pending.get("resolve_only")), "repair": bool(pending.get("repair")), "run_at": _iso(pending["not_before"]),
+                "resolve_only": bool(pending.get("resolve_only")), "repair": bool(pending.get("repair")),
+                "verify": bool(pending.get("verify")), "run_at": _iso(pending["not_before"]),
             },
             "interval_hours": self.config.interval_hours,
             "upload_window": upload_window_state(self.config.window_spec, self.config.window_tz),
@@ -1662,7 +1782,10 @@ class Dashboard:
             summary = {k: summary.get(k) for k in ("uploaded", "deleted", "skipped", "deferred", "errors",
                                                     "tracked", "delete_blocked", "downloaded", "download_bytes",
                                                     "download_skipped", "download_errors", "conflicts", "conflicts_resolved",
-                                                    "reuploaded_missing", "trashed_on_amazon") if k in summary}
+                                                    "reuploaded_missing", "trashed_on_amazon", "relinked") if k in summary}
+            verify = file_status["summary"].get("verify")
+            if isinstance(verify, dict):
+                summary["verify"] = {k: v for k, v in verify.items() if isinstance(k, str) and isinstance(v, int)}
             hints = file_status["summary"].get("delete_hints")
             if isinstance(hints, list):
                 summary["delete_hints"] = [str(h)[:500] for h in hints[:5]]
@@ -1673,7 +1796,8 @@ class Dashboard:
             "exit_code": code, "result": result, "result_text": text,
             "trigger": run.get("reason"), "dry_run": bool(run.get("dry_run")),
             "download_only": bool(run.get("download_only")),
-            "resolve_only": bool(run.get("resolve_only")), "repair": bool(run.get("repair")), "summary": summary,
+            "resolve_only": bool(run.get("resolve_only")), "repair": bool(run.get("repair")),
+            "verify": bool(run.get("verify")), "summary": summary,
         }
 
     def metrics(self):
@@ -1726,9 +1850,9 @@ def _clean_progress(progress):
     if not isinstance(progress, dict):
         return None
     clean = {k: progress[k] for k in ("done", "total", "uploaded", "downloaded", "skipped", "errors",
-                                      "folders", "files")
+                                      "folders", "files", "bytes", "total_bytes")
              if isinstance(progress.get(k), int) and not isinstance(progress.get(k), bool)}
-    if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking"):
+    if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking", "verify"):
         clean["kind"] = progress["kind"]
     for key in ("what", "current"):
         if isinstance(progress.get(key), str):
@@ -1932,6 +2056,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._page("index.html", {
                 "csrf": self.app.csrf_token(identity),
             })
+        if path == "/api/preview":
+            if self._require_auth() is None:
+                return
+            query = parse_qs(urlsplit(self.path).query)
+            cid, side = query.get("id", [""])[0], query.get("side", [""])[0]
+            found = self.app.previews.get(cid, side)
+            if found is None:
+                return self._error(HTTPStatus.NOT_FOUND, "no preview")
+            kind, data = found
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=600")
+            for name, value in SECURITY_HEADERS.items():
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+            return
         if path == "/api/status":
             if self._require_auth() is None:
                 return
@@ -1960,7 +2103,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/verify", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -2096,6 +2239,18 @@ class Handler(BaseHTTPRequestHandler):
             self.app.scheduler.clear_output()
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, {"status": "cleared"})
+        if path == "/api/verify":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            result = self.app.scheduler.request_now(False, "verify button", verify=True)
+            self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
+            if result == "queued":
+                return self._json(HTTPStatus.ACCEPTED, {"status": "queued"})
+            return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         if path == "/api/repair":
             identity = self._require_auth()
             if identity is None:

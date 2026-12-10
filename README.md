@@ -100,6 +100,14 @@ The choices are:
 
 Saving applies the decisions straight away (or with the next run if one is busy). A question also clears itself if the photo comes back on the side where it was missing, or is deleted on the other side too.
 
+### Same photo, or really different?
+
+Photos are compared by content (MD5 checksum), not by name or date:
+
+- **Identical copies:** a photo deleted on Amazon that still has an identical copy there (for example the phone app's backup of it) is simply linked to that copy: nothing is asked or uploaded again. A photo deleted in your folder that still has an identical copy elsewhere in the folder is still asked about, with a note saying where the copy is.
+- **Verify contents** (Run now) reads every photo in your folder and compares it with its Amazon copy, which catches what a normal run can't see: a file edited by a tool that kept its size and date, or an Amazon copy that was replaced or damaged. Nothing is changed by itself: differences are listed on the Conflicts tab with both pictures side by side, and you choose **Keep the folder's version** (uploaded; Amazon's becomes the previous version), **Keep Amazon's version** (downloaded; the folder's goes to the hidden `.folder-amazon-sync-trash` folder) or **Keep both as they are** (not asked again unless one changes). Verify reads the whole folder, so it takes a while for a big library; Pause and Stop work as usual.
+- **Previews:** the Conflicts tab shows the pictures. Your folder's copy is shown straight away; Amazon's copy is fetched when it is needed (always for differences, on a click otherwise) and kept in `/data/previews`. Browsers show JPEG, PNG, GIF, WebP and AVIF (HEIC only in Safari); other files show "No preview".
+
 ### Downloads (two-way sync and Download from Amazon)
 
 - Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. A name that's taken gets ` (amazon <id>)` added; nothing is ever overwritten.
@@ -135,7 +143,7 @@ On port 8080: running version, current and last run, held-back deletions, Amazon
 
 - **Dashboard password:** set, change or remove it at the top of the Settings tab. Without a password the dashboard is **open**: anyone who can reach the port can change settings, start syncs and sign in to Amazon, and a warning banner says so. Changing or removing it asks for the current password and signs out every other browser. It is stored only as a salted hash in `/data/auth.json`. Forgot it? Delete `/data/auth.json` and restart the container: the dashboard is then open (or uses `DASHBOARD_PASSWORD`, if that is still set in the template).
 
-- **Run now:** four buttons, each with a line saying what it does: **Sync now**, **Dry run** (shows what a sync would do, changes nothing), **Download from Amazon** (once) and **Re-upload missing**. The header shows the mode (one-way backup or two-way sync) and whether a run is busy or queued.
+- **Run now:** five buttons, each with a line saying what it does: **Sync now**, **Dry run** (shows what a sync would do, changes nothing), **Download from Amazon** (once), **Re-upload missing** and **Verify contents**. The header shows the mode (one-way backup or two-way sync) and whether a run is busy or queued.
 - **Recent errors tab:** errors and warnings from the log, newest first. **Clear list** hides the ones shown; new ones appear as they happen, and the log is kept.
 - **Log tab:** the last 300 lines, following new lines as they come unless you scroll up to read (**Newest ↓** jumps back). **Clear log** empties the log and the Recent errors tab; nothing else is touched.
 - **Progress, Pause and Stop:** while a run is busy the dashboard shows what it is doing: folders and files scanned so far and the folder it is in, the Amazon library read (done of total, with a bar), albums, uploads and downloads. **Pause** waits after the current step (an upload or download in flight finishes first) and **Resume** carries on. **Stop** ends the run at the next safe point; everything done so far is kept and the next run carries on from there. A run that does not stop within 5 minutes is ended forcibly. Stop also cancels a run that is only queued.

@@ -39,6 +39,8 @@ entrypoint.sh
 | POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` bad CSRF |
 | POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
+| POST | `/api/verify` | login + CSRF | Start a sync now that also verifies contents (`FORCE_VERIFY=true`, trigger `verify button`, a full Amazon read; hashes every synced photo still in the folder; progress kind `verify` with `done`/`total`/`bytes`/`total_bytes`). Mismatches become `different` conflicts. `202`, `409` busy |
+| GET | `/api/preview?id=<conflict id>&side=local\|amazon` | login | A picture for the Conflicts tab. `local`: the file named by that conflict, only inside `SOURCE_DIR` (real path checked, symlinks out refused), up to 40 MB, only when its first bytes are JPEG/PNG/GIF/WebP/AVIF/HEIC. `amazon`: fetched once by `folder_sync.py preview DIR NODE` (Amazon's scaled-down `viewBox=800` version, else the file up to 30 MB) into `STATE_DIR/previews` (≤ 600 files; "no preview" answers are retried after 6 h). `404` when there is none |
 | POST | `/api/errors/clear` | login + CSRF | Clear list on Recent errors: saves the time of the newest error line in `STATE_DIR/errors_cleared.json` (lines up to it are no longer listed; the log is kept) and forgets the last run's output lines. Clear log removes the file. `200 {"status":"cleared"}` |
 | POST | `/api/log/clear` | login + CSRF | Clear log button: empties `STATE_DIR/folder-sync.log` (a running sync keeps appending to it), deletes its rotated copies (`.1`…) and forgets the last run's output lines, so Recent errors is empty too. `200 {"status":"cleared"}` |
 | POST | `/api/repair` | login + CSRF | Start a sync now that also checks for photos missing on Amazon (the "Re-upload missing" button; `FORCE_REPAIR=true`, trigger `re-upload missing button`, a full Amazon read; moves the schedule like any sync). `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
@@ -69,7 +71,7 @@ records that it was removed on the dashboard (the variable is then ignored too).
 (`new`), changes, or removes it (`new: ""`); with a password set, `current` must be right
 (failures count toward the login lockout). Every session ends; the caller gets a new one.
 
-State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/log/clear`, `/api/errors/clear`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
+State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/verify`, `/api/log/clear`, `/api/errors/clear`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
 (`X-CSRF-Token` header or `csrf` form field, an HMAC of the session) and are refused when
 `Origin` or `Sec-Fetch-Site` says the request came from another site. Five failed
 logins or webhook tokens from one address within 5 minutes block that address for the
@@ -148,6 +150,8 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
     "downloaded": 0, "download_bytes": 0, "download_skipped": 0, "download_errors": 0,  // two-way sync
     "reuploaded_missing": 0,     // deleted on Amazon, uploaded again (*_AMAZON_DELETE, Re-upload missing)
     "trashed_on_amazon": 0,      // ... newly found in the Amazon trash (deleted_on_amazon conflicts)
+    "relinked": 0,               // deleted on Amazon, but an identical copy there is used instead
+    "verify": {"checked": 0, "same": 0, "different": 0, "updated": 0, "unreadable": 0, "skipped": 0},  // Verify runs only
     "tracked": 18342, "delete_blocked": false, "source_complete": true,
     "kept_on_amazon": 0,         // "Keep it on Amazon": files deleted locally but kept on Amazon
     "delete_hints": []           // when deletions were held back: what to change, in plain words

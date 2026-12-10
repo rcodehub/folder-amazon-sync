@@ -40,6 +40,16 @@ const GROUPS = [
       ["keep_locally_only", "Keep in the folder only", "Leave them in the folder and stop asking"],
     ],
   },
+  {
+    kind: "different",
+    title: "Different in your folder and on Amazon",
+    whole: "Every photo of this folder differs",
+    actions: [
+      ["use_local", "Keep the folder's version", "Upload the folder's version; Amazon's is kept as the previous version"],
+      ["use_amazon", "Keep Amazon's version", "Download Amazon's version; the folder's goes to the hidden .folder-amazon-sync-trash folder"],
+      ["accept", "Keep both as they are", "Change nothing and stop asking about this pair"],
+    ],
+  },
 ];
 const PAGE = 100; // photo rows drawn per open folder until "Show more"
 const LATER = "later";
@@ -153,6 +163,34 @@ export function initConflicts({ postJSON, notify }) {
     return null;
   }
 
+  // a picture of one side; Amazon pictures are fetched by the server (once, then cached)
+  function preview(c, side, label) {
+    const src = `/api/preview?id=${encodeURIComponent(c.id)}&side=${side}`;
+    const figure = el("figure", { class: "conflict-thumb" });
+    const caption = el("figcaption", { class: "muted small", text: label });
+    const show = () => {
+      const img = el("img", { src, alt: `${label}: ${c.name || nameOf(c.rel)}`, loading: "lazy", decoding: "async" });
+      img.addEventListener("error", () => link.replaceWith(el("span", { class: "conflict-noprev small", text: "No preview" })));
+      const link = el("a", { href: src, target: "_blank", rel: "noopener", title: "Open full size" }, img);
+      figure.replaceChildren(link, caption);
+    };
+    if (side === "amazon" && c.kind !== "different") {
+      // only on request: each Amazon picture is a download
+      const b = el("button", { type: "button", class: "conflict-noprev small", text: "Show Amazon's copy" });
+      b.addEventListener("click", show);
+      figure.append(b, caption);
+    } else show();
+    return figure;
+  }
+
+  function previews(c) {
+    if (c.kind === "different") {
+      return el("div", { class: "conflict-thumbs" }, preview(c, "local", "Your folder"), preview(c, "amazon", "Amazon"));
+    }
+    return el("div", { class: "conflict-thumbs" },
+      c.kind === "deleted_locally" ? preview(c, "amazon", "Amazon") : preview(c, "local", "Your folder"));
+  }
+
   function photoRow(c, group) {
     const status = c.kind === "deleted_on_amazon"
       ? (c.amazon_status === "TRASH" ? "in the Amazon trash" : c.amazon_status === "GONE" ? "gone from Amazon" : "") : "";
@@ -162,12 +200,14 @@ export function initConflicts({ postJSON, notify }) {
       el("span", { text: `Found ${fmtDate(c.detected_at, true)}` }));
     const state = stateText(c);
     return el("li", { class: "conflict-row" },
+      previews(c),
       el("div", { class: "conflict-main" },
         el("div", { class: "conflict-name" },
           el("span", { class: "conflict-file", text: c.name || nameOf(c.rel) || "(unnamed)" }),
           status ? el("span", { class: "conflict-badge", text: status }) : null,
           mode() === "top" && parentOf(c.rel) !== keyOf(c) ? el("span", { class: "muted small", text: `${parentOf(c.rel)}/` }) : null),
-        facts, state ? el("div", { class: "conflict-state small" }, state) : null),
+        facts, c.note ? el("div", { class: "conflict-note small", text: c.note }) : null,
+        state ? el("div", { class: "conflict-state small" }, state) : null),
       el("div", { class: "conflict-choice" },
         choiceSelect(`What to do with ${c.name || nameOf(c.rel)}`, effective(c) || LATER, group.actions,
           (v) => decide([c], v), { allowMixed: false })));
