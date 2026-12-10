@@ -39,6 +39,7 @@ entrypoint.sh
 | POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` bad CSRF |
 | POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
+| POST | `/api/errors/clear` | login + CSRF | Clear list on Recent errors: saves the time of the newest error line in `STATE_DIR/errors_cleared.json` (lines up to it are no longer listed; the log is kept) and forgets the last run's output lines. Clear log removes the file. `200 {"status":"cleared"}` |
 | POST | `/api/log/clear` | login + CSRF | Clear log button: empties `STATE_DIR/folder-sync.log` (a running sync keeps appending to it), deletes its rotated copies (`.1`…) and forgets the last run's output lines, so Recent errors is empty too. `200 {"status":"cleared"}` |
 | POST | `/api/repair` | login + CSRF | Start a sync now that also checks for photos missing on Amazon (the "Re-upload missing" button; `FORCE_REPAIR=true`, trigger `re-upload missing button`, a full Amazon read; moves the schedule like any sync). `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
 | GET | `/api/conflicts` | login | Photos deleted on only one side (whenever the active mode's rule is "Ask me"): `{"conflicts":[…, "decision"], "updated_at", "two_way", "local_rule", "amazon_rule"}`, read from `STATE_DIR/conflicts.json` |
@@ -48,7 +49,7 @@ entrypoint.sh
 | POST | `/api/run/stop` | login + CSRF | Stop the running sync (`SIGTERM`; it saves its state and exits with code 4 at the next safe point; killed after 5 minutes if it hasn't). With only a queued run it cancels that: `200 {"status":"cancelled"}`. `200 {"status":"stopping"}`, `409` idle |
 | POST | `/api/amazon-rescan` | login + CSRF | Creates `STATE_DIR/amazon_rescan`, so the next run reads the whole Amazon library again. `200 {"status":"requested"}` |
 | POST | `/api/password` | login + CSRF | Set, change or remove the dashboard password (see below) |
-| POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
+| POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters. Since 0.9.2 the secret is a container variable only (not on the Settings tab) |
 | GET | `/api/settings` | login | The Settings tab: `sections` (fields with label, help, type, limits), `values` (secrets only as `{"set": bool}`), `saved`, `ignored_variables`, `editable`, `running` |
 | POST | `/api/settings` | login + CSRF | `{"values": {"KEY": "value"}}` (only changed keys; a secret as `null` keeps it, `""` removes it). Field checks, then the dashboard's own config, then `folder_sync.py check-config`; `200 {"status", "changed", "now", "next_run"}` or `400 {"error", "errors": {"KEY": "reason"}}`. Writes `settings.json` atomically (0600) and applies it in place |
 | GET | `/api/ui/look` | none | The saved look (`theme`, `style`, `radius`, `density`, `font`, `shadow`, `width`, `mode`); no secrets, read by the login page too |
@@ -68,7 +69,7 @@ records that it was removed on the dashboard (the variable is then ignored too).
 (`new`), changes, or removes it (`new: ""`); with a password set, `current` must be right
 (failures count toward the login lockout). Every session ends; the caller gets a new one.
 
-State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/log/clear`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
+State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/log/clear`, `/api/errors/clear`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
 (`X-CSRF-Token` header or `csrf` form field, an HMAC of the session) and are refused when
 `Origin` or `Sec-Fetch-Site` says the request came from another site. Five failed
 logins or webhook tokens from one address within 5 minutes block that address for the
@@ -193,6 +194,7 @@ the dashboard shows the `Error:` line from the sync's output instead.
   "auth": "password",        // or "none"
   "actions_enabled": true,
   "webhook": {"enabled": true, "problem": null, "debounce_seconds": 90},
+  "mode": "backup",              // or "two_way" (TWO_WAY_SYNC)
   "metrics_enabled": false,
   "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}],
   "amazon_login": {"active": true, "valid": true, "device_name": "…", "registered_at": "…", "marketplace": "amazon.com", "pending": false},

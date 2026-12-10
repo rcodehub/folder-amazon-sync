@@ -55,7 +55,7 @@
   const DENSITY = { compact: { pad: "14px", gap: "12px" }, comfortable: { pad: "20px", gap: "16px" },
                     spacious: { pad: "28px", gap: "24px" } };
   const WIDTH = { standard: "72rem", wide: "100rem", full: "100%" };
-  const DEFAULTS = { theme: "default", radius: 0, density: "comfortable", font: "", shadow: "none",
+  const DEFAULTS = { theme: "default", radius: 10, density: "comfortable", font: "", shadow: "soft",
                      width: "standard", mode: "auto", style: "classic" };
   const STYLES = [
     { id: "classic", name: "Classic", desc: "Cards and clean lines" },

@@ -129,18 +129,14 @@ On port 8080: running version, current and last run, held-back deletions, Amazon
 
 - **Dashboard password:** set, change or remove it at the top of the Settings tab. Without a password the dashboard is **open**: anyone who can reach the port can change settings, start syncs and sign in to Amazon, and a warning banner says so. Changing or removing it asks for the current password and signs out every other browser. It is stored only as a salted hash in `/data/auth.json`. Forgot it? Delete `/data/auth.json` and restart the container: the dashboard is then open (or uses `DASHBOARD_PASSWORD`, if that is still set in the template).
 
+- **Run now:** four buttons, each with a line saying what it does: **Sync now**, **Dry run** (shows what a sync would do, changes nothing), **Download from Amazon** (once) and **Re-upload missing**. The header shows the mode (one-way backup or two-way sync) and whether a run is busy or queued.
+- **Recent errors tab:** errors and warnings from the log, newest first. **Clear list** hides the ones shown; new ones appear as they happen, and the log is kept.
 - **Log tab:** the last 300 lines, following new lines as they come unless you scroll up to read (**Newest ↓** jumps back). **Clear log** empties the log and the Recent errors tab; nothing else is touched.
 - **Progress, Pause and Stop:** while a run is busy the dashboard shows what it is doing: folders and files scanned so far and the folder it is in, the Amazon library read (done of total, with a bar), albums, uploads and downloads. **Pause** waits after the current step (an upload or download in flight finishes first) and **Resume** carries on. **Stop** ends the run at the next safe point; everything done so far is kept and the next run carries on from there. A run that does not stop within 5 minutes is ended forcibly. Stop also cancels a run that is only queued.
-- **Settings tab:** every setting, grouped and explained, with the setting's variable name beside it. Values are checked by the sync itself before they are saved. Changes apply from the next run; the schedule, webhook, health check and update check change at once.
+- **Settings tab:** every setting, grouped and explained, with the setting's variable name beside it. Changes are **saved as you make them** (switches and choices at once, typed values after a short pause or when you leave the field), after the sync itself has checked them; a value it rejects is marked and not saved. Changes apply from the next run; the schedule, health check and update check change at once.
 - **Appearance tab:** 11 colour themes (each in light and dark), the Classic, Console, Cockpit and Editorial styles, corners, spacing, font, shadows and page width. The look is saved for every browser; light or dark is per browser (also the ☾/☀ button in the header).
 
-Other tools can start a sync: set a **Webhook secret** on the Settings tab (32+ characters, or click Generate) and call
-
-```bash
-curl -X POST -H "Authorization: Bearer $WEBHOOK_SECRET" http://unraid:8080/api/trigger
-```
-
-Calls within 90 seconds of each other start one run. API, status fields and security details: [docs/dashboard.md](docs/dashboard.md).
+API, status fields and security details: [docs/dashboard.md](docs/dashboard.md).
 
 ## Versions and updates
 
@@ -176,9 +172,9 @@ Then open `http://<host>:8080`, check the settings and sign in to Amazon. The va
 | Files | Skip RAW, largest file, patterns to skip, wait for new files (`SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS`) |
 | Speed and limits | Parallel uploads, speed limit, upload hours and time zone, video storage limit, retries (`UPLOAD_WORKERS`, `MAX_UPLOAD_KBPS`, `TRANSFER_WINDOW`, `TRANSFER_TIMEZONE`, `VIDEO_USAGE_LIMIT_GB`, `AMAZON_MAX_RETRIES`) |
 | Amazon | Amazon site, full Amazon read interval, browser identification (`AP_TLD`, `AMAZON_FULL_RESCAN_DAYS`, `AP_USER_AGENT`) |
-| Integrations | Webhook secret and delay, health check URL, update check, Prometheus metrics (`WEBHOOK_SECRET`, `WEBHOOK_DEBOUNCE_SECONDS`, `HEALTHCHECK_URL`, `VERSION_CHECK`, `METRICS`) |
+| Integrations | Health check URL, update check, Prometheus metrics (`HEALTHCHECK_URL`, `VERSION_CHECK`, `METRICS`) |
 
-**Only as container variables** (rarely needed): `DASHBOARD=false` (no dashboard: plain timer loop, which uses `/data/settings.json` if it exists and the container variables otherwise), `DASHBOARD_PORT`, `RUN_ONCE`, `AP_CONTENT_URL`, `SOURCE_DIR`, `STATE_DIR`. Any variable can also be read from a file with `<NAME>_FILE`.
+**Only as container variables** (rarely needed): `DASHBOARD=false` (no dashboard: plain timer loop, which uses `/data/settings.json` if it exists and the container variables otherwise), `DASHBOARD_PORT`, `RUN_ONCE`, `AP_CONTENT_URL`, `SOURCE_DIR`, `STATE_DIR`, and the webhook trigger (`WEBHOOK_SECRET` of 32+ characters, then `POST /api/trigger` with `Authorization: Bearer <secret>`; `WEBHOOK_DEBOUNCE_SECONDS`, default 90). Any variable can also be read from a file with `<NAME>_FILE`.
 
 **Exit codes:** 0 success · 1 errors (configuration, unreadable folder, failed uploads) · 2 deletions held back · 3 not signed in to Amazon · 4 stopped on the dashboard.
 

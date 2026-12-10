@@ -148,6 +148,20 @@ function render(s) {
   else if (s.pending) line = `Sync queued, starts ${fmtRelative(s.pending.run_at)}`;
   else line = `Idle. Next sync ${fmtRelative(s.next_run_at)}`;
   $("state-line").textContent = line;
+  $("status-dot").dataset.state = s.stopping || s.running ? "running" : s.pending ? "queued" : "idle";
+
+  // mode, and what the actions do in it
+  const twoWay = s.mode === "two_way";
+  const badge = $("mode-badge");
+  badge.hidden = !s.mode;
+  badge.textContent = twoWay ? "Two-way sync" : "One-way backup";
+  badge.dataset.mode = s.mode || "";
+  $("sync-desc").textContent = twoWay
+    ? "Upload new and changed photos, and download photos added on Amazon, following your settings."
+    : "Upload new and changed photos to Amazon Photos, following your settings.";
+  $("actions-note").textContent = !actions ? "" : s.stopping ? "Stopping the current run…"
+    : s.running ? "A run is in progress; these become available when it ends."
+    : s.pending ? "A run is queued." : "";
 
   // live progress
   const run = s.current_run;
@@ -209,9 +223,6 @@ function render(s) {
   $("window").textContent = !w.configured ? "Always open"
     : w.invalid ? `Invalid setting: ${w.window}`
     : `${w.open ? "Open" : "Closed"} (${w.window}, ${w.timezone})`;
-  $("webhook").textContent = s.webhook.enabled
-    ? `On, waits ${s.webhook.debounce_seconds} s for more events`
-    : s.webhook.problem ? "Off: secret too short" : "Off";
 
   // storage
   const names = { photo: "Photos", video: "Videos", other: "Other files" };
@@ -235,6 +246,7 @@ function render(s) {
     return li;
   });
   list.replaceChildren(...items);
+  $("btn-clear-errors").hidden = items.length === 0;
   $("errors-empty").hidden = items.length > 0;
   $("error-count").textContent = items.length ? String(items.length) : "";
   if (conflicts) conflicts.update(s);
@@ -606,6 +618,12 @@ $("btn-sync").querySelector("button").addEventListener("click", () => startSync(
 $("btn-dry").querySelector("button").addEventListener("click", () => startSync(true));
 $("btn-download").querySelector("button").addEventListener("click", startDownload);
 $("btn-repair").querySelector("button").addEventListener("click", startRepair);
+$("btn-clear-errors").querySelector("button").addEventListener("click", async () => {
+  const { res, body } = await postJSON("/api/errors/clear").catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
+  if (res.ok) notify("List cleared", "New errors and warnings show up here as they happen.", "success");
+  else notify("Could not clear the list", body.error || `HTTP ${res.status}`, "error");
+  refresh();
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 customElements.whenDefined("ui-tabs").then(() => {

@@ -41,12 +41,6 @@ const INACTIVE_NOTE = {
 // sections that belong to one mode: only the chosen mode's are shown (the other keeps its values)
 const SECTION_MODE = { backup: false, two_way: true };
 
-function randomSecret() {
-  const bytes = new Uint8Array(24);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 export function initSettings({ postJSON, notify, refresh }) {
   let view = null; // last /api/settings answer
   let saved = {}; // values as loaded (secrets: {set})
@@ -59,6 +53,12 @@ export function initSettings({ postJSON, notify, refresh }) {
     return out;
   };
 
+  // Changes are saved as they are made: switches, choices and the mode at once, typed values
+  // after a short pause (or when the field loses focus).
+  let settingsTimer = null;
+  let saving = false;
+  let saveAgain = false;
+
   function setEdit(key, value) {
     const field = fields[key].field;
     const original = field.type === "secret" ? undefined : saved[key];
@@ -66,6 +66,54 @@ export function initSettings({ postJSON, notify, refresh }) {
     else edits[key] = value;
     clearError(key);
     updateState();
+    const typed = !["bool", "choice"].includes(field.type);
+    scheduleSave(typed ? 900 : 0);
+  }
+
+  function scheduleSave(delay) {
+    clearTimeout(settingsTimer);
+    if (!Object.keys(edits).length) return;
+    setStatus("pending", "Unsaved change…");
+    settingsTimer = setTimeout(saveNow, delay);
+  }
+
+  function setStatus(state, text) {
+    const status = $("settings-status");
+    status.dataset.state = state;
+    status.textContent = text;
+  }
+
+  async function saveNow() {
+    clearTimeout(settingsTimer);
+    if (!view || !view.editable) return;
+    if (saving) { saveAgain = true; return; }
+    const sent = { ...edits };
+    if (!Object.keys(sent).length) return;
+    saving = true;
+    setStatus("saving", "Saving…");
+    const { res, body } = await postJSON("/api/settings", { values: sent })
+      .catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
+    saving = false;
+    if (!res.ok) {
+      for (const [key, message] of Object.entries(body.errors || {})) showError(key, message);
+      setStatus("error", `Not saved: ${body.error || `HTTP ${res.status}`}`);
+    } else {
+      for (const [key, value] of Object.entries(sent)) {
+        saved[key] = fields[key] && fields[key].field.type === "secret" ? { set: value !== "" } : value;
+        if (edits[key] === value) delete edits[key];
+      }
+      const now = (body.now || []).length > 0;
+      const later = (body.next_run || []).some((k) => !(body.now || []).includes(k));
+      setStatus("saved", body.status === "unchanged" ? "All changes saved."
+        : `Saved${now && !later ? "; in effect now." : now ? "; some changes are in effect now, the rest from the next run." : "; in effect from the next run."}`);
+      if (!view.saved) view.saved = true;
+      if ("TWO_WAY_SYNC" in sent) refresh();
+    }
+    updateState();
+    if (saveAgain || (res.ok && Object.keys(edits).length)) {
+      saveAgain = false;
+      scheduleSave(0);
+    }
   }
 
   function clearError(key) {
@@ -87,8 +135,6 @@ export function initSettings({ postJSON, notify, refresh }) {
 
   function updateState() {
     const dirty = Object.keys(edits).length > 0;
-    $("settings-save").querySelector("button").disabled = !dirty || !view || !view.editable;
-    $("settings-discard").querySelector("button").disabled = !dirty;
     $("settings-bar").toggleAttribute("data-dirty", dirty);
     const values = current();
     for (const [key, test] of Object.entries(ACTIVE_WHEN)) {
@@ -109,7 +155,7 @@ export function initSettings({ postJSON, notify, refresh }) {
         ? "Your one-way backup settings are kept and come back if you switch to one-way backup."
         : "Your two-way sync settings are kept and come back if you switch to two-way sync.";
     }
-    if (dirty) $("settings-status").textContent = `${Object.keys(edits).length} unsaved change(s).`;
+
   }
 
   function control(field, value, editable) {
@@ -180,15 +226,6 @@ export function initSettings({ postJSON, notify, refresh }) {
         else { delete edits[key]; clearError(key); updateState(); }
       });
       const row = el("div", { class: "secret-row" }, status, pw);
-      if (editable && key === "WEBHOOK_SECRET") {
-        const gen = el("button", { type: "button", class: "small-button", text: "Generate" });
-        gen.addEventListener("click", () => {
-          input.value = randomSecret();
-          input.type = "text";
-          setEdit(key, input.value);
-        });
-        row.append(gen);
-      }
       if (editable && isSet) {
         const remove = el("button", { type: "button", class: "small-button", text: "Remove" });
         remove.addEventListener("click", () => {
@@ -239,9 +276,9 @@ export function initSettings({ postJSON, notify, refresh }) {
     showPassword(view.password || {});
     note.textContent = lines.join(" ");
     note.hidden = lines.length === 0;
-    $("settings-status").textContent = view.saved
-      ? "Changes apply from the next run; no restart needed."
-      : "Showing the container variables. Saving here keeps the settings on the dashboard from now on.";
+    setStatus("idle", view.saved
+      ? "Changes are saved as you make them and apply from the next run; no restart needed."
+      : "Showing the container variables. Your first change saves all settings here on the dashboard.");
     updateState();
   }
 
@@ -341,40 +378,18 @@ export function initSettings({ postJSON, notify, refresh }) {
     $(id).addEventListener("input", () => { $(`${id}-field`).invalid = undefined; $("pw-error").textContent = ""; });
   }
 
-  $("settings-discard").querySelector("button").addEventListener("click", () => load());
-  $("settings-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!Object.keys(edits).length) return;
-    const button = $("settings-save").querySelector("button");
-    button.disabled = true;
-    $("settings-status").textContent = "Checking and saving…";
-    const { res, body } = await postJSON("/api/settings", { values: edits }).catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
-    if (!res.ok) {
-      let placed = false;
-      for (const [key, message] of Object.entries(body.errors || {})) placed = showError(key, message) || placed;
-      $("settings-status").textContent = body.error || `Not saved (HTTP ${res.status}).`;
-      notify("Settings not saved", body.error || `HTTP ${res.status}`, "error");
-      if (placed) document.querySelector(".setting[invalid]")?.scrollIntoView({ block: "center", behavior: "smooth" });
-      button.disabled = false;
-      return;
-    }
-    const parts = [];
-    if ((body.now || []).length) parts.push(`in effect now: ${body.now.join(", ")}`);
-    const later = (body.next_run || []).filter((k) => !(body.now || []).includes(k));
-    if (later.length) parts.push(`from the next run: ${later.join(", ")}`);
-    notify("Settings saved", parts.length ? parts.join("; ") + "." : "Nothing changed.", "success");
-    await load();
-    refresh();
-  });
+  $("settings-form").addEventListener("submit", (event) => { event.preventDefault(); saveNow(); });
+  // a typed value is saved as soon as the field loses focus
+  $("settings-sections").addEventListener("focusout", () => { if (Object.keys(edits).length) scheduleSave(0); });
 
   // Appearance -----------------------------------------------------------------------
   const Theme = window.Theme;
   let look = Theme ? Theme.look : {};
-  let saveTimer = null;
+  let lookTimer = null;
 
   function saveLook() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
+    clearTimeout(lookTimer);
+    lookTimer = setTimeout(async () => {
       if (!view || !view.editable) {
         $("look-status").textContent = "Shown in this browser only.";
         return;

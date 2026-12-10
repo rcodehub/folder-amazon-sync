@@ -17,18 +17,19 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <h1>Folder-Amazon-Sync <span class="version muted" id="app-version"></span></h1>
-    <p class="muted" id="state-line" aria-live="polite">Loading…</p>
+    <div class="brand-row">
+      <span class="logo" aria-hidden="true"></span>
+      <h1>Folder-Amazon-Sync</h1>
+      <span class="version" id="app-version"></span>
+      <span class="mode-badge" id="mode-badge" hidden></span>
+    </div>
+    <p class="status-line" aria-live="polite"><span class="status-dot" id="status-dot" aria-hidden="true"></span><span id="state-line">Loading…</span></p>
     <p class="update-line" id="update-line" hidden>
       <a id="update-link" href="#" target="_blank" rel="noopener noreferrer">Update available</a>
       <span class="muted small">Update the container in Unraid (Docker tab → "apply update") to install it.</span>
     </p>
   </div>
-  <div class="actions">
-    <ui-button id="btn-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
-    <ui-button id="btn-dry" disabled><button type="button">Dry run now</button></ui-button>
-    <ui-button id="btn-download" disabled><button type="button">Download from Amazon</button></ui-button>
-    <ui-button id="btn-repair" disabled><button type="button" title="Upload again the photos in your folder that are gone from Amazon; photos in the Amazon trash are listed on the Conflicts tab">Re-upload missing</button></ui-button>
+  <div class="top-actions">
     <ui-button id="btn-mode"><button type="button" aria-label="Switch to dark mode" title="Light or dark">☾</button></ui-button>
     <form method="post" action="/logout" id="logout-form" hidden>
       <input type="hidden" name="csrf" value="{{csrf}}">
@@ -62,6 +63,47 @@
       <ui-button id="btn-pause"><button type="button">Pause</button></ui-button>
       <ui-button id="btn-stop"><button type="button" data-variant="destructive">Stop</button></ui-button>
       <span class="muted small" id="control-note" aria-live="polite"></span>
+    </div>
+  </section>
+
+  <section class="run-panel" aria-labelledby="run-actions-title">
+    <div class="section-head">
+      <h2 id="run-actions-title">Run now</h2>
+      <p class="muted small" id="actions-note" aria-live="polite"></p>
+    </div>
+    <div class="action-grid">
+      <div class="action-tile action-primary">
+        <span class="action-icon" aria-hidden="true">⟳</span>
+        <div class="action-text">
+          <h3>Sync now</h3>
+          <p id="sync-desc">Upload new and changed photos to Amazon Photos, following your settings.</p>
+        </div>
+        <ui-button id="btn-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
+      </div>
+      <div class="action-tile">
+        <span class="action-icon" aria-hidden="true">◎</span>
+        <div class="action-text">
+          <h3>Dry run</h3>
+          <p>See what a sync would do. Nothing is uploaded, downloaded or deleted; the plan goes to the log.</p>
+        </div>
+        <ui-button id="btn-dry" disabled><button type="button">Dry run now</button></ui-button>
+      </div>
+      <div class="action-tile">
+        <span class="action-icon" aria-hidden="true">↓</span>
+        <div class="action-text">
+          <h3>Download from Amazon</h3>
+          <p>Bring photos that are on Amazon but not in your folder into it, once. Works in either mode.</p>
+        </div>
+        <ui-button id="btn-download" disabled><button type="button">Download now</button></ui-button>
+      </div>
+      <div class="action-tile">
+        <span class="action-icon" aria-hidden="true">↑</span>
+        <div class="action-text">
+          <h3>Re-upload missing</h3>
+          <p>Check every photo in your folder against Amazon. Missing ones are uploaded again; ones in the Amazon trash are listed under Conflicts.</p>
+        </div>
+        <ui-button id="btn-repair" disabled><button type="button">Check and re-upload</button></ui-button>
+      </div>
     </div>
   </section>
 
@@ -102,7 +144,6 @@
         <dt>Interval</dt><dd id="interval">–</dd>
         <dt>Queued</dt><dd id="pending">–</dd>
         <dt>Upload window</dt><dd id="window">–</dd>
-        <dt>Webhook trigger</dt><dd id="webhook">–</dd>
       </dl>
     </section>
 
@@ -188,8 +229,12 @@
       <ui-tabs-tab value="appearance"><button type="button">Appearance</button></ui-tabs-tab>
     </ui-tabs-list>
     <ui-tabs-panel value="errors">
-      <p class="muted" id="errors-empty">No errors or warnings in the recent log.</p>
+      <div class="panel-bar">
+        <p class="muted" id="errors-empty">No errors or warnings in the recent log.</p>
+        <ui-button id="btn-clear-errors" hidden><button type="button">Clear list</button></ui-button>
+      </div>
       <ol class="errors" id="errors"></ol>
+      <p class="muted small">Errors and warnings from the log, newest first. Clearing the list hides these; new ones show up as they happen, and the log itself is kept.</p>
     </ui-tabs-panel>
     <ui-tabs-panel value="conflicts">
       <div id="conflicts-root" class="conflicts">
@@ -232,12 +277,10 @@
     <ui-tabs-panel value="settings">
       <p class="notice" id="settings-note" hidden></p>
       <form id="settings-form" class="settings-form" novalidate>
-        <div id="settings-sections"><p class="muted">Loading settings…</p></div>
         <div class="settings-bar" id="settings-bar">
-          <span class="muted small" id="settings-status" aria-live="polite">Changes apply from the next run; no restart needed.</span>
-          <ui-button id="settings-discard"><button type="button" disabled>Discard changes</button></ui-button>
-          <ui-button id="settings-save"><button type="submit" data-variant="solid" disabled>Save settings</button></ui-button>
+          <span class="save-state" id="settings-status" data-state="idle" aria-live="polite">Changes are saved as you make them.</span>
         </div>
+        <div id="settings-sections"><p class="muted">Loading settings…</p></div>
       </form>
       <section class="panel password-panel" aria-labelledby="password-title">
         <div>

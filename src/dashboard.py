@@ -313,11 +313,6 @@ SETTINGS_SCHEMA = (
     _s("AP_USER_AGENT", "amazon", "Browser identification (User-Agent)", "text", "",
        "Leave empty unless asked to change it.", max=400),
     # Integrations
-    _s("WEBHOOK_SECRET", "integrations", "Webhook secret", "secret", "",
-       "At least 32 characters. Lets other tools start a sync: POST /api/trigger with the header "
-       "Authorization: Bearer <secret>.", min_length=MIN_WEBHOOK_SECRET),
-    _s("WEBHOOK_DEBOUNCE_SECONDS", "integrations", "Webhook delay (seconds)", "int", "90",
-       "A triggered sync starts after this many seconds without another call.", min=0, max=WEBHOOK_MAX_DELAY),
     _s("HEALTHCHECK_URL", "integrations", "Health check URL", "secret", "",
        "Optional, e.g. a healthchecks.io ping URL. Called after every successful run (not dry runs)."),
     _s("VERSION_CHECK", "integrations", "Check for updates", "bool", "true",
@@ -331,7 +326,7 @@ SETTINGS_SECTIONS = (
     ("speed", "Speed and limits"), ("amazon", "Amazon"), ("integrations", "Integrations"),
 )
 # applied by the dashboard itself as soon as they are saved; everything else from the next run
-LIVE_SETTINGS = frozenset({"SYNC_INTERVAL_HOURS", "WEBHOOK_SECRET", "WEBHOOK_DEBOUNCE_SECONDS", "METRICS",
+LIVE_SETTINGS = frozenset({"SYNC_INTERVAL_HOURS", "METRICS",
                            "VERSION_CHECK", "AP_TLD", "AP_USER_AGENT", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE",
                            "HEALTHCHECK_URL"})
 
@@ -1034,6 +1029,7 @@ def clear_log(state_dir):
             f.truncate(0)
     for n in range(1, 10):
         Path(f"{path}.{n}").unlink(missing_ok=True)
+    (Path(state_dir) / ERRORS_CLEARED_FILE).unlink(missing_ok=True)
 
 
 def read_log_tail(state_dir, lines=200, max_bytes=256 * 1024):
@@ -1055,12 +1051,25 @@ def read_log_tail(state_dir, lines=200, max_bytes=256 * 1024):
 _LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:,\d+)? \[(ERROR|WARNING)\] (.*)$")
 
 
-def recent_errors(log_lines, output_lines, limit=30):
-    """ERROR/WARNING lines from the log (newest first), plus startup errors from the last run."""
+ERRORS_CLEARED_FILE = "errors_cleared.json"
+
+
+def read_errors_cleared(state_dir):
+    """Log time (as written in the log) up to which Recent errors was cleared, or None."""
+    try:
+        value = json.loads((Path(state_dir) / ERRORS_CLEARED_FILE).read_text(encoding="utf-8")).get("through")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", value) else None
+
+
+def recent_errors(log_lines, output_lines, limit=30, cleared_through=None):
+    """ERROR/WARNING lines from the log (newest first), plus startup errors from the last run.
+    Lines up to `cleared_through` (the Clear button on Recent errors) are left out."""
     found = []
     for line in log_lines:
         m = _LOG_LINE.match(line)
-        if m:
+        if m and not (cleared_through and m.group(1) <= cleared_through):
             found.append({"time": m.group(1), "level": m.group(2).lower(), "message": m.group(3)[:1000]})
     for line in output_lines:
         if line.startswith("Error:"):  # config errors happen before the log file exists
@@ -1575,7 +1584,7 @@ class Dashboard:
                 last_run["result_text"] = "Interrupted (the container stopped during the run)."
 
         log_tail = read_log_tail(self.config.state_dir, lines=1000)
-        errors = recent_errors(log_tail, snap["output"])
+        errors = recent_errors(log_tail, snap["output"], cleared_through=read_errors_cleared(self.config.state_dir))
         storage = _clean_storage(file_status.get("storage") if isinstance(file_status.get("storage"), dict) else {})
         with self.lock:  # a running sync has not reported usage yet: keep the last known numbers
             if storage:
@@ -1613,6 +1622,7 @@ class Dashboard:
             "webhook": {"enabled": bool(self.config.webhook_secret), "problem": self.config.webhook_problem,
                         "debounce_seconds": self.config.debounce},
             "metrics_enabled": self.config.metrics,
+            "mode": "two_way" if self.config._bool("TWO_WAY_SYNC", False) else "backup",
             "amazon_login": self.amazon_login.status(),
             "version": self.version.status(),
             "recent_errors": errors,
@@ -1935,7 +1945,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/amazon-rescan", "/api/log/clear", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -2043,6 +2053,20 @@ class Handler(BaseHTTPRequestHandler):
             if result == "idle":
                 return self._json(HTTPStatus.CONFLICT, {"status": "idle", "error": "nothing is running"})
             return self._json(HTTPStatus.OK, {"status": result})
+        if path == "/api/errors/clear":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            times = [m.group(1) for m in map(_LOG_LINE.match, read_log_tail(self.app.config.state_dir, lines=1000)) if m]
+            if times:
+                path_ = self.app.config.state_dir / ERRORS_CLEARED_FILE
+                path_.write_text(json.dumps({"through": max(times)}), encoding="utf-8")
+            self.app.scheduler.clear_output()
+            self._log(HTTPStatus.OK)
+            return self._json(HTTPStatus.OK, {"status": "cleared"})
         if path == "/api/log/clear":
             identity = self._require_auth()
             if identity is None:

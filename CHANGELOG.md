@@ -10,6 +10,27 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.2] - 2026-12-10
+
+### Changed
+
+- **New look for the dashboard.** Larger text throughout, a header with a photo logo, the mode
+  (One-way backup or Two-way sync) and a status light, and a **Run now** panel with a card per
+  action saying what it does: Sync now, Dry run, Download from Amazon and Re-upload missing.
+  Rounded corners and soft shadows are the new default look (Appearance tab still changes it;
+  a look you saved before is kept).
+- **Settings save themselves.** Switches, choices and the mode are saved as soon as you change
+  them, typed values after a short pause or when you leave the field. There is no Save button
+  any more; a line at the top says whether everything is saved, and a value the sync rejects is
+  marked and not saved.
+- The webhook settings are no longer on the Settings tab. The webhook still works for anyone who
+  sets `WEBHOOK_SECRET` as a container variable; a secret saved on the dashboard before is dropped.
+
+### Added
+
+- **Clear list** on the Recent errors tab: hides the errors shown now; new ones appear as they
+  happen, and the log itself is kept.
+
 ## [0.9.1] - 2026-12-10
 
 ### Changed

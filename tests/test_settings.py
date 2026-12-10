@@ -113,7 +113,7 @@ class TestSettingsApi(SettingsCase):
         self.assertEqual([s["id"] for s in view["sections"]][:3], ["mode", "backup", "two_way"])
         mode = view["sections"][0]["fields"][0]
         self.assertEqual((mode["key"], mode["display"], len(mode["option_help"])), ("TWO_WAY_SYNC", "cards", 2))
-        self.assertEqual(view["values"]["WEBHOOK_SECRET"], {"set": True})  # never the value itself
+        self.assertNotIn("WEBHOOK_SECRET", view["values"])  # webhook: container variable only (0.9.2)
         keys = [f["key"] for s in view["sections"] for f in s["fields"]]
         self.assertEqual(sorted(keys), sorted(dashboard.SETTINGS_BY_KEY))
 
@@ -154,21 +154,25 @@ class TestSettingsApi(SettingsCase):
         self.assertIn("AP_TLD", body["errors"])
 
     def test_secrets(self):
-        status, body = self.save({"WEBHOOK_SECRET": "short"})
-        self.assertEqual(status, 400)
-        status, body = self.save({"WEBHOOK_SECRET": WEBHOOK_32, "DRY_RUN": "true"})
+        url = "https://hc-ping.com/abcdef-secret-token"
+        status, body = self.save({"HEALTHCHECK_URL": url, "DRY_RUN": "true"})
         self.assertEqual(status, 200, body)
-        self.assertEqual(self.app.config.webhook_secret, WEBHOOK_32)  # live: the trigger uses it now
-        status, _, _ = self.trigger(WEBHOOK_32)
-        self.assertEqual(status, 202)
         # not sent back, kept when the form sends null, removed with ""
-        self.assertNotIn(WEBHOOK_32, self.request("GET", "/api/settings", self.cookie)[2].decode())
-        self.save({"WEBHOOK_SECRET": None, "DRY_RUN": "false"})
-        self.assertEqual(self.saved_file()["WEBHOOK_SECRET"], WEBHOOK_32)
-        self.save({"WEBHOOK_SECRET": ""})
-        self.assertEqual(self.app.config.webhook_secret, "")
-        status, _, _ = self.trigger(WEBHOOK_32)
-        self.assertEqual(status, 503)
+        self.assertNotIn(url, self.request("GET", "/api/settings", self.cookie)[2].decode())
+        self.assertEqual(self.get_view()["values"]["HEALTHCHECK_URL"], {"set": True})
+        self.save({"HEALTHCHECK_URL": None, "DRY_RUN": "false"})
+        self.assertEqual(self.saved_file()["HEALTHCHECK_URL"], url)
+        self.save({"HEALTHCHECK_URL": ""})
+        self.assertEqual(self.saved_file()["HEALTHCHECK_URL"], "")
+
+    def test_webhook_is_not_a_setting_any_more(self):
+        status, body = self.save({"WEBHOOK_SECRET": WEBHOOK_32})
+        self.assertEqual(status, 400)
+        self.assertIn("WEBHOOK_SECRET", body["errors"])
+        # the container variable still works (SettingsCase sets one)
+        self.save({"DRY_RUN": "true"})
+        self.assertTrue(self.app.config.webhook_secret)
+        self.assertEqual(self.trigger(self.app.config.webhook_secret)[0], 202)
 
     def test_needs_csrf(self):
         status, _ = self.save({"DRY_RUN": "true"}, headers={**self.cookie, "Origin": f"http://127.0.0.1:{self.port}"})

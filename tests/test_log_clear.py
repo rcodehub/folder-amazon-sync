@@ -40,3 +40,33 @@ class TestClearLog(DashboardCase):
         page = self.request("GET", "/", self.login())[2]
         self.assertIn(b'id="clear-log-confirm"', page)
         self.assertIn(b'class="log-jump"', page)
+
+
+class TestClearErrors(DashboardCase):
+    def test_clear_hides_old_errors_only(self):
+        sd = self.scheduler.config.state_dir
+        log = sd / "folder-sync.log"
+        log.write_text("2026-12-10 03:00:00,000 [ERROR] old one\n2026-12-10 03:00:05,000 [WARNING] old two\n")
+        self.scheduler.output.append("Error: config problem")
+        cookie = self.login()
+        status = lambda: json.loads(self.request("GET", "/api/status", cookie)[2])  # noqa: E731
+        self.assertEqual(len(status()["recent_errors"]), 3)
+        self.assertEqual(self.request("POST", "/api/errors/clear", cookie, {})[0], 403)
+        code = self.request("POST", "/api/errors/clear", {**cookie, "X-CSRF-Token": self.csrf_for(cookie)}, {})[0]
+        self.assertEqual(code, 200)
+        self.assertEqual(status()["recent_errors"], [])
+        self.assertIn("old one", log.read_text())  # the log itself is kept
+        with open(log, "a") as f:
+            f.write("2026-12-10 03:01:00,000 [ERROR] new one\n")
+        self.assertEqual([e["message"] for e in status()["recent_errors"]], ["new one"])
+        # Clear log resets it
+        self.request("POST", "/api/log/clear", {**cookie, "X-CSRF-Token": self.csrf_for(cookie)}, {})
+        self.assertFalse((sd / "errors_cleared.json").exists())
+
+    def test_status_reports_the_mode(self):
+        cookie = self.login()
+        self.assertEqual(json.loads(self.request("GET", "/api/status", cookie)[2])["mode"], "backup")
+        page = self.request("GET", "/", cookie)[2]
+        for marker in (b'id="btn-clear-errors"', b'id="mode-badge"', b'class="action-grid"', b'id="sync-desc"'):
+            self.assertIn(marker, page)
+        self.assertNotIn(b'id="webhook"', page)
