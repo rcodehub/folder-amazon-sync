@@ -221,29 +221,31 @@ export function initConflicts({ postJSON, notify }) {
     const decided = items.filter((c) => effective(c)).length;
     const size = items.reduce((sum, c) => sum + (Number.isFinite(c.size) ? c.size : 0), 0);
 
-    const details = el("details", { class: "conflict-folder", "data-whole": whole || null });
-    details.open = open.has(id);
+    // not a <details>: a choice made inside a <summary> can toggle it, so only the title
+    // button opens and closes the folder and the decision sits beside it
+    const box = el("div", { class: "conflict-folder", "data-whole": whole || null });
+    const isOpen = open.has(id);
+    box.toggleAttribute("data-open", isOpen);
     const sub = [plural(items.length, "photo", "photos")];
     if (Number.isInteger(total) && !whole) sub.push(`of ${num(total)} in this ${mode() === "top" ? "folder tree" : "folder"}`);
     if (size) sub.push(fmtSize(size));
     if (group.kind === "deleted_on_amazon" && trash && trash < items.length) sub.push(`${num(trash)} in the Amazon trash`);
     if (decided) sub.push(`${num(decided)} decided`);
-    const summary = el("summary", { class: "conflict-folder-head" },
+    const bodyId = `cf-${group.kind}-${Math.abs([...id].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) | 0, 7))}`;
+    const toggle = el("button", { type: "button", class: "conflict-folder-toggle", "aria-expanded": String(isOpen),
+                                  "aria-controls": bodyId },
       el("span", { class: "conflict-chevron", "aria-hidden": "true" }),
-      el("div", { class: "conflict-folder-title" },
+      el("span", { class: "conflict-folder-title" },
         el("span", { class: "conflict-folder-name", text: folderLabel(key) }),
         whole ? el("span", { class: "conflict-badge conflict-whole", text: group.whole }) : null,
         el("span", { class: "muted small", text: sub.join(" · ") })));
     const choice = el("div", { class: "conflict-folder-choice" },
       choiceSelect(`Decision for all ${items.length} photos in ${folderLabel(key)}`, common(items), group.actions,
         (v) => decide(items, v)));
-    // the select must not open or close the folder
-    choice.addEventListener("click", (e) => e.stopPropagation());
-    summary.append(choice);
-    details.append(summary);
+    const head = el("div", { class: "conflict-folder-head" }, toggle, choice);
+    const body = el("div", { class: "conflict-folder-body", id: bodyId, hidden: !isOpen });
+    box.append(head, body);
 
-    const body = el("div", { class: "conflict-folder-body" });
-    details.append(body);
     const fill = () => {
       const limit = shown[id] || PAGE;
       const list = el("ul", { class: "conflict-list" }, ...items.slice(0, limit).map((c) => photoRow(c, group)));
@@ -253,11 +255,16 @@ export function initConflicts({ postJSON, notify }) {
       if (more) more.addEventListener("click", () => { shown[id] = limit + PAGE; fill(); });
       body.replaceChildren(list, more || "");
     };
-    if (details.open) fill();
-    details.addEventListener("toggle", () => {
-      if (details.open) { open.add(id); if (!body.childElementCount) fill(); } else open.delete(id);
+    if (isOpen) fill();
+    toggle.addEventListener("click", () => {
+      const nowOpen = !open.has(id);
+      if (nowOpen) open.add(id); else open.delete(id);
+      toggle.setAttribute("aria-expanded", String(nowOpen));
+      box.toggleAttribute("data-open", nowOpen);
+      body.hidden = !nowOpen;
+      if (nowOpen && !body.childElementCount) fill();
     });
-    return details;
+    return box;
   }
 
   function groupPanel(group, rows) {

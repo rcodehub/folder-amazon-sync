@@ -571,13 +571,16 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
 .conflict-folder { border: 1px solid var(--ui-border); border-radius: var(--ui-radius); background: var(--app-panel); }
 .conflict-folder[data-whole] { border-color: color-mix(in oklab, var(--app-warn) 55%, var(--ui-border)); }
 .conflict-folder-head {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(12rem, 16rem); align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 16rem); align-items: center;
   gap: calc(var(--ui-spacing) * 3); padding: calc(var(--ui-spacing) * 3) calc(var(--ui-spacing) * 4);
-  cursor: pointer; list-style: none;
 }
-.conflict-folder-head::-webkit-details-marker { display: none; }
+.conflict-folder-toggle {
+  display: flex; align-items: center; gap: calc(var(--ui-spacing) * 3); min-width: 0;
+  font: inherit; color: inherit; text-align: start; background: none; border: 0; padding: 0; cursor: pointer;
+}
+.conflict-folder-toggle:focus-visible { outline: 2px solid var(--ui-ring-border); outline-offset: 4px; border-radius: 2px; }
 .conflict-chevron { width: 0.5rem; height: 0.5rem; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 0.15s; opacity: 0.6; }
-.conflict-folder[open] .conflict-chevron { transform: rotate(45deg); }
+.conflict-folder[data-open] .conflict-chevron { transform: rotate(45deg); }
 .conflict-folder-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(var(--ui-spacing) * 1) calc(var(--ui-spacing) * 2); min-width: 0; }
 .conflict-folder-name { font-weight: 600; overflow-wrap: anywhere; }
 .conflict-whole { background: color-mix(in oklab, var(--app-warn) 18%, var(--ui-background)); color: var(--ui-foreground); font-weight: 500; }
@@ -587,8 +590,7 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
 .conflict-row { grid-template-columns: minmax(0, 1fr) minmax(12rem, 16rem); }
 .conflict-badge { font-size: 0.8125rem; }
 @media (max-width: 40rem) {
-  .conflict-folder-head { grid-template-columns: auto minmax(0, 1fr); }
-  .conflict-folder-choice { grid-column: 1 / -1; }
+  .conflict-folder-head { grid-template-columns: minmax(0, 1fr); }
   .conflict-row { grid-template-columns: minmax(0, 1fr); }
 }
 

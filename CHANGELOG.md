@@ -10,6 +10,14 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.5] - 2026-12-10
+
+### Fixed
+
+- **Conflicts tab:** choosing a decision for a whole folder sometimes opened the folder's photo
+  list. Folders now open and close only with their title; the folder's decision sits beside it
+  and leaves the folder as it was.
+
 ## [0.9.4] - 2026-12-10
 
 ### Added
