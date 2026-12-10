@@ -18,6 +18,7 @@ Amazon Photos has no public API. This uses the endpoints of Amazon's own apps an
 ### 0.9.2 (2026-12-10)
 - New look: larger text, the mode and run status in the header, and a Run now panel explaining each action.
 - Settings are saved automatically as you change them.
+- Ten more colour themes on the Appearance tab (21 in all).
 - Clear list button on the Recent errors tab.
 - Webhook settings removed from the Settings tab (still available as the WEBHOOK_SECRET container variable).
 ### 0.9.1 (2026-12-10)

@@ -1175,7 +1175,8 @@ def _ts_epoch(value):
 
 LOOK_CHOICES = {
     "theme": ("default", "unraid", "midnight", "nord", "dracula", "solarized", "forest", "rose", "glass",
-              "contrast", "terminal"),
+              "contrast", "terminal", "ocean", "sunset", "lavender", "mocha", "retro", "slate", "sand", "aurora",
+              "cherry", "amber"),
     "style": ("classic", "console", "cockpit", "editorial"),
     "density": ("compact", "comfortable", "spacious"),
     "font": ("", "system", "rounded", "serif", "mono"),

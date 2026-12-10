@@ -28,6 +28,8 @@ history goes back to the original
 
 ### Added
 
+- **Ten more colour themes** on the Appearance tab, each in light and dark: Ocean, Sunset,
+  Lavender, Mocha, Retro, Slate, Sand, Aurora (glass), Cherry and Amber night (21 in all).
 - **Clear list** on the Recent errors tab: hides the errors shown now; new ones appear as they
   happen, and the log itself is kept.
 

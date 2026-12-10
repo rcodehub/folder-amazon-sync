@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_dashboard import DashboardCase  # noqa: E402
+from test_dashboard import DashboardCase, dashboard  # noqa: E402
 
 
 class TestClearLog(DashboardCase):
@@ -70,3 +70,15 @@ class TestClearErrors(DashboardCase):
         for marker in (b'id="btn-clear-errors"', b'id="mode-badge"', b'class="action-grid"', b'id="sync-desc"'):
             self.assertIn(marker, page)
         self.assertNotIn(b'id="webhook"', page)
+
+
+class TestThemes(DashboardCase):
+    def test_server_accepts_every_theme_in_theme_js(self):
+        import re
+        block = (Path(dashboard.__file__).parent / "static" / "theme.js").read_text()
+        block = block[block.index("const THEMES"):block.index("const FONTS")]
+        ids = re.findall(r'\{ id: "([a-z]+)", name', block)
+        self.assertEqual(len(ids), 21)
+        self.assertEqual(set(ids), set(dashboard.LOOK_CHOICES["theme"]))
+        for color in re.findall(r'"(#[^"]*)"', block):
+            self.assertRegex(color, r"^#[0-9a-f]{6}$")
