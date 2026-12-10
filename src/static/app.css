@@ -90,7 +90,7 @@ main {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 .stat {
   display: grid;
@@ -200,9 +200,10 @@ main {
 .form-error:empty { display: none; }
 
 @media (max-width: 52rem) {
-  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .stat:nth-child(3n + 1) { border-inline-start: 0; }
-  .stat:nth-child(n + 4) { border-top: 1px solid var(--ui-border); }
+  .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .stat:nth-child(4n + 1) { border-inline-start: 0; }
+  .stat:nth-child(n + 5) { border-top: 1px solid var(--ui-border); }
+  .stat:last-child { grid-column: span 2; }
 }
 @media (max-width: 36rem) {
   .topbar { padding-top: calc(var(--ui-spacing) * 4); }
@@ -213,6 +214,7 @@ main {
   .stat:nth-child(n) { border-inline-start: 0; border-top: 0; }
   .stat:nth-child(even) { border-inline-start: 1px solid var(--ui-border); }
   .stat:nth-child(n + 3) { border-top: 1px solid var(--ui-border); }
+  .stat:last-child { grid-column: 1 / -1; border-inline-start: 0; }
   .stat-value { font-size: 1.5rem; }
   .errors li { grid-template-columns: auto 1fr; }
   .errors .msg { grid-column: 1 / -1; }

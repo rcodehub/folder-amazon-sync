@@ -661,7 +661,7 @@ class Scheduler:
 
     # requests (called from HTTP threads)
 
-    def request_now(self, dry_run, reason):
+    def request_now(self, dry_run, reason, download_only=False):
         """Start a run as soon as possible. Returns 'queued' or 'busy'."""
         with self.cond:
             if self.stopping:
@@ -669,7 +669,8 @@ class Scheduler:
             if self.current is not None or (self.pending and self.pending["reason"] != "webhook"):
                 return "busy"
             now = self.clock()
-            self.pending = {"dry_run": dry_run, "reason": reason, "not_before": now, "first": now}
+            self.pending = {"dry_run": dry_run, "reason": reason, "not_before": now, "first": now,
+                            "download_only": download_only}
             self.cond.notify_all()
             return "queued"
 
@@ -689,11 +690,13 @@ class Scheduler:
                 first = self.pending["first"]
                 self.pending["not_before"] = max(self.pending["not_before"],
                                                  min(now + debounce, first + WEBHOOK_MAX_DELAY))
-                if self.pending["dry_run"]:
+                if self.pending["dry_run"] or self.pending.get("download_only"):
                     self.pending["dry_run"] = False
+                    self.pending["download_only"] = False
                 result = "coalesced"
             else:
-                self.pending = {"dry_run": False, "reason": reason, "not_before": now + debounce, "first": now}
+                self.pending = {"dry_run": False, "reason": reason, "not_before": now + debounce, "first": now,
+                                "download_only": False}
                 result = "queued"
             self.cond.notify_all()
             return result, self.pending["not_before"]
@@ -711,7 +714,7 @@ class Scheduler:
                         job, self.pending = self.pending, None
                         break
                     if now >= self.next_run:
-                        job = {"dry_run": False, "reason": "schedule"}
+                        job = {"dry_run": False, "reason": "schedule", "download_only": False}
                         break
                     due = self.next_run
                     if self.pending is not None:
@@ -725,6 +728,9 @@ class Scheduler:
             env["DRY_RUN"] = "true"
             # the saved settings file overrides DRY_RUN; this one cannot be overridden
             env["FORCE_DRY_RUN"] = "true"
+        if job.get("download_only"):
+            # not a setting name, so the saved settings file cannot override it
+            env["FORCE_DOWNLOAD_ONLY"] = "true"
         started = self.clock()
         with self.cond:
             if self.stopping:
@@ -737,14 +743,16 @@ class Scheduler:
                 )
             except OSError as e:
                 self.last = {"started": started, "finished": self.clock(), "exit_code": 127,
-                             "reason": job["reason"], "dry_run": job["dry_run"], "pid": None}
+                             "reason": job["reason"], "dry_run": job["dry_run"],
+                             "download_only": bool(job.get("download_only")), "pid": None}
                 self.output.append(f"Error: cannot start sync: {e.strerror}")
                 self._schedule_after(job)
                 return
             self.proc = proc
             self.runs_started += 1
-            self.current = {"started": started, "reason": job["reason"], "dry_run": job["dry_run"], "pid": proc.pid}
-        print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}): "
+            self.current = {"started": started, "reason": job["reason"], "dry_run": job["dry_run"],
+                            "download_only": bool(job.get("download_only")), "pid": proc.pid}
+        print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}): "
               f"{_iso(started)} ===", flush=True)
         for line in proc.stdout:
             sys.stdout.write(line)
@@ -767,8 +775,8 @@ class Scheduler:
         return self.config.interval_hours * 3600
 
     def _schedule_after(self, job):
-        # a dry run does not move the schedule; any real run restarts the interval
-        if not job["dry_run"]:
+        # a dry run or a download-only run does not move the schedule; any real run restarts the interval
+        if not job["dry_run"] and not job.get("download_only"):
             self.scheduled_from = self.clock()
             self.next_run = self.scheduled_from + self.interval
 
@@ -1319,12 +1327,14 @@ class Dashboard:
             "stopping": snap["stopping"],
             "current_run": None if not running else {
                 "started_at": _iso(current["started"]), "trigger": current["reason"],
-                "dry_run": current["dry_run"], "phase": phase, "progress": _clean_progress(progress),
+                "dry_run": current["dry_run"], "download_only": bool(current.get("download_only")),
+                "phase": phase, "progress": _clean_progress(progress),
             },
             "last_run": last_run,
             "next_run_at": _iso(snap["next_run"]),
             "pending": None if not pending else {
-                "trigger": pending["reason"], "dry_run": pending["dry_run"], "run_at": _iso(pending["not_before"]),
+                "trigger": pending["reason"], "dry_run": pending["dry_run"],
+                "download_only": bool(pending.get("download_only")), "run_at": _iso(pending["not_before"]),
             },
             "interval_hours": self.config.interval_hours,
             "upload_window": upload_window_state(self.config.window_spec, self.config.window_tz),
@@ -1357,7 +1367,8 @@ class Dashboard:
         summary = file_status.get("summary") if isinstance(file_status.get("summary"), dict) else None
         if summary is not None:
             summary = {k: summary.get(k) for k in ("uploaded", "deleted", "skipped", "deferred", "errors",
-                                                    "tracked", "delete_blocked") if k in summary}
+                                                    "tracked", "delete_blocked", "downloaded", "download_bytes",
+                                                    "download_skipped", "download_errors") if k in summary}
             hints = file_status["summary"].get("delete_hints")
             if isinstance(hints, list):
                 summary["delete_hints"] = [str(h)[:500] for h in hints[:5]]
@@ -1366,7 +1377,8 @@ class Dashboard:
             "started_at": _iso(started), "finished_at": _iso(finished),
             "duration_seconds": round(finished - started, 1) if started and finished else None,
             "exit_code": code, "result": result, "result_text": text,
-            "trigger": run.get("reason"), "dry_run": bool(run.get("dry_run")), "summary": summary,
+            "trigger": run.get("reason"), "dry_run": bool(run.get("dry_run")),
+            "download_only": bool(run.get("download_only")), "summary": summary,
         }
 
     def metrics(self):
@@ -1417,8 +1429,11 @@ def _ts(iso_value):
 def _clean_progress(progress):
     if not isinstance(progress, dict):
         return None
-    return {k: progress[k] for k in ("done", "total", "uploaded", "skipped", "errors")
-            if isinstance(progress.get(k), int)}
+    clean = {k: progress[k] for k in ("done", "total", "uploaded", "downloaded", "skipped", "errors")
+             if isinstance(progress.get(k), int)}
+    if progress.get("kind") in ("upload", "download"):
+        clean["kind"] = progress["kind"]
+    return clean
 
 
 def _clean_storage(storage):
@@ -1639,7 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/logout") or path.startswith("/api/amazon-login/"):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/logout") or path.startswith("/api/amazon-login/"):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -1705,6 +1720,18 @@ class Handler(BaseHTTPRequestHandler):
             self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
             if result == "queued":
                 return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "dry_run": dry_run})
+            return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
+        if path == "/api/download":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            result = self.app.scheduler.request_now(False, "download button", download_only=True)
+            self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
+            if result == "queued":
+                return self._json(HTTPStatus.ACCEPTED, {"status": "queued"})
             return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
