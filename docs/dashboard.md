@@ -39,6 +39,7 @@ entrypoint.sh
 | POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` bad CSRF |
 | POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
+| POST | `/api/repair` | login + CSRF | Start a sync now that also checks for photos missing on Amazon (the "Re-upload missing" button; `FORCE_REPAIR=true`, trigger `re-upload missing button`, a full Amazon read; moves the schedule like any sync). `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
 | GET | `/api/conflicts` | login | Photos deleted on only one side (two-way sync): `{"conflicts":[…, "decision"], "updated_at", "two_way", "mode"}`, read from `STATE_DIR/conflicts.json` |
 | POST | `/api/conflicts` | login + CSRF | `{"decisions": {id: action \| null}}`: validated against `conflicts.json`, merged into `STATE_DIR/conflict_decisions.json` (0600), then a resolve-only run is queued (`FORCE_RESOLVE_ONLY=true`, trigger `conflict decisions`, does not move the schedule). `200 {"status":"saved","applied":"now"\|"next run"}`, `400` with per-id `errors` |
 | POST | `/api/run/pause` | login + CSRF | Pause the running sync (`SIGUSR1`; it waits at its next safe point). `200 {"status":"paused"}`, `409` nothing running |
@@ -66,7 +67,7 @@ records that it was removed on the dashboard (the variable is then ignored too).
 (`new`), changes, or removes it (`new: ""`); with a password set, `current` must be right
 (failures count toward the login lockout). Every session ends; the caller gets a new one.
 
-State-changing requests (`/api/sync`, `/api/download`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
+State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
 (`X-CSRF-Token` header or `csrf` form field, an HMAC of the session) and are refused when
 `Origin` or `Sec-Fetch-Site` says the request came from another site. Five failed
 logins or webhook tokens from one address within 5 minutes block that address for the
@@ -133,6 +134,8 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
     "downloaded": 0, "download_bytes": 0, "download_skipped": 0, "download_errors": 0,  // two-way sync
+    "reuploaded_missing": 0,     // Re-upload missing / REUPLOAD_MISSING: gone from Amazon, uploaded again
+    "trashed_on_amazon": 0,      // ... newly found in the Amazon trash (deleted_on_amazon conflicts)
     "tracked": 18342, "delete_blocked": false, "source_complete": true,
     "kept_on_amazon": 0,         // accumulate mode: files deleted locally but kept on Amazon
     "delete_hints": []           // when deletions were held back: what to change, in plain words

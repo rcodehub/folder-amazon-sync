@@ -68,7 +68,17 @@ With two-way sync there is no master, so when a photo is deleted in your folder 
 | **Restore into the folder** (downloads it back) | **Delete from the folder** (moved to the hidden `.folder-amazon-sync-trash` folder inside your photos folder; empty it yourself when sure) |
 | **Keep on Amazon only** (and stop asking) | **Keep in the folder only** (never uploaded again, stop asking) |
 
-Saving applies the decisions straight away (or with the next run if one is busy). A conflict also clears itself if the photo comes back on the side where it was missing. Prefer the old rules? Set **When a photo is deleted on only one side** to **The folder wins**: local deletions then follow "When you delete files locally", and photos deleted on Amazon are uploaded again.
+Saving applies the decisions straight away (or with the next run if one is busy). A conflict also clears itself if the photo comes back on the side where it was missing. Prefer the old rules? Set **When a photo is deleted on only one side** to **The folder wins**: local deletions then follow "When you delete files locally" and nothing is listed; to bring back photos deleted on Amazon, use Re-upload missing (below).
+
+## Re-upload missing: photos deleted on Amazon by mistake
+
+Normally a photo deleted on Amazon stays deleted there: the sync remembers it as done. **Re-upload missing** in the header checks every photo still in your folder against Amazon, with two-way sync on or off:
+
+- **Gone from Amazon for good** (deleted from the Amazon trash, or never findable): uploaded again, and put back into its album.
+- **In the Amazon trash:** maybe deleted on purpose, so it is not uploaded. It is listed on the **Conflicts** tab, where you choose **Upload again**, **Delete from the folder** (moved to the hidden `.folder-amazon-sync-trash` folder inside your photos folder) or **Keep in the folder only**. If you restore it in Amazon Photos or delete it in the folder, the entry clears itself; if you empty the Amazon trash, the next check uploads it again.
+- **Only removed from an album:** left as it is.
+
+The button runs a normal sync that also reads your whole Amazon library. To check on every run, turn on **Upload again photos deleted on Amazon** (`REUPLOAD_MISSING`, Settings tab, off by default); those runs use the saved library, so photos emptied from the Amazon trash are noticed at the next full read (weekly by default).
 
 ### The Amazon library index
 
@@ -134,7 +144,7 @@ Then open `http://<host>:8080`, check the settings and sign in to Amazon. The va
 | Section | Settings (variable names) |
 |---------|---------------------------|
 | What and when | Dry run, hours between runs, what to upload (photos / videos), albums per subfolder and prefix, one album for everything, Amazon folder (`DRY_RUN`, `SYNC_INTERVAL_HOURS`, `SYNC_TYPES`, `FOLDER_ALBUMS`, `FOLDER_ALBUM_PREFIX`, `AP_ALBUM_NAME`, `AP_PARENT_FOLDER`) |
-| Deleting from Amazon | Keep or trash local deletions, the three safety limits, trash or albums only, clean-up in keep mode (`SYNC_MODE`, `MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS`) |
+| Deleting from Amazon | Keep or trash local deletions, the three safety limits, upload again photos deleted on Amazon, trash or albums only, clean-up in keep mode (`SYNC_MODE`, `MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `REUPLOAD_MISSING`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS`) |
 | Files | Skip RAW, largest file, patterns to skip, wait for new files (`SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS`) |
 | Speed and limits | Parallel uploads, speed limit, upload hours and time zone, video storage limit, retries (`UPLOAD_WORKERS`, `MAX_UPLOAD_KBPS`, `TRANSFER_WINDOW`, `TRANSFER_TIMEZONE`, `VIDEO_USAGE_LIMIT_GB`, `AMAZON_MAX_RETRIES`) |
 | Amazon | Amazon site, full Amazon read interval, browser identification (`AP_TLD`, `AMAZON_FULL_RESCAN_DAYS`, `AP_USER_AGENT`) |

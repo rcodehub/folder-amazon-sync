@@ -15,6 +15,8 @@ Setup: set the photos folder, start the container, open the WebUI and click "Sig
 Deleting: by default nothing is ever deleted from Amazon. Choose "Move them to the Amazon trash" on the Settings tab to mirror local deletions; the dashboard tells you which limit to raise for a whole folder or the last photos.[br][br]
 Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
   <Changes>
+### 0.9.0 (2026-12-10)
+- Re-upload missing button, and a setting to do it every run: photos still in your folder that are gone from Amazon are uploaded again and put back into their albums. Photos in the Amazon trash are listed on the Conflicts tab so you can confirm (upload again or delete from the folder).
 ### 0.8.0 (2026-12-10)
 - Progress on the dashboard for every long step: folders and files scanned, the Amazon library read with a bar, albums, uploads and downloads.
 - Pause, Resume and Stop buttons for every run. Stop keeps everything done so far; the next run carries on.

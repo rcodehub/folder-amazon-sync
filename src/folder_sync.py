@@ -187,8 +187,12 @@ AP_PARENT_FOLDER: str = ""  # upload into this folder under the Amazon root inst
 MAX_UPLOAD_BYTES_PER_SEC: float = 0  # 0 = unlimited
 VIDEO_USAGE_LIMIT_BYTES: int = 0  # 0 = no video budget
 UPLOAD_WORKERS: int = 1
-ALLOW_EMPTY_FOLDER: bool = False
-AMAZON_FULL_RESCAN_DAYS: int = 7  # two-way sync: read the whole Amazon library again after this long  # allow deleting the last file(s): an empty folder is really empty
+ALLOW_EMPTY_FOLDER: bool = False  # allow deleting the last file(s): an empty folder is really empty
+AMAZON_FULL_RESCAN_DAYS: int = 7  # read the whole Amazon library again after this long
+REUPLOAD_MISSING: bool = False  # every run: upload again photos deleted on Amazon for good
+REPAIR_FORCED: bool = False  # FORCE_REPAIR: the button; this run also reads the whole Amazon library
+REPAIR: bool = False  # this run checks for photos missing on Amazon (setting or FORCE_REPAIR)
+REPAIR_CONFIRM_CAP = 5000  # Amazon lookups per run for that check
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
 DOWNLOAD_ONLY: bool = False  # FORCE_DOWNLOAD_ONLY (dashboard button): this run only downloads
 RESOLVE_ONLY: bool = False  # FORCE_RESOLVE_ONLY (dashboard): this run only applies conflict decisions
@@ -254,7 +258,7 @@ SETTING_KEYS = (
     "SKIP_RAW", "MAX_FILE_MB", "EXCLUDE_PATTERNS", "MIN_FILE_AGE_SECONDS",
     "UPLOAD_WORKERS", "MAX_UPLOAD_KBPS", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE", "VIDEO_USAGE_LIMIT_GB",
     "AMAZON_MAX_RETRIES",
-    "AP_TLD", "AP_USER_AGENT", "AMAZON_FULL_RESCAN_DAYS",
+    "AP_TLD", "AP_USER_AGENT", "AMAZON_FULL_RESCAN_DAYS", "REUPLOAD_MISSING",
     "WEBHOOK_SECRET", "WEBHOOK_DEBOUNCE_SECONDS", "HEALTHCHECK_URL", "METRICS", "VERSION_CHECK",
 )
 _SETTINGS: dict[str, str] | None = None
@@ -404,6 +408,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
+    global REUPLOAD_MISSING, REPAIR, REPAIR_FORCED
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY, TWO_WAY_CONFLICTS, CONFLICTS_ASK
 
     _SECRETS.clear()
@@ -504,6 +509,10 @@ def _configure() -> None:
     if TWO_WAY_CONFLICTS not in ("ask", "folder"):
         raise ConfigError("TWO_WAY_CONFLICTS must be 'ask' or 'folder'")
     CONFLICTS_ASK = TWO_WAY_SYNC and TWO_WAY_CONFLICTS == "ask"
+    REUPLOAD_MISSING = _env_bool("REUPLOAD_MISSING")
+    # FORCE_REPAIR: the dashboard's "Re-upload missing" button (not a setting name, see above)
+    REPAIR_FORCED = (os.getenv("FORCE_REPAIR") or "").lower() in ("1", "true", "yes", "on")
+    REPAIR = REUPLOAD_MISSING or REPAIR_FORCED
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
@@ -2739,6 +2748,9 @@ def _full_due(index: dict | None, types: str) -> str | None:
     flag = _index_paths()[2]
     if flag.exists():
         return "asked for on the dashboard"
+    if REPAIR_FORCED:
+        # photos deleted from the Amazon trash for good never show up as changes
+        return "Re-upload missing was asked for on the dashboard"
     if index is None:
         return "first read"
     if index.get("types") != types:
@@ -3492,9 +3504,10 @@ class _NodeStatus:
     """AVAILABLE / TRASH / GONE of Amazon nodes. The run's listing answers for free; anything
     else is looked up (at most CONFLICT_CONFIRM_CAP lookups per run)."""
 
-    def __init__(self, available: set):
+    def __init__(self, available: set, cap: int | None = None):
         self.available = available
-        self.left = CONFLICT_CONFIRM_CAP
+        self.cap = cap or CONFLICT_CONFIRM_CAP
+        self.left = self.cap
         self.capped = False
         self.cache: dict[str, str | None] = {}
         self.nodes: dict[str, dict] = {}
@@ -3510,7 +3523,7 @@ class _NodeStatus:
         checkpoint()
         self.left -= 1
         status_update(phase="checking", progress={"kind": "checking", "what": "photos missing on one side",
-                                                  "done": CONFLICT_CONFIRM_CAP - self.left})
+                                                  "done": self.cap - self.left})
         try:
             node = get_node(node_id)
         except AmazonAuthError:
@@ -3622,6 +3635,79 @@ def detect_conflicts(state: dict, scan: _Scan) -> None:
                  "in later runs")
     apply_conflict_skips(state, scan)
     save_state(state)
+
+
+def repair_missing(state: dict, scan: _Scan) -> dict:
+    """REUPLOAD_MISSING / the "Re-upload missing" button: photos still in the folder whose Amazon
+    copy is gone for good are uploaded again (and so go back into their albums). Copies that are
+    in the Amazon trash may have been deleted on purpose: they become "deleted on Amazon"
+    conflicts for the user to confirm. Photos only removed from an album are not touched.
+    Runs before the uploads are planned. Never decides from an incomplete listing."""
+    result = {"reupload": 0, "trashed": 0}
+    if not scan.complete:
+        log.warning("Check for photos missing on Amazon skipped: the folder could not be read completely")
+        return result
+    try:
+        listing = get_listing()
+    except AmazonAuthError:
+        raise
+    except Exception as e:
+        log.warning(f"Check for photos missing on Amazon skipped: the Amazon listing failed ({e})")
+        return result
+    if not _LISTING.get("complete", False):
+        log.warning("Check for photos missing on Amazon skipped: the Amazon listing was incomplete")
+        return result
+    synced = state["synced"]
+    status = _NodeStatus(set(listing), REPAIR_CONFIRM_CAP)
+
+    # earlier finds: settled by themselves? an emptied trash makes them plain re-uploads
+    for cid, c in list(state["conflicts"].items()):
+        if c["kind"] != "deleted_on_amazon":
+            continue
+        rel, node = c["rel"], c["node"]
+        if synced.get(rel) != node or rel not in scan.present:
+            continue  # the conflict check (or the next run) handles these
+        if node in status.available:
+            del state["conflicts"][cid]
+            log.info(f"{rel} is on Amazon again")
+        elif c.get("amazon_status") == "GONE" or status.of(node) == "GONE":
+            del state["conflicts"][cid]
+            _reupload(state, scan, rel, node, result)
+
+    open_rels = _open_conflicts_by_rel(state)
+    for rel, node in sorted(synced.items()):
+        if (rel not in scan.present or "#replaced-" in rel or rel in open_rels or node in status.available
+                or media_type(rel) not in SYNC_TYPES):
+            continue
+        now = status.of(node)
+        if now == "GONE":
+            _reupload(state, scan, rel, node, result)
+        elif now == "TRASH":
+            if _add_conflict(state, "deleted_on_amazon", rel, node, "TRASH"):
+                result["trashed"] += 1
+            state["conflicts"][_cid("deleted_on_amazon", rel, node)]["origin"] = "repair"
+    if status.capped:
+        log.info(f"Check for photos missing on Amazon: more than {REPAIR_CONFIRM_CAP} lookups needed; "
+                 "the rest follows in later runs")
+    log.info(f"Photos missing on Amazon: {result['reupload']} to upload again, "
+             f"{result['trashed']} newly found in the Amazon trash (decide on the Conflicts tab)")
+    apply_conflict_skips(state, scan)
+    save_state(state)
+    return result
+
+
+def _reupload(state: dict, scan: _Scan, rel: str, node: str, result: dict) -> None:
+    """Forget the dead copy so the planner uploads `rel` as new (albums follow the new copy)."""
+    if DRY_RUN:
+        log.info(f"  [dry-run] Would upload {rel} again: it is gone from Amazon")
+        result["reupload"] += 1
+        return
+    _forget_tracking(state, rel)
+    _remember_node(state, node)
+    if rel in scan.present and rel not in state["local_only"]:
+        scan.wanted[rel] = scan.present[rel]  # an open conflict had taken it off the upload list
+    result["reupload"] += 1
+    log.info(f"  {rel} is gone from Amazon; uploading it again")
 
 
 def conflicts_for_gone_nodes(state: dict, gone: set) -> None:
@@ -3925,8 +4011,17 @@ def run() -> int:
     if CONFLICTS_ASK:
         detect_conflicts(state, scan)
     else:
-        state["conflicts"].clear()  # folder wins (or two-way sync is off): nothing is undecided
+        # folder wins (or two-way sync is off): nothing is undecided, except photos found in the
+        # Amazon trash by the missing-photo check, which wait for the user's decision
+        for cid, c in list(state["conflicts"].items()):
+            if c.get("origin") != "repair" or state["synced"].get(c["rel"]) != c["node"]:
+                del state["conflicts"][cid]
+            elif scan.complete and c["rel"] not in scan.present:
+                del state["conflicts"][cid]  # deleted in the folder too: gone on both sides
+                _forget_tracking(state, c["rel"])
+                log.info(f"{c['rel']} is gone from the folder and in the Amazon trash; forgetting it")
         apply_conflict_skips(state, scan)
+    repaired = repair_missing(state, scan) if REPAIR else {"reupload": 0, "trashed": 0}
     jobs, _ = plan_jobs(state, scan)
     changed = sum(1 for j in jobs if j["kind"] == "changed")
     log.info(f"{len(jobs) - changed} new, {changed} changed"
@@ -4019,11 +4114,14 @@ def run() -> int:
         "delete_blocked": delete_blocked, "source_complete": scan.complete,
         "delete_hints": DELETE_HINTS[:5],
         "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0,
-        "albums_removed": albums_removed, **_download_summary(dl, state, resolved)})
+        "albums_removed": albums_removed, "reuploaded_missing": repaired["reupload"],
+        "trashed_on_amazon": repaired["trashed"], **_download_summary(dl, state, resolved)})
     log.info(
         f"Done. Uploaded: {totals['uploaded']}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
         + (f"Moved: {moves}, " if moves else "")
         + (f"Albums removed: {albums_removed}, " if albums_removed else "")
+        + (f"Uploaded again (gone from Amazon): {repaired['reupload']}, " if repaired["reupload"] else "")
+        + (f"In the Amazon trash (see Conflicts): {repaired['trashed']}, " if repaired["trashed"] else "")
         + (f"Deferred: {totals['deferred']}, " if totals["deferred"] else "")
         + _download_done_text(dl, state, resolved)
         + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")

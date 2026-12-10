@@ -172,7 +172,7 @@ export function initConflicts({ postJSON, notify }) {
     empty.hidden = items.length > 0;
     if (!items.length) {
       empty.textContent = "No conflicts. Photos deleted on only one side show up here." +
-        (data.two_way ? "" : " Conflicts only happen with two-way sync, which is off.");
+        (data.two_way ? "" : " With two-way sync off, only photos that Re-upload missing finds in the Amazon trash show up here.");
     }
     const parts = [];
     for (const group of GROUPS) {

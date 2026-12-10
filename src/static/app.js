@@ -24,6 +24,7 @@ const TRIGGERS = {
   "sync button": "Sync now button",
   "dry run button": "Dry run button",
   "download button": "Download from Amazon button",
+  "re-upload missing button": "Re-upload missing button",
   "conflict decisions": "Conflict decisions",
   "sign-in": "Amazon sign-in",
   earlier: "Before the last container start",
@@ -138,6 +139,7 @@ function render(s) {
   setDisabled($("btn-sync"), !actions || busy);
   setDisabled($("btn-dry"), !actions || busy);
   setDisabled($("btn-download"), !actions || busy);
+  setDisabled($("btn-repair"), !actions || busy);
 
   // header line
   let line;
@@ -155,7 +157,8 @@ function render(s) {
   $("progress-card").hidden = !run;
   if (run) {
     $("progress-title").textContent = run.download_only ? "Downloading from Amazon"
-      : run.resolve_only ? "Applying conflict decisions" : "Sync running";
+      : run.resolve_only ? "Applying conflict decisions"
+      : run.repair ? "Sync running (re-uploading missing photos)" : "Sync running";
     renderProgress(run);
   }
 
@@ -183,7 +186,7 @@ function render(s) {
     $("result-text").textContent = "That run was before you signed in to Amazon. The next run uses the sign-in.";
   } else if (last) {
     resultLine.dataset.result = last.result;
-    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + (last.resolve_only ? "Conflicts · " : "") + last.result_text;
+    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + (last.resolve_only ? "Conflicts · " : "") + (last.repair ? "Re-upload missing · " : "") + last.result_text + repairText(summary);
   } else {
     resultLine.dataset.result = "none";
     $("result-text").textContent = "No run yet";
@@ -410,6 +413,33 @@ $("btn-rescan").querySelector("button").addEventListener("click", async () => {
   refresh();
 });
 
+function repairText(summary) {
+  const parts = [];
+  if (summary.reuploaded_missing) parts.push(`${num(summary.reuploaded_missing)} uploaded again (gone from Amazon)`);
+  if (summary.trashed_on_amazon) parts.push(`${num(summary.trashed_on_amazon)} found in the Amazon trash: decide on the Conflicts tab`);
+  return parts.length ? ` · ${parts.join(" · ")}` : "";
+}
+
+async function startRepair() {
+  for (const id of ["btn-sync", "btn-dry", "btn-download", "btn-repair"]) setDisabled($(id), true);
+  try {
+    const res = await fetch("/api/repair", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: "{}",
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 202) {
+      notify("Checking Amazon for missing photos",
+        "This sync reads your whole Amazon library. Photos gone from Amazon are uploaded again; photos in the Amazon trash are listed on the Conflicts tab.",
+        "success");
+    } else if (res.status === 409) notify("Already running", "Wait for the current sync to finish.", "warning");
+    else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
+  } catch (e) {
+    notify("Could not start", "The dashboard server did not answer.", "error");
+  }
+  refresh();
+}
+
 async function startDownload() {
   for (const id of ["btn-sync", "btn-dry", "btn-download"]) setDisabled($(id), true);
   try {
@@ -543,6 +573,7 @@ async function removeAmazonLogin() {
 $("btn-sync").querySelector("button").addEventListener("click", () => startSync(false));
 $("btn-dry").querySelector("button").addEventListener("click", () => startSync(true));
 $("btn-download").querySelector("button").addEventListener("click", startDownload);
+$("btn-repair").querySelector("button").addEventListener("click", startRepair);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 customElements.whenDefined("ui-tabs").then(() => {

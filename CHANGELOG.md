@@ -10,6 +10,24 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.0] - 2026-12-10
+
+### Added
+
+- **Re-upload missing** (header button) and **Upload again photos deleted on Amazon**
+  (`REUPLOAD_MISSING`, Settings tab, off by default), with two-way sync on or off. Photos still
+  in the folder whose Amazon copy is gone for good are uploaded again and go back into their
+  albums. Photos in the Amazon trash may have been deleted on purpose, so they are listed on
+  the Conflicts tab instead (Upload again, Delete from the folder, Keep in the folder only).
+  Photos only removed from an album are left alone. The button also reads the whole Amazon
+  library, because photos emptied from the Amazon trash never show up as changes.
+
+### Changed
+
+- The README said that with "The folder wins" photos deleted on Amazon are uploaded again.
+  That only happened when Amazon reported them missing while albums were updated; Re-upload
+  missing is the way to do it now, and the README says so.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added

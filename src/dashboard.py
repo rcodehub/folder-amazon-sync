@@ -213,6 +213,11 @@ SETTINGS_SCHEMA = (
     _s("ALLOW_EMPTY_FOLDER", "delete", "Allow deleting everything", "bool", "false",
        "On: when the folder is empty (or every synced photo is gone), delete them on Amazon too. "
        "Off protects you when a share is not mounted. Turn it off again afterwards."),
+    _s("REUPLOAD_MISSING", "delete", "Upload again photos deleted on Amazon", "bool", "false",
+       "On: every run checks that the photos still in your folder are on Amazon. Photos gone from Amazon "
+       "for good are uploaded again and go back into their albums; photos in the Amazon trash are listed "
+       "on the Conflicts tab for you to decide. Photos only removed from an album are left alone. "
+       "The Re-upload missing button does this once."),
     _s("AP_DELETE_MODE", "delete", "How to delete", "choice", "trash", "Mirror mode only.",
        options=[["trash", "Move to the Amazon trash"], ["album_only", "Only remove from albums"]]),
     _s("PRUNE_MODE", "delete", "Clean up in keep mode", "choice", "none",
@@ -673,7 +678,7 @@ class Scheduler:
 
     # requests (called from HTTP threads)
 
-    def request_now(self, dry_run, reason, download_only=False, resolve_only=False):
+    def request_now(self, dry_run, reason, download_only=False, resolve_only=False, repair=False):
         """Start a run as soon as possible. Returns 'queued' or 'busy'."""
         with self.cond:
             if self.stopping:
@@ -682,7 +687,7 @@ class Scheduler:
                 return "busy"
             now = self.clock()
             self.pending = {"dry_run": dry_run, "reason": reason, "not_before": now, "first": now,
-                            "download_only": download_only, "resolve_only": resolve_only}
+                            "download_only": download_only, "resolve_only": resolve_only, "repair": repair}
             self.cond.notify_all()
             return "queued"
 
@@ -746,6 +751,8 @@ class Scheduler:
             env["FORCE_DOWNLOAD_ONLY"] = "true"
         if job.get("resolve_only"):
             env["FORCE_RESOLVE_ONLY"] = "true"
+        if job.get("repair"):
+            env["FORCE_REPAIR"] = "true"
         started = self.clock()
         with self.cond:
             if self.stopping:
@@ -768,8 +775,9 @@ class Scheduler:
             self.runs_started += 1
             self.current = {"started": started, "reason": job["reason"], "dry_run": job["dry_run"],
                             "download_only": bool(job.get("download_only")),
-                            "resolve_only": bool(job.get("resolve_only")), "pid": proc.pid}
-        print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}{', resolve only' if job.get('resolve_only') else ''}): "
+                            "resolve_only": bool(job.get("resolve_only")), "repair": bool(job.get("repair")),
+                            "pid": proc.pid}
+        print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}{', resolve only' if job.get('resolve_only') else ''}{', re-upload missing' if job.get('repair') else ''}): "
               f"{_iso(started)} ===", flush=True)
         for line in proc.stdout:
             sys.stdout.write(line)
@@ -1483,7 +1491,7 @@ class Dashboard:
             "current_run": None if not running else {
                 "started_at": _iso(current["started"]), "trigger": current["reason"],
                 "dry_run": current["dry_run"], "download_only": bool(current.get("download_only")),
-                "resolve_only": bool(current.get("resolve_only")),
+                "resolve_only": bool(current.get("resolve_only")), "repair": bool(current.get("repair")),
                 "phase": phase, "progress": _clean_progress(progress),
                 # asked for on the dashboard / reached by the sync at a safe point
                 "pause_requested": bool(current.get("paused")),
@@ -1497,7 +1505,7 @@ class Dashboard:
             "pending": None if not pending else {
                 "trigger": pending["reason"], "dry_run": pending["dry_run"],
                 "download_only": bool(pending.get("download_only")),
-                "resolve_only": bool(pending.get("resolve_only")), "run_at": _iso(pending["not_before"]),
+                "resolve_only": bool(pending.get("resolve_only")), "repair": bool(pending.get("repair")), "run_at": _iso(pending["not_before"]),
             },
             "interval_hours": self.config.interval_hours,
             "upload_window": upload_window_state(self.config.window_spec, self.config.window_tz),
@@ -1531,7 +1539,8 @@ class Dashboard:
         if summary is not None:
             summary = {k: summary.get(k) for k in ("uploaded", "deleted", "skipped", "deferred", "errors",
                                                     "tracked", "delete_blocked", "downloaded", "download_bytes",
-                                                    "download_skipped", "download_errors", "conflicts", "conflicts_resolved") if k in summary}
+                                                    "download_skipped", "download_errors", "conflicts", "conflicts_resolved",
+                                                    "reuploaded_missing", "trashed_on_amazon") if k in summary}
             hints = file_status["summary"].get("delete_hints")
             if isinstance(hints, list):
                 summary["delete_hints"] = [str(h)[:500] for h in hints[:5]]
@@ -1542,7 +1551,7 @@ class Dashboard:
             "exit_code": code, "result": result, "result_text": text,
             "trigger": run.get("reason"), "dry_run": bool(run.get("dry_run")),
             "download_only": bool(run.get("download_only")),
-            "resolve_only": bool(run.get("resolve_only")), "summary": summary,
+            "resolve_only": bool(run.get("resolve_only")), "repair": bool(run.get("repair")), "summary": summary,
         }
 
     def metrics(self):
@@ -1829,7 +1838,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/amazon-rescan", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/amazon-rescan", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -1937,6 +1946,18 @@ class Handler(BaseHTTPRequestHandler):
             if result == "idle":
                 return self._json(HTTPStatus.CONFLICT, {"status": "idle", "error": "nothing is running"})
             return self._json(HTTPStatus.OK, {"status": result})
+        if path == "/api/repair":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            result = self.app.scheduler.request_now(False, "re-upload missing button", repair=True)
+            self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
+            if result == "queued":
+                return self._json(HTTPStatus.ACCEPTED, {"status": "queued"})
+            return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         if path == "/api/download":
             identity = self._require_auth()
             if identity is None:
