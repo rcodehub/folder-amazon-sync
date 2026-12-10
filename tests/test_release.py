@@ -61,7 +61,10 @@ class ReleaseCheckTest(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(release_check.main(["notes"]), 0)
-        self.assertIn("Folder-Amazon-Sync", out.getvalue())
+        notes = out.getvalue().strip()
+        self.assertTrue(notes)
+        self.assertEqual(notes, release_check.changelog_section(self.version))
+        self.assertNotIn("## [", notes)  # only this version's section
 
 
 class RepositoryNamingTest(unittest.TestCase):

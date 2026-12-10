@@ -15,6 +15,8 @@ Setup: set a dashboard password, start the container with DRY_RUN=true, open the
 Deleting: with the default SYNC_MODE=accumulate nothing is ever deleted from Amazon. With SYNC_MODE=mirror, files you delete locally are moved to the Amazon trash. Single photos are deleted with the default limits; for a whole folder or the last photos, the dashboard tells you which limit to raise (see the README section "Deleting from Amazon").[br][br]
 Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
   <Changes>
+### 0.3.1 (2026-12-09)
+- Documentation only: the README was checked against the program, corrected and shortened. No change to how the container works.
 ### 0.3.0 (2026-12-09)
 - New official name: Folder-Amazon-Sync. Template file is now my-Folder-Amazon-Sync.xml and the image tag is :latest.
 - Amazon sign-in is device login only: click "Sign in to Amazon" on the dashboard. The cookie settings (AP_SESSION_ID, AP_UBID_VALUE, AP_AT_VALUE) are removed and ignored.

@@ -10,6 +10,15 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.3.1] - 2026-12-09
+
+### Changed
+
+- README checked against the code and shortened by about half. Corrections: an existing
+  Amazon copy is adopted when Amazon reports the upload as a duplicate (it is not searched
+  for beforehand); the health check is never called for dry runs; about 30 camera RAW
+  formats are recognised, not just the ones that were listed.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed
