@@ -3503,9 +3503,14 @@ def fetch_preview(node_id: str, owner_id: str | None) -> tuple[str, bytes] | Non
         finally:
             if resp is not None:
                 resp.close()
-        kind = image_type(data[:16]) if data else None
+        if not data:
+            continue
+        kind = image_type(data[:16])
         if kind:
             return kind, data
+        if suffix.startswith("?download"):
+            # e.g. a camera RAW file: the dashboard looks for the picture inside it
+            return "application/octet-stream", data
     return None
 
 

@@ -28,6 +28,10 @@ history goes back to the original
 - **Previews on the Conflicts tab**: the folder's picture next to each photo, Amazon's on a click
   (both side by side for differences). Amazon pictures are fetched once with the sync's own
   sign-in and cached in `/data/previews`.
+- **HEIC and RAW previews in every browser.** HEIC photos are converted to a small picture by
+  libheif's `heif-thumbnailer` (the image now includes it and its HEVC decoder); camera RAW files
+  (CR2, NEF, ARW, DNG, RAF, ORF, RW2, CR3 and others) show the full-size JPEG preview the camera
+  stored inside them. Converted once, then kept with the other previews.
 
 ## [0.9.3] - 2026-12-10
 

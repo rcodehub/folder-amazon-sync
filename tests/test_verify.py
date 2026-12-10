@@ -130,11 +130,13 @@ class TestPreviewCommand(VerifyCase):
     def test_writes_pictures_and_none(self):
         out = self.state_dir / "previews"
         bogus = self.backend.add_remote("notes.jpg", b"not a picture")
-        code = self.run_sync_args(["preview", str(out), self.node, bogus, "../evil"])
+        code = self.run_sync_args(["preview", str(out), self.node, bogus, "missing1", "../evil"])
         self.assertEqual(code, folder_sync.EXIT_OK, self.output)
         raw = (out / f"{self.node}.img").read_bytes()
         self.assertEqual(raw, b"image/jpeg\n" + JPEG)
-        self.assertTrue((out / f"{bogus}.none").exists())
+        # not a picture itself (e.g. RAW): kept for the dashboard to look inside
+        self.assertEqual((out / f"{bogus}.img").read_bytes(), b"application/octet-stream\nnot a picture")
+        self.assertTrue((out / "missing1.none").exists())
         self.assertFalse(any("evil" in p.name for p in out.iterdir()))
         self.assertTrue(any("viewBox" in q for _, q in self.backend.redirections))
 

@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import stat
 import subprocess
@@ -1294,6 +1295,78 @@ class AmazonLogin:
 
 
 PREVIEW_LOCAL_MAX = 40 * 1024 * 1024
+PREVIEW_RAW_MAX = 150 * 1024 * 1024  # camera RAW files are read whole to find the picture inside
+PREVIEW_SIZE = 800  # pixels, for HEIC thumbnails
+BROWSER_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif")
+RAW_SUFFIXES = (".3fr", ".ari", ".arw", ".bay", ".cr2", ".cr3", ".crw", ".dcr", ".dng", ".erf", ".fff",
+                ".iiq", ".k25", ".kdc", ".mef", ".mos", ".mrw", ".nef", ".nrw", ".orf", ".pef", ".raf",
+                ".raw", ".rw2", ".rwl", ".sr2", ".srf", ".srw", ".x3f")
+
+
+def _jpeg_at(data, start):
+    """(start, end) of a JPEG a browser can show (baseline or progressive) beginning at `start`."""
+    if data[start:start + 3] != b"\xff\xd8\xff":
+        return None
+    p, n, sof = start + 2, len(data), False
+    while p + 4 <= n:
+        if data[p] != 0xFF:
+            return None
+        marker = data[p + 1]
+        if marker == 0xFF:
+            p += 1
+            continue
+        if 0xD0 <= marker <= 0xD7 or marker == 0x01:
+            p += 2
+            continue
+        length = int.from_bytes(data[p + 2:p + 4], "big")
+        if length < 2:
+            return None
+        if marker in (0xC0, 0xC1, 0xC2):
+            sof = True
+        elif marker in (0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            return None  # lossless or arithmetic coding (e.g. DNG raw data): browsers can't
+        if marker == 0xDA:
+            end = data.find(b"\xff\xd9", p + 2 + length)
+            return (start, end + 2) if sof and end > 0 else None
+        p += 2 + length
+    return None
+
+
+def embedded_jpeg(data, max_candidates=200):
+    """The largest browser-viewable JPEG inside a file, e.g. the preview a camera stores in
+    every RAW file (CR2, NEF, ARW, DNG, RAF, ORF, RW2, CR3 ...). None when there is none."""
+    best, pos, tried = None, 0, 0
+    while tried < max_candidates:
+        i = data.find(b"\xff\xd8\xff", pos)
+        if i < 0:
+            break
+        tried += 1
+        found = _jpeg_at(data, i)
+        if found:
+            if best is None or found[1] - found[0] > best[1] - best[0]:
+                best = found
+            pos = found[1]  # thumbnails inside this picture are smaller anyway
+        else:
+            pos = i + 3
+    return data[best[0]:best[1]] if best else None
+
+
+def heic_thumbnail(path, work_dir):
+    """PNG of a HEIC/HEIF picture made by libheif's heif-thumbnailer (in the image), or None."""
+    tool = shutil.which("heif-thumbnailer")
+    if not tool:
+        return None
+    out = Path(work_dir) / f".thumb-{secrets.token_hex(8)}.png"
+    try:
+        subprocess.run([tool, "-s", str(PREVIEW_SIZE), str(path), str(out)], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60, check=False)
+        data = out.read_bytes()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            out.unlink()
+    return data if image_type(data[:16]) == "image/png" else None
 PREVIEW_CACHE_FILES = 600  # Amazon previews kept in STATE_DIR/previews
 PREVIEW_NONE_TTL = 6 * 3600  # "no preview" answers are asked again after this long
 
@@ -1346,26 +1419,74 @@ class Previews:
             return None
         try:
             st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > PREVIEW_LOCAL_MAX:
+            raw = os.path.splitext(path)[1].lower() in RAW_SUFFIXES
+            if not stat.S_ISREG(st.st_mode) or st.st_size > (PREVIEW_RAW_MAX if raw else PREVIEW_LOCAL_MAX):
                 return None
             with open(path, "rb") as f:
-                data = f.read(PREVIEW_LOCAL_MAX + 1)
+                head = f.read(16)
+            kind = image_type(head)
+            if kind in BROWSER_TYPES:
+                with open(path, "rb") as f:
+                    return kind, f.read(PREVIEW_LOCAL_MAX + 1)
+            # HEIC or a RAW file: converted once, kept in the cache
+            key = hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode(), usedforsecurity=False).hexdigest()[:24]
+            name = f"local-{key}"
+            cached = self._read_cached(name)
+            if cached:
+                return cached
+            self._cache().mkdir(parents=True, exist_ok=True)
+            if kind == "image/heic":
+                found = ("image/png", heic_thumbnail(path, self._cache()))
+            else:
+                with open(path, "rb") as f:
+                    found = ("image/jpeg", embedded_jpeg(f.read(PREVIEW_RAW_MAX + 1)))
         except OSError:
             return None
-        kind = image_type(data[:16])
-        return (kind, data) if kind else None
+        if not found[1]:
+            return None
+        self._write_cached(name, *found)
+        self._prune()
+        return found
 
     def _cache(self):
         return Path(self.config.state_dir) / "previews"
 
-    def _read_cached(self, node):
+    def _write_cached(self, name, kind, data):
+        tmp = self._cache() / f".{name}.tmp"
+        tmp.write_bytes(kind.encode() + b"\n" + data)
+        os.replace(tmp, self._cache() / f"{name}.img")
+
+    def _read_cached(self, name):
+        """A cached picture a browser shows. Amazon files that aren't one yet (HEIC, RAW) are
+        converted here once and the cache entry replaced."""
+        path = self._cache() / f"{name}.img"
         try:
-            raw = (self._cache() / f"{node}.img").read_bytes()
+            raw = path.read_bytes()
         except OSError:
             return None
         kind, _, data = raw.partition(b"\n")
         kind = kind.decode("ascii", "replace")
-        return (kind, data) if kind.startswith("image/") and image_type(data[:16]) == kind else None
+        if kind in BROWSER_TYPES and image_type(data[:16]) == kind:
+            return kind, data
+        converted = None
+        try:
+            if image_type(data[:16]) == "image/heic":
+                src = self._cache() / f".{name}.heic"
+                src.write_bytes(data)
+                try:
+                    converted = ("image/png", heic_thumbnail(src, self._cache()))
+                finally:
+                    src.unlink(missing_ok=True)
+            else:
+                converted = ("image/jpeg", embedded_jpeg(data))
+            if converted[1]:
+                self._write_cached(name, *converted)
+                return converted
+            path.unlink(missing_ok=True)
+            (self._cache() / f"{name}.none").write_text("", encoding="utf-8")
+        except OSError:
+            pass
+        return None
 
     def _amazon(self, c):
         node = c.get("node")
