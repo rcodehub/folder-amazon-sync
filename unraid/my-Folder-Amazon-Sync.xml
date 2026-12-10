@@ -15,6 +15,8 @@ Setup: set the photos folder, start the container, open the WebUI and click "Sig
 Deleting: by default nothing is ever deleted from Amazon. Choose "Move them to the Amazon trash" on the Settings tab to mirror local deletions; the dashboard tells you which limit to raise for a whole folder or the last photos.[br][br]
 Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
   <Changes>
+### 0.7.1 (2026-12-10)
+- Fixed: downloads from Amazon failed with "download link answered HTTP 302". The photos that failed are downloaded on the next run.
 ### 0.7.0 (2026-12-09)
 - Two-way sync (Settings tab): photos on Amazon that were never in your folder are downloaded into it, in a folder named after their album, checked against Amazon's checksum and never overwriting anything.
 - Download from Amazon button for a one-off download.

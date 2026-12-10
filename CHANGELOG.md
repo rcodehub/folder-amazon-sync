@@ -10,6 +10,17 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.7.1] - 2026-12-10
+
+### Fixed
+
+- **Downloads from Amazon failed with "download link answered HTTP 302".** Amazon's download
+  link redirects once more, to the server that holds the file, and that second redirect was
+  refused. Redirects are now followed the way a browser does, up to 5 hops: https only, and
+  the Amazon session cookies go only to the Amazon site itself (amazon.<tld>), never to any
+  other host. Failed photos were not marked as done, so the next run downloads them.
+  Error messages now name the host that answered.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added

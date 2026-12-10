@@ -629,3 +629,41 @@ class TestWindowing(DownloadCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class TestDownloadRedirectChain(DownloadCase):
+    """Amazon's download link redirects again (to the host that has the file)."""
+
+    def headers_for(self, prefix):
+        return [{k.lower() for k in h} for u, h in self.backend.signed_requests if u.startswith(prefix)]
+
+    def test_second_redirect_is_followed_without_cookies(self):
+        self.backend.extra_hops = ["https://cdn.fake{path}"]
+        self.backend.add_remote("IMG_1.jpg", PHONE)
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual((self.src / "IMG_1.jpg").read_bytes(), PHONE)
+        for headers in self.headers_for("https://download.fake/") + self.headers_for("https://cdn.fake/"):
+            self.assertNotIn("cookie", headers)
+            self.assertNotIn("x-amzn-sessionid", headers)
+        self.assertEqual(len(self.headers_for("https://cdn.fake/")), 1)
+
+    def test_hop_back_to_the_amazon_site_gets_the_session(self):
+        self.backend.extra_hops = ["https://www.amazon.de/hop{path}"]
+        self.backend.add_remote("IMG_1.jpg", PHONE)
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertIn("cookie", self.headers_for("https://www.amazon.de/hop/")[0])
+        self.assertNotIn("cookie", self.headers_for("https://download.fake/")[0])
+
+    def test_non_https_hop_is_refused(self):
+        self.backend.extra_hops = ["http://cdn.fake{path}"]
+        self.backend.add_remote("IMG_1.jpg", PHONE)
+        self.assertEqual(self.sync(), folder_sync.EXIT_ERROR)
+        self.assertIn("non-https", self.output)
+        self.assertFalse((self.src / "IMG_1.jpg").exists())
+
+    def test_endless_redirects_give_up(self):
+        self.backend.extra_hops = ["https://download.fake{path}"] * 10
+        self.backend.add_remote("IMG_1.jpg", PHONE)
+        self.assertEqual(self.sync(), folder_sync.EXIT_ERROR)
+        self.assertIn("redirected more than 5 times", self.output)
+        self.assertEqual(list(self.src.glob(".*")), [])

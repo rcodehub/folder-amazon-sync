@@ -3020,7 +3020,7 @@ def _open_content_url(url: str):
                     raise AmazonError(e.code, "Amazon sent the download to a non-https address; refused") from None
                 if "/signin" in parts.path or parts.path.startswith("/ap/"):
                     raise AmazonAuthError(e.code, "redirected to the Amazon sign-in page") from None
-                return _open_signed_url(target)
+                return _follow_download(target)
             body = _error_body(e)
             if e.code in (401, 403) or 300 <= e.code < 400:
                 raise AmazonAuthError(e.code, body) from None
@@ -3035,13 +3035,45 @@ def _open_content_url(url: str):
         return resp  # 200: the content itself
 
 
-def _open_signed_url(url: str):
-    """The signed download link: no cookies, no authorization, only a User-Agent."""
-    headers = {"User-Agent": AP_HEADERS.get("User-Agent") or DEFAULT_USER_AGENT}
-    try:
-        return urlopen(Request(url, headers=headers), timeout=60)
-    except HTTPError as e:
-        raise AmazonError(e.code, f"download link answered HTTP {e.code}") from None
+DOWNLOAD_MAX_HOPS = 5
+
+
+def _amazon_site_host(host: str) -> bool:
+    """True for the Amazon site the session belongs to (amazon.<tld> and its subdomains)."""
+    site = f"amazon.{AMAZON_TLD}"
+    host = (host or "").lower().split(":")[0]
+    return host == site or host.endswith("." + site)
+
+
+def _follow_download(url: str):
+    """Follow the download link's redirects like a browser would, at most DOWNLOAD_MAX_HOPS.
+
+    Amazon's link usually redirects again (to the storage or CDN host that serves the file).
+    Every hop must be https. The Amazon session (cookies) is sent only to the Amazon site
+    itself (amazon.<tld>), never to any other host; elsewhere only a User-Agent goes along,
+    as the signed address carries its own authorisation.
+    """
+    user_agent = AP_HEADERS.get("User-Agent") or DEFAULT_USER_AGENT
+    for _hop in range(DOWNLOAD_MAX_HOPS + 1):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.netloc:
+            raise AmazonError(200, f"the download went to a non-https address ({parts.scheme}://{parts.netloc}); refused")
+        on_site = _amazon_site_host(parts.hostname or "")
+        if on_site and ("/signin" in parts.path or parts.path.startswith("/ap/")):
+            raise AmazonAuthError(302, "redirected to the Amazon sign-in page")
+        headers = dict(AP_HEADERS) if on_site else {"User-Agent": user_agent}
+        try:
+            return urlopen(Request(url, headers=headers), timeout=60)
+        except HTTPError as e:
+            location = e.headers.get("Location") if e.headers else None
+            if e.code in (301, 302, 303, 307, 308) and location:
+                url = urljoin(url, location)
+                continue
+            raise AmazonError(e.code, f"the download server {parts.hostname} answered HTTP {e.code}") from None
+    raise AmazonError(310, f"the download was redirected more than {DOWNLOAD_MAX_HOPS} times; giving up")
+
+
+_open_signed_url = _follow_download  # name used by the tests and older code
 
 
 def _stream_response(resp, tmp: Path) -> tuple[int, str]:

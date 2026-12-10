@@ -103,7 +103,8 @@ class AmazonBackend:
         self.signed = {}  # signed URL -> node id (downloads)
         self.signed_requests = []  # (url, headers) of every signed-URL request
         self.redirect_to = None  # override the Location of contentRedirection
-        self.serve_inline = False  # answer contentRedirection with the content itself (200)
+        self.serve_inline = False
+        self.extra_hops = []  # further redirects of the download link, e.g. "https://cdn.fake{path}"  # answer contentRedirection with the content itself (200)
         self.corrupt = set()  # node ids whose served content is altered
 
     def __call__(self, req, timeout=None):
@@ -174,7 +175,14 @@ class AmazonBackend:
                 raise HTTPError(url, status, "scripted", headers or {}, io.BytesIO(b"{}"))
         if self.amazon_status:
             raise HTTPError(url, self.amazon_status, "err", {}, io.BytesIO(b'{"message":"denied"}'))
-        if url.startswith("https://download.fake/"):
+        if url.startswith("https://download.fake/") and self.extra_hops:
+            # like the real service: the download link redirects on to the host with the file
+            self.signed_requests.append((url, dict(req.header_items())))
+            hop = self.extra_hops.pop(0)
+            target = hop.replace("{path}", urlsplit(url).path + "?" + urlsplit(url).query)
+            self.signed[target] = self.signed[url]
+            raise HTTPError(url, 302, "Found", {"Location": target}, io.BytesIO(b""))
+        if url.startswith(("https://download.fake/", "https://cdn.fake/", "https://www.amazon.de/hop/")):
             return self.signed_download(req, url)
         if url.startswith(CONTENT):
             return self.upload(req, data)
