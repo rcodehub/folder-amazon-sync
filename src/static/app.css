@@ -226,3 +226,16 @@ main {
 .link-button:focus-visible { outline: 2px solid var(--ui-ring-border); outline-offset: 2px; }
 .link-button[aria-disabled="true"] { color: var(--ui-muted-foreground); pointer-events: none; }
 .dialog-buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: calc(var(--ui-spacing) * 2); }
+
+/* Version and update notice in the header */
+.version { font-size: 0.875rem; font-weight: 400; margin-left: calc(var(--ui-spacing) * 1); }
+.update-line { margin: calc(var(--ui-spacing) * 1) 0 0; display: flex; flex-wrap: wrap; gap: calc(var(--ui-spacing) * 2); align-items: baseline; }
+.update-line a { color: var(--ui-foreground); font-weight: 600; }
+
+/* Held-back deletions: what to change */
+.held-back { margin-top: calc(var(--ui-spacing) * 3); padding: calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--ui-border); border-left: 3px solid var(--ui-destructive);
+  border-radius: var(--ui-radius); background: var(--ui-muted); }
+.held-back-title { margin: 0 0 calc(var(--ui-spacing) * 1); font-weight: 600; }
+.held-back ul { margin: 0 0 calc(var(--ui-spacing) * 2); padding-left: 1.25em; }
+.held-back li + li { margin-top: calc(var(--ui-spacing) * 1); }

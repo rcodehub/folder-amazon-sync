@@ -1,4 +1,4 @@
-# Dashboard: process model, API and status file
+# Folder-Amazon-Sync dashboard: process model, API and status file
 
 ## Process model
 
@@ -73,13 +73,16 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "pid": 42,
   "started_at": "2026-12-07T20:14:30.000000+00:00",
   "finished_at": null,           // set when state is "finished"
-  "exit_code": null,             // 0 ok, 1 errors, 2 deletions held back, 3 Amazon auth
+  "exit_code": null,             // 0 ok, 1 errors, 2 deletions held back, 3 not signed in / sign-in removed
+  "app_version": "0.3.0",
   "dry_run": false,
   "sync_mode": "accumulate",
   "progress": {"done": 12, "total": 340, "uploaded": 11, "skipped": 0, "errors": 1},
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
-    "tracked": 18342, "delete_blocked": false, "source_complete": true
+    "tracked": 18342, "delete_blocked": false, "source_complete": true,
+    "kept_on_amazon": 0,         // accumulate mode: files deleted locally but kept on Amazon
+    "delete_hints": []           // when deletions were held back: what to change, in plain words
   },
   "storage": {                   // as reported by Amazon (account/usage)
     "photo": {"count": 18342, "bytes": 61234567890},
@@ -110,9 +113,23 @@ the dashboard shows the `Error:` line from the sync's output instead.
   "actions_enabled": true,
   "webhook": {"enabled": true, "problem": null, "debounce_seconds": 90},
   "metrics_enabled": false,
-  "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}]
+  "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}],
+  "amazon_login": {"active": true, "valid": true, "device_name": "…", "registered_at": "…", "marketplace": "amazon.com", "pending": false},
+  "version": {"current": "0.3.0", "latest": "0.3.0", "update_available": false,
+              "url": "https://github.com/rcodehub/folder-amazon-sync/releases/tag/v0.3.0",
+              "checked_at": "…", "check_enabled": true, "check_failed": false}
 }
 ```
+
+`last_run.summary.delete_hints` (at most 5) is shown on the page under "Deletions were held
+back".
+
+`version.current` is read from the `VERSION` file in the image. With `VERSION_CHECK=true`
+(the default) a background thread asks the GitHub API for the latest release of
+`rcodehub/folder-amazon-sync` once at start-up and then every 12 hours (anonymous request,
+nothing is sent besides a `User-Agent`); failures are retried at the next check. The link
+only ever points to `https://github.com/`. Nothing is installed automatically: update the
+container (Unraid: Docker tab, "apply update").
 
 `result` is one of `ok`, `error`, `blocked`, `auth`, `stopped`, `interrupted`, `unknown`.
 `trigger` is `schedule`, `webhook`, `sync button`, `dry run button` or `earlier` (a run

@@ -86,23 +86,36 @@ function renderAmazonLogin(s) {
   } else if (info.active) {
     rows.push(["Signed in with", "Device login (file unreadable)"]);
   } else {
-    rows.push(["Signed in with", "Browser cookies"]);
+    rows.push(["Signed in with", "Not signed in"]);
   }
   if (info.marketplace) rows.push(["Marketplace", `amazon.${info.marketplace}`]);
   setFacts($("amazon-facts"), rows);
   const hint = !s.actions_enabled
     ? "Set DASHBOARD_PASSWORD to sign in to Amazon from here."
     : info.active
-      ? "Cookies are fetched fresh before every run. Sign in again to replace this device."
-      : "Browser cookies expire after days or weeks. Sign in once to stop copying them.";
+      ? "A fresh Amazon session is fetched before every run. Sign in again to replace this device."
+      : "Nothing is synced until you sign in to Amazon once.";
   $("amazon-hint").textContent = hint;
   $("login-trigger-button").textContent = info.active ? "Sign in again" : "Sign in to Amazon";
   setDisabled($("login-trigger"), !s.actions_enabled || !dialogsReady);
   $("remove-trigger").hidden = !(info.active && s.actions_enabled && dialogsReady);
 }
 
+function renderVersion(s) {
+  const v = s.version || {};
+  $("app-version").textContent = v.current ? `v${v.current}` : "";
+  const update = Boolean(v.update_available && v.latest);
+  $("update-line").hidden = !update;
+  if (update) {
+    const link = $("update-link");
+    link.textContent = `Update available: v${v.latest} (what's new)`;
+    link.href = /^https:\/\/github\.com\//.test(v.url || "") ? v.url : "https://github.com/rcodehub/folder-amazon-sync/releases";
+  }
+}
+
 function render(s) {
   $("conn-error").hidden = true;
+  renderVersion(s);
   renderAmazonLogin(s);
   const actions = s.actions_enabled;
   $("readonly-note").hidden = actions;
@@ -146,6 +159,13 @@ function render(s) {
     el.textContent = num(summary[key]);
     el.parentElement.toggleAttribute("data-alert", key === "errors" && summary.errors > 0);
   }
+  const hints = Array.isArray(summary.delete_hints) ? summary.delete_hints : [];
+  $("held-back").hidden = !hints.length;
+  $("held-back-list").replaceChildren(...hints.map((h) => {
+    const li = document.createElement("li");
+    li.textContent = h;
+    return li;
+  }));
   const resultLine = $("result-line");
   if (s.running) {
     resultLine.dataset.result = "running";
@@ -358,10 +378,10 @@ Promise.all(["ui-alert-dialog", "ui-alert-dialog-close"].map((tag) => customElem
 async function removeAmazonLogin() {
   const { res, body } = await postJSON("/api/amazon-login/remove");
   if (!res.ok) {
-    notify("Could not remove the device login", body.error || `HTTP ${res.status}`, "error");
+    notify("Could not sign out of Amazon", body.error || `HTTP ${res.status}`, "error");
     throw new Error(body.error || "failed");
   }
-  notify(body.status === "ok" ? "Device login removed" : "Device login removed here", body.message,
+  notify(body.status === "ok" ? "Signed out of Amazon" : "Signed out here", body.message,
     body.status === "ok" ? "success" : "warning");
   refresh();
 }

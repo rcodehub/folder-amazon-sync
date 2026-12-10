@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Local web dashboard and scheduler for folder-amazon-sync.
+Local web dashboard and scheduler for Folder-Amazon-Sync.
 
 Runs `folder_sync.py` as a subprocess every SYNC_INTERVAL_HOURS (and on demand),
 never two at once, and serves a small dashboard plus a JSON API from the same
@@ -29,6 +29,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 APP_DIR = Path(__file__).resolve().parent
@@ -47,6 +48,11 @@ LOGIN_WINDOW = 300  # ... within this many seconds
 STOP_GRACE = 8  # seconds a sync gets to exit after SIGTERM (docker stop waits 10 s)
 LOG_FILE_NAME = "folder-sync.log"
 STATUS_FILE_NAME = "status.json"
+APP_NAME = "Folder-Amazon-Sync"
+# Newest published release, checked every 12 h (VERSION_CHECK=false turns it off)
+LATEST_RELEASE_URL = "https://api.github.com/repos/rcodehub/folder-amazon-sync/releases/latest"
+RELEASES_PAGE = "https://github.com/rcodehub/folder-amazon-sync/releases"
+VERSION_CHECK_INTERVAL = 12 * 3600
 SYNC_MODULE = "folder_sync"  # its device-login steps power the "Sign in to Amazon" dialog
 LOGIN_TTL = 15 * 60  # a started Amazon sign-in can be finished for this long
 MAX_LOGIN_ADDRESS = 8192  # the pasted maplanding address
@@ -55,15 +61,13 @@ COOKIE_NAME = "fas_session"
 EXIT_MEANINGS = {
     0: ("ok", "Success"),
     1: ("error", "Finished with errors (config, unreadable folder, or failed uploads). See the log."),
-    2: ("blocked", "Planned deletions were held back (deletion brake or incomplete folder scan)."),
-    3: ("auth", "Amazon rejected the sign-in: cookies expired or device login removed."),
+    2: ("blocked", "Synced, but some deletions were held back (see below)."),
+    3: ("auth", 'Not signed in to Amazon, or the sign-in was removed. Use "Sign in to Amazon".'),
 }
 
 # Variables whose values must never leave this process (checked in every response).
-SECRET_VARS = (
-    "AP_SESSION_ID", "AP_UBID_VALUE", "AP_AT_VALUE",
-    "HEALTHCHECK_URL", "DASHBOARD_PASSWORD", "WEBHOOK_SECRET",
-)
+SECRET_VARS = ("HEALTHCHECK_URL", "DASHBOARD_PASSWORD", "WEBHOOK_SECRET")
+DEVICE_FILE_NAME = "amazon_device.json"  # the Amazon sign-in; its token and cookies are masked too
 # Removed from the environment of the sync subprocess (it does not need them).
 DASHBOARD_ONLY_VARS = ("DASHBOARD_PASSWORD", "DASHBOARD_PASSWORD_FILE", "WEBHOOK_SECRET", "WEBHOOK_SECRET_FILE")
 
@@ -76,7 +80,7 @@ SHOWN_SETTINGS = (
     ("MAX_FILE_MB", "2048"), ("SKIP_RAW", "false"), ("EXCLUDE_PATTERNS", ""),
     ("MIN_FILE_AGE_SECONDS", "120"), ("UPLOAD_WORKERS", "1"), ("MAX_UPLOAD_KBPS", ""),
     ("VIDEO_USAGE_LIMIT_GB", ""), ("TRANSFER_WINDOW", ""),
-    ("TRANSFER_TIMEZONE", ""), ("MAX_DELETE_COUNT", "50"), ("MAX_DELETE_FRACTION", "0.2"),
+    ("TRANSFER_TIMEZONE", ""), ("MAX_DELETE_COUNT", "50"), ("MAX_DELETE_FRACTION", "0.2"), ("ALLOW_EMPTY_FOLDER", "false"),
     ("AMAZON_MAX_RETRIES", "3"), ("SYNC_INTERVAL_HOURS", "6"),
 )
 
@@ -176,6 +180,7 @@ class Config:
             raise ConfigError(f"WEBHOOK_DEBOUNCE_SECONDS must be a whole number from 0 to {WEBHOOK_MAX_DELAY}")
         self.debounce = int(debounce)
         self.metrics = _env_bool("METRICS", environ=self.environ)
+        self.version_check = _env_bool("VERSION_CHECK", True, environ=self.environ)
         self.state_dir = Path(self._get("STATE_DIR", "/data"))
         self.tld = (self._get("AP_TLD", "de") or "de").strip()
         self.user_agent = self._get("AP_USER_AGENT") or None
@@ -226,13 +231,43 @@ def upload_window_state(spec, tz_name, now=None):
             "window": f"{h1:02d}:{m1:02d}-{h2:02d}:{m2:02d}", "timezone": tz.key}
 
 
+class _DeviceSecrets:
+    """The device login's refresh token and saved cookies, re-read when the file changes."""
+
+    def __init__(self, state_dir):
+        self.path = Path(state_dir) / DEVICE_FILE_NAME
+        self.stamp = None
+        self.values = []
+
+    def __call__(self):
+        try:
+            st = self.path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self.stamp, self.values = None, []
+            return self.values
+        if stamp != self.stamp:
+            self.stamp = stamp
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                found = [data.get("refresh_token")] + list((data.get("base_cookies") or {}).values())
+                self.values = [v for v in found if isinstance(v, str) and len(v) >= 6]
+            except (OSError, ValueError, AttributeError):
+                self.values = []
+        return self.values
+
+
 class Redactor:
-    def __init__(self, values):
+    def __init__(self, values, extra=None):
         # longest first so a secret that contains another is masked whole
         self.values = sorted(values, key=len, reverse=True)
+        self.extra = extra  # callable returning secrets that can change (the device login)
 
     def __call__(self, text):
-        for value in self.values:
+        values = self.values
+        if self.extra is not None:
+            values = sorted(set(values) | set(self.extra()), key=len, reverse=True)
+        for value in values:
             if value in text:
                 text = text.replace(value, "***")
         for pattern in _REDACT_PATTERNS:
@@ -254,7 +289,7 @@ class Scheduler:
         self.env = dict(os.environ if env is None else env)
         for name in DASHBOARD_ONLY_VARS:
             self.env.pop(name, None)
-        self.redact = Redactor(config.secrets)
+        self.redact = Redactor(config.secrets, _DeviceSecrets(config.state_dir))
         self.cond = threading.Condition()
         self.proc = None
         self.current = None  # dict for the running sync
@@ -452,6 +487,84 @@ def _fmt_bytes(n):
 # The app (state shared by all request handlers)
 
 
+def read_version():
+    """The running release (VERSION file next to the code in the image, repo root otherwise)."""
+    for candidate in (APP_DIR / "VERSION", APP_DIR.parent / "VERSION"):
+        try:
+            return candidate.read_text(encoding="utf-8").strip() or "unknown"
+        except OSError:
+            continue
+    return "unknown"
+
+
+def _version_tuple(text):
+    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(text or "").strip())
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+class VersionCheck:
+    """Looks up the newest GitHub release in the background; never blocks a request."""
+
+    def __init__(self, current, enabled=True, fetch=None, clock=time.time):
+        self.current = current
+        self.enabled = enabled
+        self.fetch = fetch or self._fetch
+        self.clock = clock
+        self.latest = None
+        self.url = RELEASES_PAGE
+        self.checked_at = None
+        self.failed = False
+        self.stop = threading.Event()
+
+    @staticmethod
+    def _fetch():
+        req = Request(LATEST_RELEASE_URL, headers={
+            "Accept": "application/vnd.github+json", "User-Agent": f"{APP_NAME}-dashboard"})
+        with urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read(256 * 1024))
+
+    def check(self):
+        try:
+            data = self.fetch()
+            tag = str(data.get("tag_name") or "")
+            if _version_tuple(tag) is None:
+                raise ValueError("no version tag")
+            self.latest = tag.lstrip("v")
+            url = str(data.get("html_url") or "")
+            self.url = url if url.startswith("https://github.com/") else RELEASES_PAGE
+            self.failed = False
+        except Exception:  # noqa: BLE001 - offline or rate-limited: try again later
+            self.failed = True
+        self.checked_at = self.clock()
+
+    def loop(self):
+        while not self.stop.is_set():
+            self.check()
+            self.stop.wait(VERSION_CHECK_INTERVAL)
+
+    def start(self):
+        if self.enabled:
+            threading.Thread(target=self.loop, name="version-check", daemon=True).start()
+
+    def status(self):
+        now, new = _version_tuple(self.current), _version_tuple(self.latest)
+        return {
+            "current": self.current,
+            "latest": self.latest,
+            "update_available": bool(now and new and new > now),
+            "url": self.url,
+            "checked_at": _ts_epoch(self.checked_at),
+            "check_enabled": self.enabled,
+            "check_failed": self.failed,
+        }
+
+
+def _ts_epoch(value):
+    if value is None:
+        return None
+    return datetime.fromtimestamp(value, timezone.utc).replace(microsecond=0).isoformat()
+
+
 class AmazonLogin:
     """Device login from the browser: start → (user signs in at Amazon) → finish, or remove.
 
@@ -535,7 +648,7 @@ class Dashboard:
     def __init__(self, config, scheduler):
         self.config = config
         self.scheduler = scheduler
-        self.redact = Redactor(config.secrets)
+        self.redact = Redactor(config.secrets, _DeviceSecrets(config.state_dir))
         self.key = secrets.token_bytes(32)  # per process: sessions end on restart
         self.sessions = {}  # sid -> expiry
         self.failures = {}  # client address -> deque of failure times
@@ -543,6 +656,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.static = self._index_static()
         self.amazon_login = AmazonLogin(config)
+        self.version = VersionCheck(read_version(), config.version_check)
 
     @property
     def auth_enabled(self):
@@ -665,6 +779,7 @@ class Dashboard:
                         "debounce_seconds": self.config.debounce},
             "metrics_enabled": self.config.metrics,
             "amazon_login": self.amazon_login.status(),
+            "version": self.version.status(),
             "recent_errors": errors,
         }
         if include_log:
@@ -686,6 +801,9 @@ class Dashboard:
         if summary is not None:
             summary = {k: summary.get(k) for k in ("uploaded", "deleted", "skipped", "deferred", "errors",
                                                     "tracked", "delete_blocked") if k in summary}
+            hints = file_status["summary"].get("delete_hints")
+            if isinstance(hints, list):
+                summary["delete_hints"] = [str(h)[:500] for h in hints[:5]]
         started, finished = run.get("started"), run.get("finished")
         return {
             "started_at": _iso(started), "finished_at": _iso(finished),
@@ -781,7 +899,7 @@ CONTENT_TYPES = {
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "folder-amazon-sync"
+    server_version = "Folder-Amazon-Sync"
     protocol_version = "HTTP/1.1"
     timeout = 20  # seconds per socket operation: slow clients cannot hold a thread forever
 
@@ -894,7 +1012,7 @@ class Handler(BaseHTTPRequestHandler):
             self._redirect("/login")
         else:
             self._error(HTTPStatus.UNAUTHORIZED, "authentication required",
-                        {"WWW-Authenticate": 'Basic realm="folder-amazon-sync", charset="UTF-8"'})
+                        {"WWW-Authenticate": 'Basic realm="Folder-Amazon-Sync", charset="UTF-8"'})
         return None
 
     def _same_origin(self):
@@ -1216,10 +1334,11 @@ def main():
     signal.signal(signal.SIGINT, on_signal)
 
     threading.Thread(target=server.serve_forever, name="http", daemon=True).start()
+    app.version.start()
     sched_thread = threading.Thread(target=scheduler.loop, name="scheduler", daemon=True)
     sched_thread.start()
     mode = "password required" if app.auth_enabled else "read-only, no password set"
-    print(f"Folder -> Amazon Photos sync starting. Interval: every {config.interval_hours}h. "
+    print(f"{APP_NAME} {app.version.current} starting. Interval: every {config.interval_hours}h. "
           f"Dashboard on port {config.port} ({mode}); webhook trigger "
           f"{'enabled' if config.webhook_secret else 'disabled'}.", flush=True)
 

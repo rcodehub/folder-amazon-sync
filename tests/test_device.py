@@ -9,90 +9,16 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from amazon_fake import SECRETS, AmazonBackend, FakeResponse, FolderTestCase  # noqa: E402
+from amazon_fake import ACCESS, CODE, REFRESH, AmazonBackend, FolderTestCase  # noqa: E402
 import folder_sync  # noqa: E402
 
-REFRESH = "Atnr|refresh-secret-777"
-ACCESS = "Atna|access-secret-888"
-CODE = "ANcodeSecret999xyz"
-
-
-def cookie_list(**values):
-    return [{"Name": k.replace("_", "-"), "Value": v, "Path": "/", "Secure": "true"}
-            for k, v in values.items()]
-
-
-class IdentityBackend(AmazonBackend):
-    """Backend plus Amazon's identity endpoints (register, exchange, token, deregister)."""
-
-    def __init__(self):
-        super().__init__()
-        self.exchange_status = None
-        self.register_status = None
-        self.drive_rejects = False
-        self.deregistered = []
-        self.headers = []  # (url, headers) of every request
-        self.exchanges = 0
-
-    def __call__(self, req, timeout=None):
-        url = req.full_url
-        self.headers.append((url, dict(req.header_items())))
-        data = req.data
-        if url.startswith("https://api.amazon.de/auth/register"):
-            body = json.loads(data)
-            self.register_body = body
-            if self.register_status:
-                raise HTTPError(url, self.register_status, "bad", {}, io.BytesIO(json.dumps(
-                    {"response": {"error": {"code": "InvalidValue", "message": "code expired"}}}).encode()))
-            return FakeResponse({"response": {"success": {
-                "tokens": {
-                    "bearer": {"access_token": ACCESS, "refresh_token": REFRESH, "expires_in": "3600"},
-                    "website_cookies": cookie_list(session_id="262-5555555-6666666",
-                                                   ubid_acbde="ubid-from-registration",
-                                                   at_acbde="Atza|at-from-registration"),
-                },
-                "extensions": {"device_info": {"device_name": "Tobias' Audible for iPhone"}},
-            }}})
-        if url == "https://www.amazon.de/ap/exchangetoken/cookies":
-            self.exchanges += 1
-            form = parse_qs(data.decode())
-            self.exchange_form = form
-            if self.exchange_status:
-                raise HTTPError(url, self.exchange_status, "bad", {}, io.BytesIO(json.dumps(
-                    {"response": {"error": {"code": "InvalidToken", "message": "token revoked"}}}).encode()))
-            assert form["source_token"] == [REFRESH]
-            return FakeResponse({"response": {"tokens": {"cookies": {".amazon.de": cookie_list(
-                at_acbde=f"Atza|fresh-at-{self.exchanges}",
-                x_acbde='"fresh-x-secret"',
-                sess_at_acbde='"fresh-sess-at"',
-                session_token="fresh-session-token",
-                ubid_acbde="ubid-fresh",
-            )}}}})
-        if url == "https://api.amazon.de/auth/token":
-            return FakeResponse({"access_token": ACCESS, "token_type": "bearer", "expires_in": 3600})
-        if url == "https://api.amazon.de/auth/deregister":
-            self.deregistered.append(dict(req.header_items()).get("Authorization"))
-            return FakeResponse({"response": {"success": {}}})
-        if self.drive_rejects and url.startswith("https://www.amazon.de/drive/"):
-            raise HTTPError(url, 401, "no", {}, io.BytesIO(b'{"message":"Unauthorized"}'))
-        return super().__call__(req, timeout)
-
-    def drive_headers(self):
-        return [h for u, h in self.headers if u.startswith("https://www.amazon.de/drive/")]
-
-
-def device_file_data(**overrides):
-    data = {"version": 1, "tld": "de", "device_serial": "ABC", "device_name": "Tobias' Audible for iPhone",
-            "registered_at": "2026-11-03T12:00:00+00:00", "refresh_token": REFRESH,
-            "base_cookies": {"session-id": "262-5555555-6666666"}}
-    data.update(overrides)
-    return data
+# The simulated Amazon (amazon_fake.AmazonBackend) includes the identity endpoints.
+IdentityBackend = AmazonBackend
 
 
 class TestLoginUrl(unittest.TestCase):
@@ -136,12 +62,7 @@ class DeviceTestCase(FolderTestCase):
     def setUp(self):
         super().setUp()
         self.backend = IdentityBackend()
-        # device mode needs no cookie secrets
-        self.env = {k: v for k, v in self.env.items() if not k.startswith("AP_") or k == "AP_ALBUM_NAME"}
-        self.device_file = self.state_dir / "amazon_device.json"
-
-    def write_device(self, **overrides):
-        self.device_file.write_text(json.dumps(device_file_data(**overrides)))
+        self.device_file.unlink()  # each test signs in (or not) itself
 
     def run_cli(self, command, pasted=""):
         with patch.dict(os.environ, self.env, clear=True), \
@@ -182,20 +103,13 @@ class TestDeviceSync(DeviceTestCase):
         self.assertIn("fresh cookies from the device login", self.output)
         self.assert_no_secrets_in_output()
 
-    def test_device_file_wins_over_cookie_secrets(self):
-        self.write_device()
-        self.env.update(SECRETS)
-        self.put("a.jpg")
-        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
-        self.assertNotIn(SECRETS["AP_AT_VALUE"], self.backend.drive_headers()[0]["Cookie"])
-
     def test_revoked_device_is_auth_error(self):
         self.write_device()
         self.put("a.jpg")
         self.backend.exchange_status = 400
         self.assertEqual(self.run_sync(), folder_sync.EXIT_AUTH)
-        self.assertIn("device login expired or removed", self.output)
-        self.assertIn("amazon-login", self.output)
+        self.assertIn("the sign-in expired or the device was removed", self.output)
+        self.assertIn("Sign in to Amazon", self.output)
         self.assertIn("token revoked", self.output)
         self.assertEqual(self.backend.amazon_writes(), [])
         self.assert_no_secrets_in_output()
@@ -214,9 +128,25 @@ class TestDeviceSync(DeviceTestCase):
         self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
         self.assertIn("amazon-login", self.output)
 
-    def test_without_device_file_cookie_secrets_are_required(self):
-        self.assertEqual(self.run_sync(), folder_sync.EXIT_ERROR)
-        self.assertIn("AP_SESSION_ID", self.output)
+    def test_not_signed_in(self):
+        self.put("a.jpg")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_AUTH)
+        self.assertIn("Not signed in to Amazon yet", self.output)
+        self.assertIn("Sign in to Amazon", self.output)
+        self.assertEqual(self.backend.calls, [])  # no Amazon request at all
+        status = json.loads((self.state_dir / "status.json").read_text())
+        self.assertEqual(status["exit_code"], folder_sync.EXIT_AUTH)
+        self.assertTrue(status["summary"]["not_signed_in"])
+
+    def test_cookie_settings_are_ignored(self):
+        self.env.update({"AP_SESSION_ID": "262-1", "AP_UBID_VALUE": "u", "AP_AT_VALUE": "Atza|x"})
+        self.put("a.jpg")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_AUTH)
+        self.assertIn("Not signed in", self.output)
+
+    def test_unsupported_marketplace(self):
+        self.assertEqual(self.run_sync(AP_TLD="com.mx"), folder_sync.EXIT_ERROR)
+        self.assertIn("AP_TLD must be one of", self.output)
 
 
 class TestLoginCommand(DeviceTestCase):

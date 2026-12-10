@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_dashboard import COOKIE_AT, DashboardCase  # noqa: E402
+from test_dashboard import DEVICE_TOKEN, DashboardCase  # noqa: E402
 from test_device import ACCESS, CODE, REFRESH, IdentityBackend  # noqa: E402
 import folder_sync  # noqa: E402
 
@@ -20,6 +20,7 @@ class LoginCase(DashboardCase):
 
     def setUp(self):
         super().setUp()
+        (self.state / "amazon_device.json").unlink()  # start without an Amazon sign-in
         self.backend = IdentityBackend()
         p = patch("folder_sync.urlopen", self.backend)
         p.start()
@@ -71,7 +72,7 @@ class TestSignIn(LoginCase):
         everything = json.dumps(body)
         for path in ("/api/status", "/api/status?log=1", "/"):
             everything += self.request("GET", path, self.cookie)[2].decode()
-        for secret in (REFRESH, ACCESS, CODE, COOKIE_AT, "code_verifier"):
+        for secret in (REFRESH, ACCESS, CODE, DEVICE_TOKEN, "code_verifier"):
             self.assertNotIn(secret, everything)
 
     def test_finish_without_start(self):
@@ -154,6 +155,10 @@ class TestSignInProtection(LoginCase):
 
 class TestSignInReadOnly(DashboardCase):
     password = None
+
+    def setUp(self):
+        super().setUp()
+        (self.state / "amazon_device.json").unlink()
 
     def test_disabled_without_password(self):
         status, _, data = self.request("POST", "/api/amazon-login/start", {}, {})

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Folder → Amazon Photos sync.
+Folder-Amazon-Sync: back up a local folder to Amazon Photos.
 
 Backs up photos (and optionally videos) from a local folder to Amazon Photos
 using the (unofficial) Amazon Drive v1 API directly. Zero external
@@ -25,8 +25,8 @@ Features:
   - Deduplication: upload conflicts are resolved by MD5 so existing Amazon
     nodes are adopted, not duplicated
   - Region aware: amazon.de by default, any TLD via AP_TLD
-  - Device login (optional): register once as a device of the Amazon account and
-    get fresh cookies before every run, instead of copying browser cookies
+  - Amazon sign-in: register once as a device of the Amazon account (dashboard
+    "Sign in to Amazon"); fresh cookies are fetched before every run
 """
 
 import base64
@@ -57,6 +57,22 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.request import HTTPRedirectHandler, Request, build_opener, install_opener, urlopen
 
 # Constants
+
+APP_NAME = "Folder-Amazon-Sync"
+
+
+def read_version() -> str:
+    """The release in the VERSION file (/app/VERSION in the image, the repo root otherwise)."""
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "VERSION", here.parent / "VERSION"):
+        try:
+            return candidate.read_text(encoding="utf-8").strip() or "unknown"
+        except OSError:
+            continue
+    return "unknown"
+
+
+__version__ = read_version()
 
 AMAZON_BASE_PARAMS = "asset=ALL&tempLink=false&resourceVersion=V2&ContentType=JSON"
 DEFAULT_USER_AGENT = (
@@ -151,7 +167,7 @@ STATE_DIR: Path = Path("/data")
 STATE_FILE: Path = Path("/data/state.json")
 AMAZON_TLD: str = "de"
 DEVICE_FILE: Path = Path("/data/amazon_device.json")
-AUTH_MODE: str = "cookies"  # "cookies" (copied from the browser) or "device" (device login)
+AUTH_MODE: str = "none"  # "device" once the device login exists (dashboard: Sign in to Amazon)
 SKIP_RAW: bool = False
 TRANSFER_WINDOW: tuple[int, int] | None = None  # (start, end) in minutes after local midnight
 TRANSFER_TZ: ZoneInfo | None = None
@@ -160,6 +176,8 @@ AP_PARENT_FOLDER: str = ""  # upload into this folder under the Amazon root inst
 MAX_UPLOAD_BYTES_PER_SEC: float = 0  # 0 = unlimited
 VIDEO_USAGE_LIMIT_BYTES: int = 0  # 0 = no video budget
 UPLOAD_WORKERS: int = 1
+ALLOW_EMPTY_FOLDER: bool = False  # allow deleting the last file(s): an empty folder is really empty
+DELETE_HINTS: list[str] = []  # this run: what to change to let held-back deletions through
 
 # Values that must never show up in logs (see _RedactingFormatter)
 _SECRETS: set[str] = set()
@@ -188,8 +206,12 @@ class AmazonError(Exception):
         super().__init__(f"HTTP {code}: {body[:200]}")
 
 
+class NotSignedIn(Exception):
+    """No device login yet: nothing can be synced until the user signs in to Amazon."""
+
+
 class AmazonAuthError(AmazonError):
-    """401/403 from Amazon - cookies expired or invalid, or the device login was revoked."""
+    """401/403 from Amazon - the device login was revoked or its session was refused."""
 
 
 # Configuration
@@ -212,15 +234,6 @@ def _require_env(name: str) -> str:
     value = _env(name)
     if not value:
         raise ConfigError(f"required environment variable {name} (or {name}_FILE) is not set")
-    return value
-
-
-def _secret(name: str) -> str:
-    """Required setting that must never be logged and must be a safe header value."""
-    value = _require_env(name)
-    if any(ch in value for ch in "\r\n;") or not value.isprintable():
-        raise ConfigError(f"{name} contains characters that are not allowed in a cookie/header")
-    _SECRETS.add(value)
     return value
 
 
@@ -328,7 +341,7 @@ def _configure() -> None:
     global MAX_DELETE_FRACTION, MAX_DELETE_COUNT, MAX_FILE_BYTES, SYNC_TYPES
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
-    global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS
+    global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER
     global _UPLOAD_LIMITER
 
     _SECRETS.clear()
@@ -348,6 +361,7 @@ def _configure() -> None:
 
     region = region_settings(_env("AP_TLD", "de"))
     AMAZON_TLD = region["tld"]
+    _device_marketplace(AMAZON_TLD)  # only marketplaces the Amazon sign-in supports
     AMAZON_DRIVE_URL = region["drive_url"]
     content_override = _env("AP_CONTENT_URL")
     if content_override:
@@ -372,28 +386,19 @@ def _configure() -> None:
         raise ConfigError("AP_USER_AGENT contains control characters")
     AP_HEADERS = {"User-Agent": user_agent}
 
+    # The only way to sign in is the device login (dashboard: "Sign in to Amazon", or
+    # the amazon-login command). Fresh cookies are fetched from it at the start of
+    # every run. Without it, run() stops with NotSignedIn (exit code 3).
     if DEVICE_FILE.exists():
-        # device login: the cookies are fetched fresh at the start of every run
         AUTH_MODE = "device"
         device = load_device(DEVICE_FILE)
         if device["tld"] != AMAZON_TLD:
             raise ConfigError(
-                f"{DEVICE_FILE} belongs to amazon.{device['tld']}, but AP_TLD is {AMAZON_TLD}"
+                f"The Amazon sign-in belongs to amazon.{device['tld']}, but AP_TLD is {AMAZON_TLD}. "
+                f"Set AP_TLD={device['tld']} or sign in again on the dashboard."
             )
     else:
-        AUTH_MODE = "cookies"
-        ubid_key = _env("AP_UBID_KEY", region["ubid_key"])
-        at_key = _env("AP_AT_KEY", region["at_key"])
-        for key_name, key in (("AP_UBID_KEY", ubid_key), ("AP_AT_KEY", at_key)):
-            if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
-                raise ConfigError(f"{key_name} is not a valid cookie name")
-        session_id = _secret("AP_SESSION_ID")
-        ubid_value = _secret("AP_UBID_VALUE")
-        at_value = _secret("AP_AT_VALUE")
-        AP_HEADERS.update({
-            "Cookie": f"session-id={session_id}; {ubid_key}={ubid_value}; {at_key}={at_value}",
-            "x-amzn-sessionid": session_id,
-        })
+        AUTH_MODE = "none"
 
     AP_ALBUM_NAME = (_env("AP_ALBUM_NAME") or "").strip()
     if AP_ALBUM_NAME and not AP_ALBUM_NAME.isprintable():
@@ -430,6 +435,7 @@ def _configure() -> None:
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
+    ALLOW_EMPTY_FOLDER = _env_bool("ALLOW_EMPTY_FOLDER")
 
     SYNC_TYPES = {t.strip().upper() for t in _env("SYNC_TYPES", "IMAGE").split(",") if t.strip()}
     if not SYNC_TYPES or not SYNC_TYPES <= {"IMAGE", "VIDEO"}:
@@ -1174,7 +1180,10 @@ DEVICE_MARKETPLACES = {
     "es": ("es", "ALMIKO4SZCSAR"),
     "ca": ("ca", "A2CQZ5RBY40XE"),
 }
-LOGIN_COMMAND = "docker exec -it folder-amazon-sync python3 /app/folder_sync.py amazon-login"
+LOGIN_COMMAND = "docker exec -it Folder-Amazon-Sync python3 /app/folder_sync.py amazon-login"
+SIGN_IN_AGAIN = f'Sign in again on the dashboard ("Sign in to Amazon"), or run: {LOGIN_COMMAND}'
+NOT_SIGNED_IN = ('Not signed in to Amazon yet. Open the dashboard and click "Sign in to Amazon" '
+                 f"(needs DASHBOARD_PASSWORD), or run: {LOGIN_COMMAND}.")
 _COOKIE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _AUTH_CODE_RE = re.compile(r"[A-Za-z0-9_-]{8,1024}")
 
@@ -1188,8 +1197,8 @@ def _device_marketplace(tld: str) -> tuple[str, str]:
         return DEVICE_MARKETPLACES[tld]
     except KeyError:
         raise ConfigError(
-            f"device login is not available for amazon.{tld} "
-            f"(known: {', '.join(sorted(DEVICE_MARKETPLACES))}); use cookies"
+            f"Amazon sign-in is not available for amazon.{tld}; "
+            f"AP_TLD must be one of: {', '.join(sorted(DEVICE_MARKETPLACES))}"
         ) from None
 
 
@@ -1559,7 +1568,7 @@ def remove_device_login(device_file: Path) -> tuple[bool, str]:
         ok, message = False, (f"Could not remove the device ({_redact(str(e))}). Remove \"{name}\" under "
                               "Manage Content and Devices → Devices.")
     device_file.unlink()
-    return ok, message + " The sync uses the cookie settings again."
+    return ok, message + " The sync stops until you sign in to Amazon again."
 
 
 def device_login_status(device_file: Path) -> dict:
@@ -1605,11 +1614,10 @@ def amazon_login() -> int:
         print(str(e), file=sys.stderr)
         return EXIT_AUTH if e.amazon else EXIT_ERROR
     print(f"Registered as device \"{result['device_name']}\" and checked access to Amazon Photos.")
-    print(f"Saved to {device_file}. From the next run on the sync signs in with it; the cookie "
-          "secrets (AP_SESSION_ID, AP_UBID_VALUE, AP_AT_VALUE) are no longer used.")
+    print(f"Saved to {device_file}. From the next run on the sync signs in with it.")
     for note in result["notes"]:
         print(note)
-    print("Start a run now with: docker restart folder-amazon-sync (or the Sync now button)")
+    print("Start a run now with the dashboard's Sync now button (or: docker restart Folder-Amazon-Sync)")
     return EXIT_OK
 
 
@@ -1804,7 +1812,7 @@ def ping_healthcheck() -> None:
     if not HEALTHCHECK_URL:
         return
     try:
-        _request(HEALTHCHECK_URL, headers={"User-Agent": "folder-amazon-sync"}, timeout=10)
+        _request(HEALTHCHECK_URL, headers={"User-Agent": "Folder-Amazon-Sync"}, timeout=10)
     except Exception as e:
         log.warning(f"Healthcheck ping failed: {type(e).__name__}")
 
@@ -1991,6 +1999,40 @@ class _VideoBudget:
             return True
         return False
 
+
+
+def _allows_everything() -> bool:
+    """The user said an emptied folder (or album) is really meant to be empty."""
+    return ALLOW_EMPTY_FOLDER or MAX_DELETE_FRACTION >= 1
+
+
+def deletion_brake(count: int, total: int, what: str) -> str | None:
+    """None if `count` of `total` deletions may go ahead, else what to change to allow them.
+
+    MAX_DELETE_COUNT always applies. MAX_DELETE_FRACTION applies once more than
+    DELETE_FRACTION_MIN_COUNT deletions are planned, and whenever *everything* would
+    go - unless ALLOW_EMPTY_FOLDER=true says that is intended.
+    """
+    fraction = count / max(total, 1)
+    everything = count >= total > 0
+    if count > MAX_DELETE_COUNT:
+        return (f"{count} {what} would be deleted, but MAX_DELETE_COUNT is {MAX_DELETE_COUNT}. "
+                f"To allow it, set MAX_DELETE_COUNT to {count} or more for one run.")
+    if fraction > MAX_DELETE_FRACTION and (count > DELETE_FRACTION_MIN_COUNT
+                                           or (everything and not _allows_everything())):
+        if everything:
+            return (f"All {total} {what} would be deleted. If you really removed them all, "
+                    "set ALLOW_EMPTY_FOLDER=true.")
+        needed = math.ceil(fraction * 100) / 100
+        return (f"{count} of {total} {what} ({fraction:.0%}) would be deleted, but MAX_DELETE_FRACTION "
+                f"is {MAX_DELETE_FRACTION:g}. To allow it, set MAX_DELETE_FRACTION to {needed:g} or more "
+                "for one run.")
+    return None
+
+
+def _hold_back(hint: str) -> None:
+    DELETE_HINTS.append(hint)
+    log.error(f"Deletions held back: {hint}")
 
 
 def _retire_key(state: dict, rel: str, md5: str) -> str:
@@ -2311,6 +2353,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
         album_node = entry["node_id"]
         members = set(entry["members"])
         synced = state["synced"]
+        live = set(synced.values())
         desired = {synced[a] for a in src.album_members.get(album_key_id, ()) if a in synced}
         to_add = sorted(desired - members)
         to_remove = sorted(members - desired)
@@ -2318,12 +2361,11 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
             log.error(f"Folder album '{name}': not removing {len(to_remove)} photo(s) - "
                       "the folder scan was incomplete")
             blocked, to_remove = True, []
-        elif to_remove and (len(to_remove) > MAX_DELETE_COUNT
-                            or ((len(to_remove) > DELETE_FRACTION_MIN_COUNT or len(to_remove) >= len(members))
-                                and len(to_remove) / max(len(members), 1) > MAX_DELETE_FRACTION)):
-            log.error(f"Folder album '{name}': deletion brake - {len(to_remove)} of {len(members)} "
-                      f"photos would be removed (limits: MAX_DELETE_COUNT={MAX_DELETE_COUNT}, "
-                      f"MAX_DELETE_FRACTION={MAX_DELETE_FRACTION:g}). Nothing removed.")
+        elif (moved := [n for n in to_remove if n in live]) and (
+                hint := deletion_brake(len(moved), len(members), f"photos of folder album '{name}'")):
+            # files deleted from Amazon already passed the brake; only still-synced
+            # photos leaving the album (moved to another folder) are counted here
+            _hold_back(hint)
             blocked, to_remove = True, []
         if DRY_RUN:
             if to_add or to_remove:
@@ -2349,7 +2391,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
 
 
 def run() -> int:
-    log.info(f"Starting folder → Amazon Photos sync of {SOURCE_DIR}" + (" [DRY RUN]" if DRY_RUN else ""))
+    log.info(f"{APP_NAME} {__version__}: syncing {SOURCE_DIR} to Amazon Photos" + (" [DRY RUN]" if DRY_RUN else ""))
     state = load_state()
     if TRANSFER_WINDOW is not None:
         start, end = TRANSFER_WINDOW
@@ -2358,15 +2400,18 @@ def run() -> int:
 
     # Scan first: a missing share must stop the run before anything touches Amazon
     scan = scan_source()
+    DELETE_HINTS.clear()
+    empty_folder_held = False
     if state["synced"] and not scan.present:
-        if MAX_DELETE_FRACTION >= 1:
+        if _allows_everything():
             # the user allows deleting everything: an empty folder is taken at face value
             log.warning(f"{SOURCE_DIR} is empty but {len(state['synced'])} files are tracked - "
-                        "deleting them is allowed because MAX_DELETE_FRACTION=1")
+                        "deleting them is allowed ("
+                        + ("ALLOW_EMPTY_FOLDER=true)" if ALLOW_EMPTY_FOLDER else "MAX_DELETE_FRACTION=1)"))
         else:
             log.error(f"{SOURCE_DIR} is empty but {len(state['synced'])} files are tracked - "
-                      "is the right share mounted? No deletions this run "
-                      "(set MAX_DELETE_FRACTION=1 for one run if the folder really is empty).")
+                      "is the right share mounted?")
+            empty_folder_held = True
             scan.complete = False
     log.info(f"{SOURCE_DIR}: {len(scan.present)} files, {len(scan.wanted)} eligible "
              f"({'/'.join(sorted(SYNC_TYPES))})"
@@ -2375,8 +2420,9 @@ def run() -> int:
         log.info("Filtered out (not uploaded, not deleted): "
                  + ", ".join(f"{k} {v}" for k, v in sorted(scan.excluded.items())))
 
-    if AUTH_MODE == "device":
-        refresh_device_session()
+    if AUTH_MODE != "device":
+        raise NotSignedIn()
+    refresh_device_session()
     root_id = get_root_id()
     log.info(f"Amazon Photos root node: {root_id}")
     parent_id: str | None = root_id
@@ -2438,21 +2484,21 @@ def run() -> int:
 
     total_deleted = 0
     if candidates:
-        fraction = len(candidates) / max(tracked_before, 1)
-        if not scan.complete:
-            log.error(f"Not deleting {len(candidates)} file(s): the folder scan was incomplete this run")
+        if empty_folder_held:
+            _hold_back(f"{SOURCE_DIR} is empty, so all {len(candidates)} file(s) would be deleted. That is "
+                       "what an unmounted share looks like. If you really deleted everything, set "
+                       "ALLOW_EMPTY_FOLDER=true.")
+            delete_blocked = True
+        elif not scan.complete:
+            _hold_back(f"{len(candidates)} file(s) would be deleted, but some folders or files could not "
+                       "be read this run (see the errors above). Fix their permissions; the deletions "
+                       "then go ahead on the next run.")
             delete_blocked = True
         elif SYNC_MODE == "accumulate" and errors:
-            log.error(f"Not pruning {len(candidates)} file(s): {errors} sync error(s) occurred this run")
+            _hold_back(f"Pruning {len(candidates)} file(s) waits for a run without errors.")
             delete_blocked = True
-        elif len(candidates) > MAX_DELETE_COUNT or (
-                (len(candidates) > DELETE_FRACTION_MIN_COUNT or len(candidates) >= tracked_before)
-                and fraction > MAX_DELETE_FRACTION):
-            log.error(
-                f"Deletion brake: {len(candidates)} of {tracked_before} tracked files "
-                f"({fraction:.0%}) would be deleted (limits: MAX_DELETE_COUNT={MAX_DELETE_COUNT}, "
-                f"MAX_DELETE_FRACTION={MAX_DELETE_FRACTION:g}). Nothing deleted."
-            )
+        elif hint := deletion_brake(len(candidates), tracked_before, "tracked files"):
+            _hold_back(hint)
             delete_blocked = True
         elif DRY_RUN:
             where = "from the album" if AP_ALBUM_NAME else "from tracking"
@@ -2468,7 +2514,9 @@ def run() -> int:
     status_update(force=True, phase="finishing", summary={
         "uploaded": totals["uploaded"], "deleted": total_deleted, "skipped": totals["skipped"],
         "deferred": totals["deferred"], "errors": errors, "tracked": len(synced),
-        "delete_blocked": delete_blocked, "source_complete": scan.complete})
+        "delete_blocked": delete_blocked, "source_complete": scan.complete,
+        "delete_hints": DELETE_HINTS[:5],
+        "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0})
     log.info(
         f"Done. Uploaded: {totals['uploaded']}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
         + (f"Moved: {moves}, " if moves else "")
@@ -2585,22 +2633,19 @@ def main(argv: list[str] | tuple = ()) -> int:
     _setup_logging()
     _STATUS.clear()
     status_update(force=True, state="running", phase="starting", pid=os.getpid(),
-                  started_at=_now_iso(), dry_run=DRY_RUN, sync_mode=SYNC_MODE)
+                  started_at=_now_iso(), dry_run=DRY_RUN, sync_mode=SYNC_MODE, app_version=__version__)
     code = EXIT_ERROR
     try:
         code = run()
+    except NotSignedIn:
+        log.error(f"{NOT_SIGNED_IN} Nothing was synced.")
+        status_update(force=True, summary={"not_signed_in": True})
+        code = EXIT_AUTH
     except AmazonAuthError as e:
-        if AUTH_MODE == "device":
-            log.error(
-                f"Amazon rejected the request (HTTP {e.code}): device login expired or removed "
-                f"({e.body[:200]}). Sign in again: {LOGIN_COMMAND}. Run aborted."
-            )
-        else:
-            log.error(
-                f"Amazon rejected the request (HTTP {e.code}): cookies expired or invalid. "
-                f"Copy fresh cookies from the browser, or switch to the device login "
-                f"({LOGIN_COMMAND}), and restart. Run aborted."
-            )
+        log.error(
+            f"Amazon rejected the request (HTTP {e.code}): the sign-in expired or the device was "
+            f"removed from the Amazon account ({e.body[:200]}). {SIGN_IN_AGAIN} Run aborted."
+        )
         code = EXIT_AUTH
     except FatalError as e:
         log.error(str(e))
