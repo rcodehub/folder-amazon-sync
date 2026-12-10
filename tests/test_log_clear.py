@@ -82,3 +82,15 @@ class TestThemes(DashboardCase):
         self.assertEqual(set(ids), set(dashboard.LOOK_CHOICES["theme"]))
         for color in re.findall(r'"(#[^"]*)"', block):
             self.assertRegex(color, r"^#[0-9a-f]{6}$")
+
+
+class TestFonts(DashboardCase):
+    def test_server_accepts_every_font_in_theme_js(self):
+        import re
+        js = (Path(dashboard.__file__).parent / "static" / "theme.js").read_text()
+        block = js[js.index("const FONTS = {"):js.index("const FONT_NAMES")]
+        keys = re.findall(r"^\s+(\w+): ", block, re.M)
+        self.assertGreaterEqual(len(keys), 20)
+        self.assertEqual(set(keys) | {""}, set(dashboard.LOOK_CHOICES["font"]))
+        self.assertIn("verdana", keys)
+        self.assertIn("arial", keys)

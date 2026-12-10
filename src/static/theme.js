@@ -77,11 +77,31 @@
       dark: P("#0e0d0b", "#181613", "#f3ead9", "#a59a86", "#2f2b24", "#fbbf24") },
   ];
   const FONTS = {
-    system: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
-    rounded: 'ui-rounded, "SF Pro Rounded", Nunito, "Segoe UI", system-ui, sans-serif',
-    serif: 'Georgia, "Times New Roman", serif',
+    system: "system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+    rounded: "ui-rounded, \"SF Pro Rounded\", Nunito, \"Segoe UI\", system-ui, sans-serif",
+    serif: "Georgia, \"Times New Roman\", serif",
     mono: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    arial: "Arial, \"Helvetica Neue\", Helvetica, \"Liberation Sans\", sans-serif",
+    helvetica: "\"Helvetica Neue\", Helvetica, Arial, \"Liberation Sans\", sans-serif",
+    verdana: "Verdana, \"DejaVu Sans\", Geneva, sans-serif",
+    tahoma: "Tahoma, Verdana, \"DejaVu Sans\", sans-serif",
+    trebuchet: "\"Trebuchet MS\", \"Lucida Grande\", \"Lucida Sans Unicode\", sans-serif",
+    segoe: "\"Segoe UI\", \"Segoe UI Variable\", system-ui, sans-serif",
+    calibri: "Calibri, Carlito, \"Segoe UI\", sans-serif",
+    roboto: "Roboto, \"Noto Sans\", Arial, sans-serif",
+    opensans: "\"Open Sans\", \"Noto Sans\", Arial, sans-serif",
+    inter: "Inter, \"Inter Variable\", system-ui, sans-serif",
+    ubuntu: "Ubuntu, \"Noto Sans\", sans-serif",
+    gillsans: "\"Gill Sans\", \"Gill Sans MT\", Calibri, sans-serif",
+    georgia: "Georgia, \"Times New Roman\", serif",
+    times: "\"Times New Roman\", Times, \"Liberation Serif\", serif",
+    palatino: "Palatino, \"Palatino Linotype\", \"Book Antiqua\", serif",
+    garamond: "Garamond, \"EB Garamond\", Georgia, serif",
+    bookman: "\"Bookman Old Style\", Bookman, Georgia, serif",
+    courier: "\"Courier New\", Courier, monospace",
+    comic: "\"Comic Sans MS\", \"Comic Neue\", cursive",
   };
+  const FONT_NAMES = {system: "System", rounded: "Rounded", serif: "Serif", mono: "Monospace", arial: "Arial", helvetica: "Helvetica", verdana: "Verdana", tahoma: "Tahoma", trebuchet: "Trebuchet MS", segoe: "Segoe UI", calibri: "Calibri", roboto: "Roboto", opensans: "Open Sans", inter: "Inter", ubuntu: "Ubuntu", gillsans: "Gill Sans", georgia: "Georgia", times: "Times New Roman", palatino: "Palatino", garamond: "Garamond", bookman: "Bookman", courier: "Courier New", comic: "Comic Sans MS"};
   const DENSITY = { compact: { pad: "14px", gap: "12px" }, comfortable: { pad: "20px", gap: "16px" },
                     spacious: { pad: "28px", gap: "24px" } };
   const WIDTH = { standard: "72rem", wide: "100rem", full: "100%" };
@@ -208,7 +228,7 @@
   };
   if (mq && mq.addEventListener) mq.addEventListener("change", () => { if (modePref() === "auto") apply(look); });
 
-  window.Theme = { THEMES, STYLES, FONTS, DENSITY, WIDTH, DEFAULTS, apply, mode, get look() { return { ...look }; } };
+  window.Theme = { THEMES, STYLES, FONTS, FONT_NAMES, DENSITY, WIDTH, DEFAULTS, apply, mode, get look() { return { ...look }; } };
 
   let cached = null;
   try { cached = JSON.parse(store.get("fas-look") || "null"); } catch (e) { /* ignore */ }

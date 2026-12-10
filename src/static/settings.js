@@ -434,7 +434,26 @@ export function initSettings({ postJSON, notify, refresh }) {
     markLook();
   }
 
-  const lookControls = { radius: "look-radius", density: "look-density", font: "look-font", shadow: "look-shadow", width: "look-width" };
+  const lookControls = { radius: "look-radius", density: "look-density", shadow: "look-shadow", width: "look-width" };
+
+  // Font: a list (the choices no longer fit a row), each name shown in its own font
+  if (Theme && $("look-font-slot")) {
+    const THEME_FONT = "theme";
+    const items = [[THEME_FONT, "The theme's font", null],
+      ...Object.entries(Theme.FONT_NAMES).map(([k, name]) => [k, name, Theme.FONTS[k]])];
+    const fontSelect = el("ui-select", { id: "look-font", "default-value": look.font || THEME_FONT, "aria-label": "Font" },
+      el("ui-select-trigger", {}, el("button", { type: "button", "aria-label": "Font" }, el("ui-select-value"))),
+      el("ui-select-content", {}, ...items.map(([value, name, stack]) => {
+        const item = el("ui-select-item", { value, text: name });
+        if (stack) item.style.fontFamily = stack; // CSSOM, allowed by the page's CSP
+        return item;
+      })));
+    fontSelect.addEventListener("valuechange", (e) => {
+      const v = e.detail.value == null ? THEME_FONT : String(e.detail.value);
+      setLook({ font: v === THEME_FONT ? "" : v });
+    });
+    $("look-font-slot").replaceChildren(fontSelect);
+  }
   customElements.whenDefined("ui-segmented-control").then(() => {
     for (const [key, id] of Object.entries(lookControls)) {
       const c = $(id);
@@ -458,6 +477,8 @@ export function initSettings({ postJSON, notify, refresh }) {
     }
     const m = $("look-mode");
     if (m && m.value !== Theme.mode.pref()) m.value = Theme.mode.pref();
+    const f = $("look-font");
+    if (f && f.value !== (look.font || "theme")) f.value = look.font || "theme";
   });
   buildLook();
 

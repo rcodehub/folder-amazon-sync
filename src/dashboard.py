@@ -1199,7 +1199,7 @@ LOOK_CHOICES = {
               "cherry", "amber"),
     "style": ("classic", "console", "cockpit", "editorial"),
     "density": ("compact", "comfortable", "spacious"),
-    "font": ("", "system", "rounded", "serif", "mono"),
+    "font": ("", "system", "rounded", "serif", "mono", "arial", "helvetica", "verdana", "tahoma", "trebuchet", "segoe", "calibri", "roboto", "opensans", "inter", "ubuntu", "gillsans", "georgia", "times", "palatino", "garamond", "bookman", "courier", "comic"),
     "shadow": ("none", "soft", "strong"),
     "width": ("standard", "wide", "full"),
     "mode": ("auto", "light", "dark"),

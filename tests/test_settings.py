@@ -215,7 +215,7 @@ class TestLook(SettingsCase):
         status, _, body = self.request("GET", "/api/ui/look")
         self.assertEqual((status, json.loads(body)), (200, {}))
         status, _, body = self.request("POST", "/api/ui/look", self.headers,
-                                       {"theme": "nord", "style": "cockpit", "radius": 10, "font": "comic",
+                                       {"theme": "nord", "style": "cockpit", "radius": 10, "font": "papyrus",
                                         "evil": "<script>"})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["look"], {"theme": "nord", "style": "cockpit", "radius": 10})

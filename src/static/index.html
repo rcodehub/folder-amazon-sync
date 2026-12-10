@@ -272,13 +272,13 @@
     <ui-tabs-panel value="log">
       <ui-scroll-area class="log-area" id="log-area" stick-to-end>
         <ui-scroll-area-viewport role="region" aria-label="Sync log" tabindex="0">
-          <ui-scroll-area-content><pre class="log" id="log">Loading…</pre></ui-scroll-area-content>
+          <ui-scroll-area-content><div class="log" id="log" role="log" aria-label="Sync log lines"><p class="log-empty">Loading…</p></div></ui-scroll-area-content>
         </ui-scroll-area-viewport>
         <ui-scroll-area-scrollbar orientation="vertical"><ui-scroll-area-thumb></ui-scroll-area-thumb></ui-scroll-area-scrollbar>
         <ui-scroll-area-scroll-to-end><button type="button" class="log-jump">Newest ↓</button></ui-scroll-area-scroll-to-end>
       </ui-scroll-area>
       <div class="log-bar">
-        <p class="muted small">Last 300 lines of <code>folder-sync.log</code>, newest at the bottom; it follows new lines unless you scroll up. Secrets are masked.</p>
+        <p class="muted small">Last 300 lines of <code>folder-sync.log</code>, newest at the bottom, with a divider where each run starts; it follows new lines unless you scroll up. Secrets are masked.</p>
         <ui-alert-dialog id="clear-log-dialog">
           <ui-alert-dialog-trigger id="clear-log-trigger"><button type="button">Clear log</button></ui-alert-dialog-trigger>
           <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
@@ -431,14 +431,8 @@
         </ui-field>
         <ui-field>
           <ui-field-label>Font</ui-field-label>
-          <ui-segmented-control id="look-font" aria-label="Font">
-            <ui-segmented-control-indicator></ui-segmented-control-indicator>
-            <ui-segmented-control-item value="">Theme</ui-segmented-control-item>
-            <ui-segmented-control-item value="system">System</ui-segmented-control-item>
-            <ui-segmented-control-item value="rounded">Rounded</ui-segmented-control-item>
-            <ui-segmented-control-item value="serif">Serif</ui-segmented-control-item>
-            <ui-segmented-control-item value="mono">Mono</ui-segmented-control-item>
-          </ui-segmented-control>
+          <div id="look-font-slot" class="look-font-slot"></div>
+          <ui-field-description>Fonts installed on the device you view the dashboard from; a missing one falls back to a similar font.</ui-field-description>
         </ui-field>
         <ui-field>
           <ui-field-label>Shadows</ui-field-label>

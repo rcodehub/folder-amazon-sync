@@ -263,17 +263,77 @@ function render(s) {
 
 
   if (s.log) {
-    const pre = $("log");
-    const text = s.log.join("\n") || "The log is empty.";
-    if (pre.textContent !== text) {
+    const text = s.log.join("\n");
+    if (text !== lastLogText) {
       // follow new lines unless the reader scrolled up to read something
       const area = $("log-area");
       const follow = logFollow || typeof area.isAtEnd !== "function" || area.isAtEnd() || area.isSticking();
-      pre.textContent = text;
+      lastLogText = text;
+      renderLog(s.log);
       if (follow) scrollLogToEnd();
       logFollow = false;
     }
   }
+}
+
+// Log lines as time · level · message, with a divider where each run starts
+const LOG_LINE = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:,\d+)? \[(DEBUG|INFO|WARNING|ERROR|CRITICAL)\] (.*)$/;
+const RUN_START = /^Folder-Amazon-Sync [\w.+-]+: (.*)$/;
+let lastLogText = null;
+
+function renderLog(lines) {
+  const box = $("log");
+  if (!lines.length) {
+    box.replaceChildren(Object.assign(document.createElement("p"), { className: "log-empty", textContent: "The log is empty." }));
+    return;
+  }
+  const out = [];
+  let lastDate = null;
+  for (const line of lines) {
+    const m = LOG_LINE.exec(line);
+    if (!m) { // a continuation (e.g. a traceback): message only
+      const row = document.createElement("div");
+      row.className = "log-line log-cont";
+      const msg = document.createElement("span");
+      msg.className = "log-msg";
+      msg.textContent = line;
+      row.append(document.createElement("span"), document.createElement("span"), msg);
+      out.push(row);
+      continue;
+    }
+    const [, date, time, level, message] = m;
+    const run = RUN_START.exec(message);
+    if (run) {
+      const div = document.createElement("div");
+      div.className = "log-run";
+      div.setAttribute("role", "separator");
+      const label = document.createElement("span");
+      const what = run[1].replace(" [DRY RUN]", " (dry run)");
+      label.textContent = `${date} ${time} · ${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+      div.append(label);
+      out.push(div);
+      lastDate = date;
+    } else if (date !== lastDate) {
+      lastDate = date;
+    }
+    const row = document.createElement("div");
+    row.className = "log-line";
+    row.dataset.level = level.toLowerCase();
+    const t = document.createElement("time");
+    t.className = "log-time";
+    t.dateTime = `${date}T${time}`;
+    t.title = date;
+    t.textContent = time;
+    const lv = document.createElement("span");
+    lv.className = "log-level";
+    lv.textContent = level === "WARNING" ? "WARN" : level;
+    const msg = document.createElement("span");
+    msg.className = "log-msg";
+    msg.textContent = message;
+    row.append(t, lv, msg);
+    out.push(row);
+  }
+  box.replaceChildren(...out);
 }
 
 let timer = null;

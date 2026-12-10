@@ -10,6 +10,21 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.6] - 2026-12-10
+
+### Changed
+
+- **Easier-to-read log.** Each line shows its time, its level (warnings and errors highlighted)
+  and the message in the dashboard's font; tracebacks stay in a monospace font. A divider with
+  the date and what was done ("Syncing", "Downloading", dry run …) marks where each run starts.
+- **More fonts.** The Appearance tab's font is now a list of about 20 common fonts (Arial,
+  Helvetica, Verdana, Tahoma, Trebuchet MS, Segoe UI, Calibri, Roboto, Open Sans, Inter,
+  Georgia, Times New Roman, Palatino, Garamond, Courier New and more), each shown in its own font.
+
+### Fixed
+
+- The font choices no longer overflow under the Shadows setting (the last one was hidden).
+
 ## [0.9.5] - 2026-12-10
 
 ### Fixed
