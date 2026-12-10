@@ -203,6 +203,11 @@ AMAZON_RULE: str = "leave"  # the active mode's AMAZON_DELETE rule
 ASK_LOCAL: bool = False  # LOCAL_RULE == "ask": local deletions become conflicts
 PRUNE_IGNORED: str = ""  # PRUNE_MODE is set but the active mode does not keep local deletions
 REPAIR_FORCED: bool = False  # FORCE_REPAIR: the button; this run also reads the whole Amazon library
+FOLLOW_ALBUMS: bool = True  # two-way: a photo moved to one album on Amazon moves to that album's folder
+IGNORE_ALBUMS: frozenset = frozenset()  # album names (lower case) that never decide a photo's folder
+DOWNLOAD_WAIT_DAYS: int = 0  # two-way: photos in no album wait this long before they are downloaded
+_MOVED_LOCALLY: set = set()  # nodes whose file was moved in the folder this run (detect_moves)
+_ALBUM_MAP: dict | None = None  # node -> album memberships, read once per run
 VERIFY: bool = False  # FORCE_VERIFY (dashboard "Verify" button): compare contents with Amazon
 REPAIR: bool = False  # this run checks for photos missing on Amazon (setting or FORCE_REPAIR)
 REPAIR_CONFIRM_CAP = 5000  # Amazon lookups per run for that check
@@ -218,6 +223,8 @@ CONFLICT_KINDS = {
     "deleted_on_amazon": ("upload_again", "delete_locally", "keep_locally_only"),
     # Verify found different content in the folder and on Amazon
     "different": ("use_local", "use_amazon", "accept"),
+    # two-way: the photo was put into several albums on Amazon; actions also "move:<album id>"
+    "album_choice": ("keep_here",),
 }
 DELETE_HINTS: list[str] = []  # this run: what to change to let held-back deletions through
 
@@ -264,7 +271,8 @@ class AmazonAuthError(AmazonError):
 # ignored, and a setting missing from it takes its default.
 SETTINGS_FILE_NAME = "settings.json"
 SETTING_KEYS = (
-    "DRY_RUN", "TWO_WAY_SYNC", *DELETE_RULE_KEYS, "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
+    "DRY_RUN", "TWO_WAY_SYNC", *DELETE_RULE_KEYS, "TWO_WAY_FOLLOW_ALBUMS", "TWO_WAY_IGNORE_ALBUMS",
+    "TWO_WAY_DOWNLOAD_WAIT_DAYS", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
     "SYNC_INTERVAL_HOURS",
     "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
     "PRUNE_MODE", "PRUNE_MAX_COUNT", "PRUNE_KEEP_RECENT_DAYS",
@@ -455,7 +463,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
-    global REPAIR, REPAIR_FORCED, VERIFY, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
+    global REPAIR, REPAIR_FORCED, VERIFY, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY
 
     _SECRETS.clear()
@@ -570,6 +578,11 @@ def _configure() -> None:
     REPAIR_FORCED = (os.getenv("FORCE_REPAIR") or "").lower() in ("1", "true", "yes", "on")
     REPAIR = AMAZON_RULE != "leave" or REPAIR_FORCED
     VERIFY = (os.getenv("FORCE_VERIFY") or "").lower() in ("1", "true", "yes", "on")
+    FOLLOW_ALBUMS = _env_bool("TWO_WAY_FOLLOW_ALBUMS", True)
+    IGNORE_ALBUMS = frozenset(n.strip().lower() for n in (_env("TWO_WAY_IGNORE_ALBUMS", "") or "").split(",") if n.strip())
+    DOWNLOAD_WAIT_DAYS = _env_number("TWO_WAY_DOWNLOAD_WAIT_DAYS", 0, int)
+    if DOWNLOAD_WAIT_DAYS > 365:
+        raise ConfigError("TWO_WAY_DOWNLOAD_WAIT_DAYS must be 0 to 365")
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
@@ -917,7 +930,7 @@ def _empty_state() -> dict:
             "pending_album_add": [], "adopted_nodes": [],
             "first_added": {}, "last_seen": {},
             "parent_folder": None, "mirror_albums": {}, "remote_known": [], "album_sources": {},
-            "conflicts": {}, "local_only": [], "verify_ok": {}}
+            "conflicts": {}, "local_only": [], "verify_ok": {}, "album_seen": {}}
 
 
 def _dict_field(data: dict, key: str) -> dict:
@@ -972,6 +985,8 @@ def _load_state() -> dict:
     state["remote_known"] = [n for n in data.get("remote_known") or [] if isinstance(n, str)]
     state["album_sources"] = {k: v for k, v in _dict_field(data, "album_sources").items() if isinstance(v, str)}
     state["local_only"] = [r for r in data.get("local_only") or [] if isinstance(r, str)]
+    state["album_seen"] = {k: sorted(x for x in v if isinstance(x, str)) for k, v in _dict_field(data, "album_seen").items()
+                           if isinstance(v, list)}
     state["verify_ok"] = {k: v for k, v in _dict_field(data, "verify_ok").items()
                           if isinstance(v, dict) and isinstance(v.get("local"), str) and isinstance(v.get("amazon"), str)}
     for cid, rec in _dict_field(data, "conflicts").items():
@@ -2386,6 +2401,7 @@ def detect_moves(state: dict, scan: _Scan) -> int:
             except Exception as e:
                 log.info(f"  Could not rename the Amazon copy of {rel} ({e}); keeping its old name")
         log.info(f"  Moved: {old} → {rel} (Amazon copy {node_id} kept)")
+        _MOVED_LOCALLY.add(node_id)
         save_state(state)
         moves += 1
     return moves
@@ -2470,6 +2486,8 @@ def _apply(state: dict, out: dict, totals: dict, budget: _VideoBudget) -> None:
     node_id, how = out["node"], out["how"]
     synced = state["synced"]
     old_node = synced.get(rel)
+    if TWO_WAY_SYNC and FOLLOW_ALBUMS and how != "adopted":
+        state["album_seen"].setdefault(node_id, [])  # just uploaded: in no album yet
     if job["kind"] == "changed" and old_node and old_node != node_id:
         # keep the previous version under its own key: never present again, so
         # mirror mode trashes it like a deleted file and accumulate mode keeps it
@@ -2698,6 +2716,10 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
             done, gone, failed = _apply_in_batches(
                 lambda ids: album_children(album_node, "add", ids), to_add, f"Add to album '{name}'")
             members |= done | _forget_gone_nodes(state, gone)  # kept ones: not tried again
+            if TWO_WAY_SYNC and FOLLOW_ALBUMS:
+                for n in done:  # we put it there: not a move made on Amazon
+                    if n in state["album_seen"] and album_node not in state["album_seen"][n]:
+                        state["album_seen"][n] = sorted([*state["album_seen"][n], album_node])
             errors += len(failed)
         if to_remove:
             done, gone, failed = _apply_in_batches(
@@ -2982,7 +3004,15 @@ def list_nodes_windowed(filters: str) -> list[dict]:
 
 
 def _album_folder_map(state: dict) -> dict[str, list[tuple[str, str, str | None]]]:
-    """node id -> [(album id, album name, folder key when it is one of our folder albums)]."""
+    """node id -> [(album id, album name, folder key when it is one of our folder albums)].
+    Read once per run (album following and downloads share it)."""
+    global _ALBUM_MAP
+    if _ALBUM_MAP is None:
+        _ALBUM_MAP = _read_album_folder_map(state)
+    return _ALBUM_MAP
+
+
+def _read_album_folder_map(state: dict) -> dict[str, list[tuple[str, str, str | None]]]:
     ours = {e["node_id"]: key for key, e in state["mirror_albums"].items()}
     skip = {state["album_node_id"]} if AP_ALBUM_NAME and state["album_node_id"] else set()
     mapping: dict[str, list[tuple[str, str, str | None]]] = {}
@@ -3140,6 +3170,19 @@ class _Downloader:
                 self.skip(node, "RAW file (SKIP_RAW)")
                 continue
             todo.append(node)
+        if DOWNLOAD_WAIT_DAYS and todo:
+            # photos in no album yet (e.g. straight from the phone) wait, so they can be put into an
+            # album first and land in its folder right away
+            if self.album_map is None:
+                self.album_map = _album_folder_map(self.state)
+            cutoff = datetime.now(timezone.utc) - timedelta(days=DOWNLOAD_WAIT_DAYS)
+            waiting = [n for n in todo if not self.album_map.get(n["id"])
+                       and (_parse_iso(n.get("createdDate")) or cutoff) > cutoff]
+            if waiting:
+                log.info(f"Two-way sync: {len(waiting)} photo(s) in no album yet wait up to {DOWNLOAD_WAIT_DAYS} day(s) "
+                         "before they are downloaded")
+                ids = {n["id"] for n in waiting}
+                todo = [n for n in todo if n["id"] not in ids]
         todo.sort(key=lambda n: (str(n.get("createdDate") or ""), n["id"]))
         return todo
 
@@ -3310,6 +3353,8 @@ class _Downloader:
         st = os.stat(path)
         state["synced"][rel] = node_id
         state["files"][rel] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "md5": md5}
+        if self.album_map is not None:  # where it was when downloaded: later moves are compared with this
+            state["album_seen"][node_id] = sorted(a for a, _n, _k in self.album_map.get(node_id, []))
         stamp = _now_iso()
         state["first_added"].setdefault(rel, stamp)
         state["last_seen"][rel] = stamp
@@ -3676,7 +3721,8 @@ def write_conflicts_file(state: dict) -> None:
                  "name": c.get("name") or PurePosixPath(c["rel"]).name, "size": c.get("size"),
                  "taken": c.get("taken"), "detected_at": c.get("detected_at"),
                  "amazon_status": c.get("amazon_status") or "AVAILABLE", "last_error": c.get("last_error"),
-                 "note": c.get("note"), "local_md5": c.get("local_md5"), "amazon_md5": c.get("amazon_md5")}
+                 "note": c.get("note"), "local_md5": c.get("local_md5"), "amazon_md5": c.get("amazon_md5"),
+                 "options": [[str(x) for x in o[:3]] for o in c.get("options") or [] if isinstance(o, list) and len(o) == 3]}
                 for c in items]}, f)
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, STATE_DIR / CONFLICTS_FILE_NAME)
@@ -3770,7 +3816,7 @@ def detect_conflicts(state: dict, scan: _Scan) -> None:
         if not scan.complete:
             continue
         present = rel in scan.present
-        if kind == "different":
+        if kind in ("different", "album_choice"):
             if not present:
                 del state["conflicts"][cid]  # deleted in the folder since: the deletion rules decide
             continue
@@ -3915,6 +3961,180 @@ def repair_missing(state: dict, scan: _Scan) -> dict:
     apply_conflict_skips(state, scan)
     save_state(state)
     return result
+
+
+# Two-way sync: photos moved to another album on Amazon follow it in the folder
+
+def _album_folder(album_id: str, name: str, key: str | None) -> str:
+    """The folder a photo of this album belongs in, as downloads place it: one of our folder
+    albums -> its folder; any other album -> a top-level folder named after it."""
+    if key:
+        return "/".join(_safe_component(p) for p in key.split("/") if p) or "Amazon"
+    return _safe_component(name)
+
+
+def _in_folder(rel: str, folder: str) -> bool:
+    parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    return parent == folder or parent.startswith(folder + "/")
+
+
+def _deciding_albums(state: dict, memberships: list) -> list[tuple[str, str, str | None]]:
+    """The albums that may decide a photo's folder (not TWO_WAY_IGNORE_ALBUMS, not AP_ALBUM_NAME)."""
+    skip = {state["album_node_id"]} if AP_ALBUM_NAME and state["album_node_id"] else set()
+    return sorted({m for m in memberships if m[0] not in skip and m[1].strip().lower() not in IGNORE_ALBUMS})
+
+
+def _move_local(state: dict, scan: _Scan | None, rel: str, node: str, folder: str, album_id: str | None,
+                album_ids: list | None = None) -> str | None:
+    """Move a synced file into `folder` (never overwriting) and carry its tracking along.
+    Returns the new path, or None in a dry run."""
+    name = PurePosixPath(rel).name
+    target = f"{folder}/{name}" if folder else name
+    if os.path.lexists(SOURCE_DIR / target):
+        p = PurePosixPath(name)
+        target = f"{folder}/{p.stem} (amazon {node[:8]}){p.suffix}" if folder else f"{p.stem} (amazon {node[:8]}){p.suffix}"
+        if os.path.lexists(SOURCE_DIR / target):
+            raise OSError(f"{target} already exists")
+    if DRY_RUN:
+        log.info(f"  [dry-run] Would move {rel} → {target} (it is in another album on Amazon now)")
+        return None
+    path = SOURCE_DIR
+    for part in PurePosixPath(target).parent.parts:
+        path = path / part
+        if not path.is_dir():
+            os.mkdir(path, 0o775)
+            os.chmod(path, 0o775)
+    os.rename(SOURCE_DIR / rel, SOURCE_DIR / target)
+    synced = state["synced"]
+    synced[target] = synced.pop(rel)
+    for field in ("files", "first_added", "last_seen"):
+        if rel in state[field]:
+            state[field][target] = state[field].pop(rel)
+    if album_id and folder and "/" not in folder and not any(e["node_id"] == album_id for e in state["mirror_albums"].values()):
+        state["album_sources"].setdefault(folder, album_id)
+    if album_ids is not None:
+        # our folder albums already show it where it is on Amazon now: nothing to add or take out
+        for entry in state["mirror_albums"].values():
+            members = set(entry["members"])
+            if entry["node_id"] in album_ids:
+                members.add(node)
+            else:
+                members.discard(node)
+            entry["members"] = sorted(members)
+    if scan is not None and rel in scan.present:
+        info = {**scan.present.pop(rel), "rel": target, "path": str(SOURCE_DIR / target)}
+        scan.present[target] = info
+        if scan.wanted.pop(rel, None) is not None:
+            scan.wanted[target] = info
+        for members in scan.album_members.values():
+            members.discard(rel)
+        if (key := album_key(target)) is not None:
+            scan.album_members.setdefault(key, set()).add(target)
+            scan.album_complete.setdefault(key, scan.complete)
+    log.info(f"  Moved {rel} → {target} to follow its album on Amazon")
+    return target
+
+
+def _move_brake(count: int, total: int) -> str | None:
+    """The deletion safety limits, applied to files moved to follow their album (nothing is
+    deleted, but many moves at once are worth a look first)."""
+    fraction = count / max(total, 1)
+    if count > MAX_DELETE_COUNT:
+        return (f"{count} photos moved to another folder would follow their album, but MAX_DELETE_COUNT is "
+                f"{MAX_DELETE_COUNT}. To allow it, set MAX_DELETE_COUNT to {count} or more for one run.")
+    if count > DELETE_FRACTION_MIN_COUNT and fraction > MAX_DELETE_FRACTION:
+        needed = math.ceil(fraction * 100) / 100
+        return (f"{count} of {total} photos moved to another folder ({fraction:.0%}) would follow their album, "
+                f"but MAX_DELETE_FRACTION is {MAX_DELETE_FRACTION:g}. To allow it, set MAX_DELETE_FRACTION to "
+                f"{needed:g} or more for one run.")
+    return None
+
+
+def follow_album_moves(state: dict, scan: _Scan) -> dict:
+    """Two-way sync with TWO_WAY_FOLLOW_ALBUMS: a photo whose albums changed on Amazon so that it
+    is now in exactly one album (TWO_WAY_IGNORE_ALBUMS aside) moves to that album's folder.
+
+    Compared with the albums it was in when last seen (state["album_seen"]); a photo seen for the
+    first time is only recorded. Left alone: photos still in the album of their folder (another
+    album was only added), photos taken out of every album, photos moved or edited in the folder
+    this run (the folder wins) and photos with an open question. Several albums at once: an
+    "album_choice" conflict. Moves pass the deletion brake and never overwrite.
+    """
+    out = {"moved": 0, "asked": 0, "blocked": False}
+    if not (TWO_WAY_SYNC and FOLLOW_ALBUMS):
+        # nothing is followed now: start afresh when it is turned on, so albums changed meanwhile
+        # are not taken for moves
+        if state["album_seen"] and not DRY_RUN:
+            state["album_seen"].clear()
+            save_state(state)
+        return out
+    if not scan.complete:
+        log.warning("Following album moves skipped: the folder could not be read completely")
+        return out
+    try:
+        listing = get_listing()
+        if not _LISTING.get("complete", False):
+            log.warning("Following album moves skipped: the Amazon listing was incomplete")
+            return out
+        album_map = _album_folder_map(state)
+    except AmazonAuthError:
+        raise
+    except Exception as e:
+        log.warning(f"Following album moves skipped: {e}")
+        return out
+    seen = state["album_seen"]
+    open_rels = _open_conflicts_by_rel(state)
+    moves = []
+    for rel, node in sorted(state["synced"].items()):
+        if "#replaced-" in rel or rel not in scan.present or node not in listing:
+            continue
+        now = _deciding_albums(state, album_map.get(node, []))
+        ids = [a for a, _n, _k in now]
+        before = seen.get(node)
+        if before is None or before == ids:
+            seen[node] = ids  # first look, or nothing changed
+            continue
+        rec, info = state["files"].get(rel) or {}, scan.present[rel]
+        changed_here = rec and (rec.get("size"), rec.get("mtime_ns")) != (info["size"], info["mtime_ns"])
+        if node in _MOVED_LOCALLY or changed_here or not now or any(_in_folder(rel, _album_folder(*m)) for m in now):
+            seen[node] = ids  # the folder wins / only removed / still in its own album (another one added)
+            continue
+        pending = open_rels.get(rel)
+        if pending and pending["kind"] != "album_choice":
+            continue  # another question is open for this photo
+        if len(now) == 1:
+            if pending:
+                del state["conflicts"][pending["id"]]  # down to one album again: no question left
+            moves.append((rel, node, now[0], ids))
+            continue
+        options = [[a, n, _album_folder(a, n, k)] for a, n, k in now]
+        names = ", ".join(n for _a, n, _k in now)
+        if _add_conflict(state, "album_choice", rel, node, "AVAILABLE", listing.get(node),
+                         note=f"Put into several albums on Amazon ({names}); choose the folder it belongs in.",
+                         options=options):
+            out["asked"] += 1
+    if moves:
+        if hint := _move_brake(len(moves), len(state["synced"])):
+            _hold_back(hint)
+            out["blocked"] = True
+            moves = []
+        else:
+            log.info(f"Two-way sync: {len(moves)} photo(s) are in another album on Amazon now; moving them")
+    for rel, node, (album_id, name, key), ids in moves:
+        checkpoint()
+        try:
+            if _move_local(state, scan, rel, node, _album_folder(album_id, name, key), album_id,
+                           [a for a, _n, _k in album_map.get(node, [])]) is not None:
+                seen[node] = ids
+                out["moved"] += 1
+        except OSError as e:
+            log.error(f"  Could not move {rel} to follow its album: {e}")
+    tracked = set(state["synced"].values())
+    for node in [n for n in seen if n not in tracked]:
+        del seen[node]  # no longer synced: nothing to follow
+    if not DRY_RUN:
+        save_state(state)
+    return out
 
 
 def verify_contents(state: dict, scan: _Scan) -> dict:
@@ -4153,6 +4373,17 @@ def _apply_one_decision(state: dict, scan: _Scan | None, c: dict, action: str) -
                 os.rename(moved, path)  # put the folder's version back
             raise
         state["verify_ok"].pop(rel, None)
+    elif c["kind"] == "album_choice":
+        options = {o[0]: o for o in c.get("options") or [] if isinstance(o, list) and len(o) == 3}
+        ids = sorted(options)
+        if action.startswith("move:"):
+            option = options.get(action[5:])
+            if option is None:
+                raise ValueError("that album is not one of the choices")
+            _move_local(state, scan, rel, node_id, option[2], option[0], ids)
+        state["album_seen"][node_id] = ids
+        if action == "keep_here":
+            log.info(f"  {rel}: stays where it is")
     elif action == "accept":
         local, amazon = c.get("local_md5"), c.get("amazon_md5")
         if local and amazon:
@@ -4187,7 +4418,9 @@ def apply_decisions(state: dict, scan: _Scan | None) -> tuple[int, int]:
             log.warning(f"Conflict decision {cid} ignored: that conflict no longer exists")
             done.add(cid)
             continue
-        if action not in CONFLICT_KINDS[c["kind"]]:
+        if action not in CONFLICT_KINDS[c["kind"]] and not (
+                c["kind"] == "album_choice" and action.startswith("move:")
+                and any(isinstance(o, list) and o and action == f"move:{o[0]}" for o in c.get("options") or [])):
             log.warning(f"Conflict decision {cid} ignored: '{action}' does not fit a photo '{c['kind']}'")
             done.add(cid)
             continue
@@ -4269,7 +4502,10 @@ def run_resolve_only(state: dict) -> int:
 
 
 def run() -> int:
+    global _ALBUM_MAP
     _LISTING.clear()
+    _ALBUM_MAP = None
+    _MOVED_LOCALLY.clear()
     if RESOLVE_ONLY:
         log.info(f"{APP_NAME} {__version__}: applying conflict decisions" + (" [DRY RUN]" if DRY_RUN else ""))
         return run_resolve_only(load_state())
@@ -4354,6 +4590,7 @@ def run() -> int:
                  "the folder are kept on Amazon")
     repaired = repair_missing(state, scan) if REPAIR else {"reupload": 0, "trashed": 0, "relinked": 0}
     verified = verify_contents(state, scan) if VERIFY else None
+    followed = follow_album_moves(state, scan)
     jobs, _ = plan_jobs(state, scan)
     changed = sum(1 for j in jobs if j["kind"] == "changed")
     log.info(f"{len(jobs) - changed} new, {changed} changed"
@@ -4373,11 +4610,12 @@ def run() -> int:
             state["first_added"].setdefault(rel, stamp)
     save_state(state)
 
-    delete_blocked = False
+    delete_blocked = followed["blocked"]
     targets = []
     if FOLDER_ALBUMS != "off":
         targets = [(key, key) for key in sorted(scan.album_members)]
-        mirror_errors, delete_blocked = sync_mirror_albums(state, targets, scan)
+        mirror_errors, album_blocked = sync_mirror_albums(state, targets, scan)
+        delete_blocked = delete_blocked or album_blocked
         errors += mirror_errors
     synced = state["synced"]
 
@@ -4448,6 +4686,7 @@ def run() -> int:
         "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0,
         "albums_removed": albums_removed, "reuploaded_missing": repaired["reupload"],
         "trashed_on_amazon": repaired["trashed"], "relinked": repaired["relinked"],
+        "album_moves": followed["moved"], "album_questions": followed["asked"],
         **({"verify": verified} if verified else {}), **_download_summary(dl, state, resolved)})
     log.info(
         f"Done. Uploaded: {totals['uploaded']}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
@@ -4456,6 +4695,7 @@ def run() -> int:
         + (f"Uploaded again (gone from Amazon): {repaired['reupload']}, " if repaired["reupload"] else "")
         + (f"In the Amazon trash (see Conflicts): {repaired['trashed']}, " if repaired["trashed"] else "")
         + (f"Linked to identical copies on Amazon: {repaired['relinked']}, " if repaired["relinked"] else "")
+        + (f"Moved to follow their album: {followed['moved']}, " if followed["moved"] else "")
         + (f"Verified: {verified['same']} same, {verified['different']} different, " if verified else "")
         + (f"Deferred: {totals['deferred']}, " if totals["deferred"] else "")
         + _download_done_text(dl, state, resolved)

@@ -10,6 +10,26 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.7] - 2026-12-10
+
+### Added
+
+- **Two-way sync follows album moves made on Amazon** (`TWO_WAY_FOLLOW_ALBUMS`, on). A photo
+  whose albums change on Amazon so that it ends up in exactly one album moves to that album's
+  folder: phone photos sorted into an album later, or a photo moved from album 2026 to 2025.
+  Photos still in their folder's album, only taken out of an album, or moved or edited in the
+  folder are left alone; a photo put into several albums is asked about on the Conflicts tab
+  ("Put into several albums on Amazon", with a Move choice per album). Files are only moved,
+  never overwritten, and many moves at once are held back like deletions.
+- **Albums that never decide a folder** (`TWO_WAY_IGNORE_ALBUMS`), e.g. Favorites.
+- **Wait before downloading photos in no album** (`TWO_WAY_DOWNLOAD_WAIT_DAYS`, default 0), so
+  phone photos can be sorted into albums first and land in the right folder at once.
+
+### Fixed
+
+- A run whose deletions were held back by the safety limits could still end with exit code 0
+  when albums per subfolder were on.
+
 ## [0.9.6] - 2026-12-10
 
 ### Changed

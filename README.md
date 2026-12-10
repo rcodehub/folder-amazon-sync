@@ -108,6 +108,17 @@ Photos are compared by content (MD5 checksum), not by name or date:
 - **Verify contents** (Run now) reads every photo in your folder and compares it with its Amazon copy, which catches what a normal run can't see: a file edited by a tool that kept its size and date, or an Amazon copy that was replaced or damaged. Nothing is changed by itself: differences are listed on the Conflicts tab with both pictures side by side, and you choose **Keep the folder's version** (uploaded; Amazon's becomes the previous version), **Keep Amazon's version** (downloaded; the folder's goes to the hidden `.folder-amazon-sync-trash` folder) or **Keep both as they are** (not asked again unless one changes). Verify reads the whole folder, so it takes a while for a big library; Pause and Stop work as usual.
 - **Previews:** the Conflicts tab shows the pictures. Your folder's copy is shown straight away; Amazon's copy is fetched when it is needed (always for differences, on a click otherwise) and kept in `/data/previews`. HEIC photos are turned into a small picture by libheif (included in the image) so every browser shows them, and camera RAW files show the full-size JPEG preview the camera stored inside them; both are made once and kept in `/data/previews`. Files without any picture show "No preview".
 
+### Photos moved to another album on Amazon (two-way sync)
+
+With **Follow album moves made on Amazon** (`TWO_WAY_FOLLOW_ALBUMS`, on by default), a photo whose albums change on Amazon so that it ends up in exactly one album moves to that album's folder, the same folder a download into that album would use. Typical cases: phone photos that land on Amazon in no album and are sorted into "Hawaii 2025" later (the file moves from the phone's upload folder to `Hawaii 2025/`), or a photo moved from album 2026 to album 2025 (from `2026/` to `2025/`). Nothing is uploaded or downloaded for it.
+
+- Left alone: a photo still in the album of its folder (another album was only added), a photo only taken out of its album, and a photo you moved or edited in your folder (your folder wins).
+- A photo now in several albums is listed on the Conflicts tab with a **Move to …** choice per album, or **Keep it where it is**.
+- **Albums that never decide a folder** (`TWO_WAY_IGNORE_ALBUMS`, e.g. `Favorites, Shared`) are ignored for this.
+- Files are only moved, never overwritten (a taken name gets ` (amazon <id>)` added), and many moves at once are held back like deletions (`MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`).
+- Changes are compared with what the album memberships were when the photo was last seen; turning the option on doesn't move photos that were already in albums.
+- **Wait before downloading photos in no album** (`TWO_WAY_DOWNLOAD_WAIT_DAYS`, default 0): photos straight from the phone are downloaded only after that many days, so you can sort them into albums first and they land in the right folder at once.
+
 ### Downloads (two-way sync and Download from Amazon)
 
 - Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. A name that's taken gets ` (amazon <id>)` added; nothing is ever overwritten.
@@ -180,7 +191,7 @@ Then open `http://<host>:8080`, check the settings and sign in to Amazon. The va
 |---------|---------------------------|
 | Mode | One-way backup or two-way sync (`TWO_WAY_SYNC`) |
 | One-way backup: deleted photos | Deleted in your folder; deleted on Amazon (`BACKUP_LOCAL_DELETE` keep/delete/ask, `BACKUP_AMAZON_DELETE` ask/reupload/leave) |
-| Two-way sync: deleted photos | The same for two-way sync (`TWO_WAY_LOCAL_DELETE`, `TWO_WAY_AMAZON_DELETE`) |
+| Two-way sync: deleted and moved photos | The same for two-way sync, plus following album moves (`TWO_WAY_LOCAL_DELETE`, `TWO_WAY_AMAZON_DELETE`, `TWO_WAY_FOLLOW_ALBUMS`, `TWO_WAY_IGNORE_ALBUMS`, `TWO_WAY_DOWNLOAD_WAIT_DAYS`) |
 | What and when | Dry run, hours between runs, what to upload (photos / videos), albums per subfolder and prefix, one album for everything, Amazon folder (`DRY_RUN`, `SYNC_INTERVAL_HOURS`, `SYNC_TYPES`, `FOLDER_ALBUMS`, `FOLDER_ALBUM_PREFIX`, `AP_ALBUM_NAME`, `AP_PARENT_FOLDER`) |
 | Deletion safety | The three safety limits, trash or albums only, clean-up of photos kept on Amazon (`MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS`; clean-up only applies when the mode keeps deleted photos on Amazon) |
 | Files | Skip RAW, largest file, patterns to skip, wait for new files (`SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS`) |

@@ -50,6 +50,17 @@ const GROUPS = [
       ["accept", "Keep both as they are", "Change nothing and stop asking about this pair"],
     ],
   },
+  {
+    kind: "album_choice",
+    title: "Put into several albums on Amazon",
+    whole: "Every photo of this folder is in several albums",
+    actions: [["keep_here", "Keep it where it is", "Leave the file in its folder and stop asking"]],
+    // per photo: one choice per album it is in now
+    actionsFor: (c) => [
+      ...(c.options || []).map(([id, name, folder]) => [`move:${id}`, `Move to ${folder}/`, `The folder of album ${name}`]),
+      ["keep_here", "Keep it where it is", "Leave the file in its folder and stop asking"],
+    ],
+  },
 ];
 const PAGE = 100; // photo rows drawn per open folder until "Show more"
 const LATER = "later";
@@ -93,6 +104,11 @@ export function initConflicts({ postJSON, notify }) {
   let saving = false;
 
   const labelFor = (kind, action) => {
+    if (typeof action === "string" && action.startsWith("move:")) {
+      const c = data.conflicts.find((x) => x.kind === kind && (x.options || []).some((o) => `move:${o[0]}` === action));
+      const o = c && c.options.find((x) => `move:${x[0]}` === action);
+      return o ? `Move to ${o[2]}/` : "Move";
+    }
     const g = GROUPS.find((x) => x.kind === kind);
     const a = g && g.actions.find((x) => x[0] === action);
     return a ? a[1] : "";
@@ -209,7 +225,8 @@ export function initConflicts({ postJSON, notify }) {
         facts, c.note ? el("div", { class: "conflict-note small", text: c.note }) : null,
         state ? el("div", { class: "conflict-state small" }, state) : null),
       el("div", { class: "conflict-choice" },
-        choiceSelect(`What to do with ${c.name || nameOf(c.rel)}`, effective(c) || LATER, group.actions,
+        choiceSelect(`What to do with ${c.name || nameOf(c.rel)}`, effective(c) || LATER,
+          group.actionsFor ? group.actionsFor(c) : group.actions,
           (v) => decide([c], v), { allowMixed: false })));
   }
 

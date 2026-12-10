@@ -242,6 +242,20 @@ SETTINGS_SCHEMA = (
            "for good.",
            "Nothing happens: the photo stays only in your folder. The Re-upload missing button still checks "
            "once when you press it."]),
+    _s("TWO_WAY_FOLLOW_ALBUMS", "two_way", "Follow album moves made on Amazon", "bool", "true",
+       "On: when a photo's albums change on Amazon and it ends up in exactly one album, its file moves "
+       "to that album's folder (for example photos from the phone, sorted into albums later, or a photo "
+       "moved from album 2026 to 2025). A photo now in several albums is asked about on the Conflicts tab. "
+       "Left alone: photos still in the album of their folder, photos only taken out of an album, and "
+       "photos you moved or edited in the folder. Files are only moved, never overwritten, within the "
+       "deletion safety limits."),
+    _s("TWO_WAY_IGNORE_ALBUMS", "two_way", "Albums that never decide a folder", "text", "",
+       "Comma-separated album names, e.g. Favorites, Shared, Wallpapers. Being in one of these neither "
+       "moves a photo nor makes it a question.", max=1000),
+    _s("TWO_WAY_DOWNLOAD_WAIT_DAYS", "two_way", "Wait before downloading photos in no album (days)", "int", "0",
+       "Photos that are in no album on Amazon yet (e.g. straight from the phone) are downloaded only after "
+       "this many days, so you can sort them into albums first and they land in the right folder at once. "
+       "0 = download right away.", min=0, max=365),
     _s("DRY_RUN", "sync", "Dry run", "bool", "false",
        "Only write to the log what would be uploaded or deleted; nothing changes on Amazon."),
     _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
@@ -323,7 +337,7 @@ SETTINGS_SCHEMA = (
 )
 SETTINGS_BY_KEY = {f["key"]: f for f in SETTINGS_SCHEMA}
 SETTINGS_SECTIONS = (
-    ("mode", "Mode"), ("backup", "One-way backup: deleted photos"), ("two_way", "Two-way sync: deleted photos"),
+    ("mode", "Mode"), ("backup", "One-way backup: deleted photos"), ("two_way", "Two-way sync: deleted and moved photos"),
     ("sync", "What and when"), ("delete", "Deletion safety"), ("files", "Files"),
     ("speed", "Speed and limits"), ("amazon", "Amazon"), ("integrations", "Integrations"),
 )
@@ -998,7 +1012,18 @@ CONFLICT_ACTIONS = {
     "deleted_locally": ("delete_on_amazon", "restore_locally", "keep_on_amazon_only"),
     "deleted_on_amazon": ("upload_again", "delete_locally", "keep_locally_only"),
     "different": ("use_local", "use_amazon", "accept"),
+    "album_choice": ("keep_here",),  # and "move:<album id>" for each of the conflict's options
 }
+
+
+def action_fits(conflict, action):
+    """Whether a decision is one of the choices for this conflict."""
+    if not isinstance(action, str):
+        return False
+    if action in CONFLICT_ACTIONS.get(conflict.get("kind"), ()):
+        return True
+    return (conflict.get("kind") == "album_choice" and action.startswith("move:")
+            and any(isinstance(o, list) and o and action == f"move:{o[0]}" for o in conflict.get("options") or []))
 
 
 def read_conflicts(state_dir):
@@ -1592,8 +1617,8 @@ class Dashboard:
         items, updated = read_conflicts(self.config.state_dir)
         decisions = read_decisions(self.config.state_dir)
         values = self.config.values()
-        out = [{**c, "decision": decisions.get(c["id"]) if decisions.get(c["id"]) in CONFLICT_ACTIONS[c["kind"]]
-                else None} for c in items]
+        out = [{**c, "decision": decisions.get(c["id"]) if action_fits(c, decisions.get(c["id"])) else None}
+               for c in items]
         return {"conflicts": out, "updated_at": updated, "folders": read_conflict_folders(self.config.state_dir),
                 "folder_albums": values.get("FOLDER_ALBUMS") or "off",
                 "two_way": str(values.get("TWO_WAY_SYNC", "")).lower() in ("1", "true", "yes", "on"),
@@ -1609,11 +1634,12 @@ class Dashboard:
         with self.conflict_lock:
             items, _ = read_conflicts(self.config.state_dir)
             kinds = {c["id"]: c["kind"] for c in items}
+            by_id = {c["id"]: c for c in items}
             errors = {}
             for cid, action in sent.items():
                 if cid not in kinds:
                     errors[str(cid)] = "This conflict no longer exists."
-                elif action is not None and action not in CONFLICT_ACTIONS[kinds[cid]]:
+                elif action is not None and not action_fits(by_id[cid], action):
                     errors[str(cid)] = "This action does not fit this photo."
             if errors:
                 return HTTPStatus.BAD_REQUEST, {"error": "Some decisions were not accepted.", "errors": errors}

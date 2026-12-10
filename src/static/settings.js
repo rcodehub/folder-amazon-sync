@@ -29,6 +29,7 @@ const ACTIVE_WHEN = {
   PRUNE_KEEP_RECENT_DAYS: (v) => localRule(v) === "keep" && ["keep_recent", "both"].includes(v.PRUNE_MODE),
   FOLDER_ALBUM_PREFIX: (v) => v.FOLDER_ALBUMS !== "off",
   TRANSFER_TIMEZONE: (v) => Boolean(v.TRANSFER_WINDOW),
+  TWO_WAY_IGNORE_ALBUMS: (v) => String(v.TWO_WAY_FOLLOW_ALBUMS) !== "false",
 };
 const INACTIVE_NOTE = {
   AP_DELETE_MODE: (v) => `Not used now: in ${modeName(v)}, photos deleted in your folder are not deleted on Amazon.`,
@@ -37,6 +38,7 @@ const INACTIVE_NOTE = {
   PRUNE_KEEP_RECENT_DAYS: () => "Used with clean-up after some days.",
   FOLDER_ALBUM_PREFIX: () => "Used with albums per subfolder.",
   TRANSFER_TIMEZONE: () => "Used with upload hours.",
+  TWO_WAY_IGNORE_ALBUMS: () => "Used when album moves made on Amazon are followed.",
 };
 // sections that belong to one mode: only the chosen mode's are shown (the other keeps its values)
 const SECTION_MODE = { backup: false, two_way: true };
