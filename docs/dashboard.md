@@ -38,6 +38,9 @@ entrypoint.sh
 | POST | `/api/amazon-login/finish` | login + CSRF | `{"address": "<maplanding URL>"}`: registers the device, checks Amazon Photos, saves `amazon_device.json`. `200 {"device_name", "notes"}`, `400` bad address / not started / expired, `502` Amazon refused (a new start is needed) |
 | POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` bad CSRF |
+| POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
+| GET | `/api/conflicts` | login | Photos deleted on only one side (two-way sync): `{"conflicts":[…, "decision"], "updated_at", "two_way", "mode"}`, read from `STATE_DIR/conflicts.json` |
+| POST | `/api/conflicts` | login + CSRF | `{"decisions": {id: action \| null}}`: validated against `conflicts.json`, merged into `STATE_DIR/conflict_decisions.json` (0600), then a resolve-only run is queued (`FORCE_RESOLVE_ONLY=true`, trigger `conflict decisions`, does not move the schedule). `200 {"status":"saved","applied":"now"\|"next run"}`, `400` with per-id `errors` |
 | POST | `/api/password` | login + CSRF | Set, change or remove the dashboard password (see below) |
 | POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
 | GET | `/api/settings` | login | The Settings tab: `sections` (fields with label, help, type, limits), `values` (secrets only as `{"set": bool}`), `saved`, `ignored_variables`, `editable`, `running` |
@@ -59,7 +62,7 @@ records that it was removed on the dashboard (the variable is then ignored too).
 (`new`), changes, or removes it (`new: ""`); with a password set, `current` must be right
 (failures count toward the login lockout). Every session ends; the caller gets a new one.
 
-State-changing requests (`/api/sync`, `/logout`) need the CSRF token from the page
+State-changing requests (`/api/sync`, `/api/download`, `/logout`) need the CSRF token from the page
 (`X-CSRF-Token` header or `csrf` form field, an HMAC of the session) and are refused when
 `Origin` or `Sec-Fetch-Site` says the request came from another site. Five failed
 logins or webhook tokens from one address within 5 minutes block that address for the
@@ -85,6 +88,15 @@ real run). Container-only variables: `DASHBOARD_PASSWORD` (starting value only),
 "Dry run now" starts the sync with `FORCE_DRY_RUN=true` in its environment; the sync treats
 that as a dry run whatever the saved `DRY_RUN` is (the settings file overrides `DRY_RUN` itself).
 
+"Download from Amazon" starts the sync with `FORCE_DOWNLOAD_ONLY=true`: the sync only downloads
+(photos on Amazon that are not in the folder) and uploads and deletes nothing. It is not a setting
+name, so the saved settings file cannot override it; the saved `DRY_RUN` still applies inside the
+sync. Like a dry run, a download-only run does not move the schedule. With `TWO_WAY_SYNC` on,
+normal runs download as well.
+
+Status also carries `conflicts_open` (read from `conflicts.json`), `resolve_only` next to `download_only`,
+and the summary keys `conflicts` and `conflicts_resolved`; metrics add `folder_sync_conflicts_open`.
+
 After "Sign in to Amazon" succeeds, a sync is queued right away (trigger `sign-in`).
 
 ## `status.json`
@@ -106,8 +118,11 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "dry_run": false,
   "sync_mode": "accumulate",
   "progress": {"done": 12, "total": 340, "uploaded": 11, "skipped": 0, "errors": 1},
+  // while downloading: "phase": "downloading" and
+  // "progress": {"kind": "download", "done": 5, "total": 40, "downloaded": 4, "skipped": 1, "errors": 0}
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
+    "downloaded": 0, "download_bytes": 0, "download_skipped": 0, "download_errors": 0,  // two-way sync
     "tracked": 18342, "delete_blocked": false, "source_complete": true,
     "kept_on_amazon": 0,         // accumulate mode: files deleted locally but kept on Amazon
     "delete_hints": []           // when deletions were held back: what to change, in plain words
@@ -129,11 +144,11 @@ the dashboard shows the `Error:` line from the sync's output instead.
 ```jsonc
 {
   "server_time": "…", "running": false, "stopping": false,
-  "current_run": null,       // {"started_at", "trigger", "dry_run", "phase", "progress"}
+  "current_run": null,       // {"started_at", "trigger", "dry_run", "download_only", "phase", "progress"}
   "last_run": {"started_at", "finished_at", "duration_seconds", "exit_code", "result",
-               "result_text", "trigger", "dry_run", "summary"},
+               "result_text", "trigger", "dry_run", "download_only", "summary"},
   "next_run_at": "…", "interval_hours": 6,
-  "pending": null,           // {"trigger", "dry_run", "run_at"}
+  "pending": null,           // {"trigger", "dry_run", "download_only", "run_at"}
   "upload_window": {"configured": true, "open": false, "window": "23:00-06:00", "timezone": "Europe/Berlin"},
   "storage": {"photo": {"count": 18342, "bytes": 61234567890, "size": "57.0 GB"}},
   "settings": [{"name": "SYNC_MODE", "value": "accumulate"}, …],
@@ -160,7 +175,7 @@ only ever points to `https://github.com/`. Nothing is installed automatically: u
 container (Unraid: Docker tab, "apply update").
 
 `result` is one of `ok`, `error`, `blocked`, `auth`, `stopped`, `interrupted`, `unknown`.
-`trigger` is `schedule`, `webhook`, `sync button`, `dry run button`, `sign-in` or `earlier` (a run
+`trigger` is `schedule`, `webhook`, `sync button`, `dry run button`, `download button`, `sign-in` or `earlier` (a run
 from before the container started).
 
 ## UI components

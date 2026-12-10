@@ -24,6 +24,7 @@ const ACTIVE_WHEN = {
   PRUNE_KEEP_RECENT_DAYS: (v) => v.SYNC_MODE === "accumulate" && ["keep_recent", "both"].includes(v.PRUNE_MODE),
   FOLDER_ALBUM_PREFIX: (v) => v.FOLDER_ALBUMS !== "off",
   TRANSFER_TIMEZONE: (v) => Boolean(v.TRANSFER_WINDOW),
+  TWO_WAY_CONFLICTS: (v) => String(v.TWO_WAY_SYNC) === "true",
 };
 const INACTIVE_NOTE = {
   AP_DELETE_MODE: "Used when deleted files go to the Amazon trash (mirror).",
@@ -32,6 +33,7 @@ const INACTIVE_NOTE = {
   PRUNE_KEEP_RECENT_DAYS: "Used with clean-up after some days.",
   FOLDER_ALBUM_PREFIX: "Used with albums per subfolder.",
   TRANSFER_TIMEZONE: "Used with upload hours.",
+  TWO_WAY_CONFLICTS: "Used with two-way sync.",
 };
 
 function randomSecret() {

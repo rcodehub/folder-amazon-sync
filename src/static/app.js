@@ -2,6 +2,7 @@
 // textContent (never innerHTML), so nothing from the log can become markup.
 
 import { initSettings } from "/static/settings.js";
+import { initConflicts } from "/static/conflicts.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -22,6 +23,8 @@ const TRIGGERS = {
   webhook: "Webhook",
   "sync button": "Sync now button",
   "dry run button": "Dry run button",
+  "download button": "Download from Amazon button",
+  "conflict decisions": "Conflict decisions",
   "sign-in": "Amazon sign-in",
   earlier: "Before the last container start",
 };
@@ -134,6 +137,7 @@ function render(s) {
   const busy = s.running || !!s.pending || s.stopping;
   setDisabled($("btn-sync"), !actions || busy);
   setDisabled($("btn-dry"), !actions || busy);
+  setDisabled($("btn-download"), !actions || busy);
 
   // header line
   let line;
@@ -147,14 +151,26 @@ function render(s) {
   const run = s.current_run;
   $("progress-card").hidden = !run;
   if (run) {
+    $("progress-title").textContent = run.download_only ? "Downloading from Amazon"
+      : run.resolve_only ? "Applying conflict decisions" : "Sync running";
     const p = run.progress;
     const progress = $("progress");
     if (p && p.total) {
       progress.setAttribute("max", String(p.total));
       progress.setAttribute("value", String(p.done));
-      $("progress-label").textContent = `Uploading ${num(p.done)} of ${num(p.total)} new photos`;
-      $("progress-detail").textContent =
-        `${num(p.uploaded)} uploaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
+      if (p.kind === "download") {
+        $("progress-label").textContent = `Downloading ${num(p.done)} of ${num(p.total)} from Amazon`;
+        $("progress-detail").textContent =
+          `${num(p.downloaded)} downloaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
+      } else {
+        $("progress-label").textContent = `Uploading ${num(p.done)} of ${num(p.total)} new photos`;
+        $("progress-detail").textContent =
+          `${num(p.uploaded)} uploaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
+      }
+    } else if (run.phase === "downloading") {
+      progress.removeAttribute("value");
+      $("progress-label").textContent = "Looking for photos on Amazon that are not in the folder…";
+      $("progress-detail").textContent = "";
     } else {
       progress.removeAttribute("value");
       $("progress-label").textContent = run.phase === "finishing" ? "Finishing…" : "Scanning the folder and checking Amazon…";
@@ -186,7 +202,7 @@ function render(s) {
     $("result-text").textContent = "That run was before you signed in to Amazon. The next run uses the sign-in.";
   } else if (last) {
     resultLine.dataset.result = last.result;
-    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + last.result_text;
+    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + (last.resolve_only ? "Conflicts · " : "") + last.result_text;
   } else {
     resultLine.dataset.result = "none";
     $("result-text").textContent = "No run yet";
@@ -237,6 +253,7 @@ function render(s) {
   list.replaceChildren(...items);
   $("errors-empty").hidden = items.length > 0;
   $("error-count").textContent = items.length ? String(items.length) : "";
+  if (conflicts) conflicts.update(s);
 
 
   if (s.log) {
@@ -248,6 +265,7 @@ function render(s) {
 
 let timer = null;
 let lastStatus = null;
+let conflicts = null;
 
 function logTabActive() {
   return $("tabs").value === "log" || $("tabs").getAttribute("value") === "log";
@@ -281,6 +299,25 @@ async function startSync(dryRun) {
     });
     const body = await res.json().catch(() => ({}));
     if (res.status === 202) notify(dryRun ? "Dry run started" : "Sync started", "Progress shows below.", "success");
+    else if (res.status === 409) notify("Already running", "Wait for the current sync to finish.", "warning");
+    else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
+  } catch (e) {
+    notify("Could not start", "The dashboard server did not answer.", "error");
+  }
+  refresh();
+}
+
+async function startDownload() {
+  for (const id of ["btn-sync", "btn-dry", "btn-download"]) setDisabled($(id), true);
+  try {
+    const res = await fetch("/api/download", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: "{}",
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 202) notify("Download started", "Progress shows below.", "success");
     else if (res.status === 409) notify("Already running", "Wait for the current sync to finish.", "warning");
     else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
   } catch (e) {
@@ -402,6 +439,7 @@ async function removeAmazonLogin() {
 
 $("btn-sync").querySelector("button").addEventListener("click", () => startSync(false));
 $("btn-dry").querySelector("button").addEventListener("click", () => startSync(true));
+$("btn-download").querySelector("button").addEventListener("click", startDownload);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 customElements.whenDefined("ui-tabs").then(() => {
@@ -420,4 +458,5 @@ window.addEventListener("fas-theme", showMode);
 showMode();
 
 initSettings({ postJSON, notify, refresh });
+conflicts = initConflicts({ postJSON, notify, refresh });
 refresh();
