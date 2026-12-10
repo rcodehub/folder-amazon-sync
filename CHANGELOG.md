@@ -10,6 +10,39 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.4.0] - 2026-12-09
+
+### Added
+
+- **Settings tab.** Every setting is on the dashboard, grouped (What and when, Deleting from
+  Amazon, Files, Speed and limits, Amazon, Integrations), explained, and shown with its
+  variable name. Saved in `/data/settings.json` (mode 0600), which every run reads again, so
+  changes apply from the next run without restarting the container; the schedule, webhook
+  secret and delay, health check URL, metrics and update check change at once. Before saving,
+  the values go through the sync's own configuration check (`folder_sync.py check-config`),
+  so a value that would break a run is refused with the reason next to the field. Secrets
+  are never sent to the browser (only "set" / "not set"); the webhook secret can be generated.
+- **Appearance tab** with the same options as AutoExtract, AutoCompress and AutoDate: 11 colour
+  themes in light and dark, the Classic, Console, Cockpit and Editorial styles, corners,
+  spacing, font, shadows and page width. Saved for every browser (`/data/ui.json`, also used by
+  the login page); light/dark is per browser, also from a ☾/☀ button in the header.
+- Link to the devices signed in to your Amazon account, in the sign-in card.
+
+### Changed
+
+- **The Unraid template only has the photos folder, data folder, port and dashboard password.**
+  On the first start, the container variables are copied into the settings file once; after
+  that they are ignored and the Settings tab lists any that differ, so they can be removed.
+  New installs start with a dry run; the Amazon site comes from an existing sign-in, else `com`.
+- The console sign-in (`amazon-login`) uses the Amazon site saved on the dashboard.
+- Exit code 3 on the dashboard now reads "Amazon sign-in missing or no longer accepted".
+
+### Fixed
+
+- After signing in to Amazon, the Result card kept showing the "not signed in" failure of the
+  run at container start until the next scheduled run (6 hours later). Signing in now starts a
+  sync right away, and until it ends the card says that the failed run was before the sign-in.
+
 ## [0.3.1] - 2026-12-09
 
 ### Changed

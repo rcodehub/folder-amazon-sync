@@ -1,0 +1,330 @@
+// Settings tab (saved to /data/settings.json, applied without a restart) and the
+// Appearance tab (themes and styles from theme.js). Values go in with textContent and
+// properties only, never innerHTML.
+
+const $ = (id) => document.getElementById(id);
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === "text") node.textContent = v;
+    else if (k === "class") node.className = v;
+    else node.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const child of children) if (child) node.append(child);
+  return node;
+}
+
+// which settings only matter for one mode (shown dimmed otherwise)
+const ACTIVE_WHEN = {
+  AP_DELETE_MODE: (v) => v.SYNC_MODE === "mirror",
+  PRUNE_MODE: (v) => v.SYNC_MODE === "accumulate",
+  PRUNE_MAX_COUNT: (v) => v.SYNC_MODE === "accumulate" && ["max_count", "both"].includes(v.PRUNE_MODE),
+  PRUNE_KEEP_RECENT_DAYS: (v) => v.SYNC_MODE === "accumulate" && ["keep_recent", "both"].includes(v.PRUNE_MODE),
+  FOLDER_ALBUM_PREFIX: (v) => v.FOLDER_ALBUMS !== "off",
+  TRANSFER_TIMEZONE: (v) => Boolean(v.TRANSFER_WINDOW),
+};
+const INACTIVE_NOTE = {
+  AP_DELETE_MODE: "Used when deleted files go to the Amazon trash (mirror).",
+  PRUNE_MODE: "Used when files are kept on Amazon.",
+  PRUNE_MAX_COUNT: "Used with clean-up above a number of files.",
+  PRUNE_KEEP_RECENT_DAYS: "Used with clean-up after some days.",
+  FOLDER_ALBUM_PREFIX: "Used with albums per subfolder.",
+  TRANSFER_TIMEZONE: "Used with upload hours.",
+};
+
+function randomSecret() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function initSettings({ postJSON, notify, refresh }) {
+  let view = null; // last /api/settings answer
+  let saved = {}; // values as loaded (secrets: {set})
+  let edits = {}; // key -> new value (secrets: string, "" = remove)
+  const fields = {}; // key -> {wrap, error, field}
+
+  const current = () => {
+    const out = {};
+    for (const [k, v] of Object.entries(saved)) out[k] = k in edits ? edits[k] : v;
+    return out;
+  };
+
+  function setEdit(key, value) {
+    const field = fields[key].field;
+    const original = field.type === "secret" ? undefined : saved[key];
+    if (field.type !== "secret" && String(value) === String(original)) delete edits[key];
+    else edits[key] = value;
+    clearError(key);
+    updateState();
+  }
+
+  function clearError(key) {
+    const f = fields[key];
+    if (!f) return;
+    f.wrap.removeAttribute("invalid");
+    f.error.hidden = true;
+    f.error.textContent = "";
+  }
+
+  function showError(key, message) {
+    const f = fields[key];
+    if (!f) return false;
+    f.wrap.setAttribute("invalid", "");
+    f.error.textContent = message;
+    f.error.hidden = false;
+    return true;
+  }
+
+  function updateState() {
+    const dirty = Object.keys(edits).length > 0;
+    $("settings-save").querySelector("button").disabled = !dirty || !view || !view.editable;
+    $("settings-discard").querySelector("button").disabled = !dirty;
+    $("settings-bar").toggleAttribute("data-dirty", dirty);
+    const values = current();
+    for (const [key, test] of Object.entries(ACTIVE_WHEN)) {
+      const f = fields[key];
+      if (!f) continue;
+      const active = test(values);
+      f.wrap.toggleAttribute("data-inactive", !active);
+      f.note.textContent = active ? "" : INACTIVE_NOTE[key];
+      f.note.hidden = active;
+    }
+    if (dirty) $("settings-status").textContent = `${Object.keys(edits).length} unsaved change(s).`;
+  }
+
+  function control(field, value, editable) {
+    const key = field.key;
+    const id = `set-${key}`;
+    if (field.type === "bool") {
+      const sw = el("ui-switch", { id, name: key, "default-checked": value === "true", disabled: !editable },
+        el("ui-switch-thumb"));
+      sw.addEventListener("checkedchange", (e) => setEdit(key, e.detail.value ? "true" : "false"));
+      return sw;
+    }
+    if (field.type === "choice") {
+      const select = el("ui-select", { id, name: key, "default-value": value, disabled: !editable },
+        el("ui-select-trigger", {}, el("button", { type: "button", "aria-label": field.label }, el("ui-select-value"))),
+        el("ui-select-content", {}, ...field.options.map(([v, label]) => el("ui-select-item", { value: v, text: label }))));
+      select.addEventListener("valuechange", (e) => setEdit(key, e.detail.value == null ? "" : String(e.detail.value)));
+      return select;
+    }
+    if (field.type === "int" || field.type === "number") {
+      const attrs = { id, name: key, min: field.min, max: field.max, step: field.step || 1, disabled: !editable,
+                      locale: "en-US" };
+      if (value !== "") attrs["default-value"] = value;
+      const input = el("input", { "aria-label": field.label, placeholder: field.optional ? "Not set" : null });
+      const num = el("ui-number-input", attrs,
+        el("ui-number-input-group", {},
+          el("ui-number-input-decrement", {}, el("button", { type: "button", "aria-label": "Less" })),
+          el("ui-number-input-control", {}, input),
+          el("ui-number-input-increment", {}, el("button", { type: "button", "aria-label": "More" }))));
+      num.addEventListener("valuechange", (e) => setEdit(key, e.detail.value == null ? "" : String(e.detail.value)));
+      // plain numbers (2048, not 2,048): they are compared with and saved as plain text
+      customElements.whenDefined("ui-number-input").then(() => {
+        num.format = { useGrouping: false, maximumFractionDigits: 4 };
+      });
+      return num;
+    }
+    if (field.type === "secret") {
+      const isSet = Boolean(value && value.set);
+      const status = el("span", { class: "secret-state", text: isSet ? "Set" : "Not set" });
+      const input = el("input", { type: "password", autocomplete: "off", "aria-label": field.label,
+                                  placeholder: isSet ? "Type a new value to replace it" : "Not set",
+                                  disabled: !editable });
+      const pw = el("ui-password-input", {}, input,
+        el("ui-password-input-toggle", {}, el("button", { type: "button", "aria-label": "Show" })));
+      input.addEventListener("input", () => {
+        if (input.value) setEdit(key, input.value);
+        else { delete edits[key]; clearError(key); updateState(); }
+      });
+      const row = el("div", { class: "secret-row" }, status, pw);
+      if (editable && key === "WEBHOOK_SECRET") {
+        const gen = el("button", { type: "button", class: "small-button", text: "Generate" });
+        gen.addEventListener("click", () => {
+          input.value = randomSecret();
+          input.type = "text";
+          setEdit(key, input.value);
+        });
+        row.append(gen);
+      }
+      if (editable && isSet) {
+        const remove = el("button", { type: "button", class: "small-button", text: "Remove" });
+        remove.addEventListener("click", () => {
+          input.value = "";
+          status.textContent = "Will be removed when you save";
+          setEdit(key, "");
+        });
+        row.append(remove);
+      }
+      return row;
+    }
+    const input = el("input", { type: "text", "aria-label": field.label, placeholder: field.placeholder || "",
+                                maxlength: field.max, disabled: !editable, spellcheck: "false" });
+    input.value = value;
+    input.addEventListener("input", () => setEdit(key, input.value));
+    return el("ui-input", {}, input);
+  }
+
+  function render() {
+    const editable = view.editable;
+    const container = $("settings-sections");
+    const sections = view.sections.map((section) => {
+      const body = section.fields.map((field) => {
+        const value = view.values[field.key];
+        const wrap = el("ui-field", { class: `setting setting-${field.type}`, "data-key": field.key });
+        const label = el("ui-field-label", {}, el("span", { text: field.label }),
+          el("code", { class: "setting-key", text: field.key }));
+        const error = el("ui-field-error", { match: "true", hidden: true });
+        const note = el("p", { class: "setting-note", hidden: true });
+        wrap.append(label, control(field, value, editable),
+          el("ui-field-description", { text: field.help }), note, error);
+        fields[field.key] = { wrap, error, note, field };
+        return wrap;
+      });
+      return el("fieldset", { class: "settings-section panel", "data-section": section.id },
+        el("legend", { text: section.title }), ...body);
+    });
+    container.replaceChildren(...sections);
+
+    const note = $("settings-note");
+    const lines = [];
+    if (!editable) lines.push("Read-only: set DASHBOARD_PASSWORD on the container to change settings here.");
+    if (view.ignored_variables.length) {
+      lines.push(`These container variables are ignored because the setting is saved here: ${view.ignored_variables.join(", ")}. ` +
+        "You can remove them from the container template.");
+    }
+    if (view.running) lines.push("A sync is running now; changes apply from the next run.");
+    note.textContent = lines.join(" ");
+    note.hidden = lines.length === 0;
+    $("settings-status").textContent = view.saved
+      ? "Changes apply from the next run; no restart needed."
+      : "Showing the container variables. Saving here keeps the settings on the dashboard from now on.";
+    updateState();
+  }
+
+  async function load() {
+    try {
+      const res = await fetch("/api/settings", { credentials: "same-origin" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      view = await res.json();
+    } catch (e) {
+      $("settings-sections").replaceChildren(el("p", { class: "muted", text: `Could not load the settings (${e.message}).` }));
+      return;
+    }
+    saved = { ...view.values };
+    edits = {};
+    // draw now: the UI SDK loads each component when its tag first appears, then upgrades it
+    render();
+  }
+
+  $("settings-discard").querySelector("button").addEventListener("click", () => load());
+  $("settings-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!Object.keys(edits).length) return;
+    const button = $("settings-save").querySelector("button");
+    button.disabled = true;
+    $("settings-status").textContent = "Checking and saving…";
+    const { res, body } = await postJSON("/api/settings", { values: edits }).catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
+    if (!res.ok) {
+      let placed = false;
+      for (const [key, message] of Object.entries(body.errors || {})) placed = showError(key, message) || placed;
+      $("settings-status").textContent = body.error || `Not saved (HTTP ${res.status}).`;
+      notify("Settings not saved", body.error || `HTTP ${res.status}`, "error");
+      if (placed) document.querySelector(".setting[invalid]")?.scrollIntoView({ block: "center", behavior: "smooth" });
+      button.disabled = false;
+      return;
+    }
+    const parts = [];
+    if ((body.now || []).length) parts.push(`in effect now: ${body.now.join(", ")}`);
+    const later = (body.next_run || []).filter((k) => !(body.now || []).includes(k));
+    if (later.length) parts.push(`from the next run: ${later.join(", ")}`);
+    notify("Settings saved", parts.length ? parts.join("; ") + "." : "Nothing changed.", "success");
+    await load();
+    refresh();
+  });
+
+  // Appearance -----------------------------------------------------------------------
+  const Theme = window.Theme;
+  let look = Theme ? Theme.look : {};
+  let saveTimer = null;
+
+  function saveLook() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      if (!view || !view.editable) {
+        $("look-status").textContent = "Shown in this browser only: set DASHBOARD_PASSWORD to save it for everyone.";
+        return;
+      }
+      const { res } = await postJSON("/api/ui/look", look).catch(() => ({ res: { ok: false } }));
+      $("look-status").textContent = res.ok ? "Saved for every browser." : "Could not save the look.";
+    }, 400);
+  }
+
+  function setLook(change) {
+    look = { ...look, ...change };
+    Theme.apply(look);
+    markLook();
+    saveLook();
+  }
+
+  function markLook() {
+    for (const b of document.querySelectorAll("#look-themes [data-id]")) b.setAttribute("aria-checked", String(b.dataset.id === look.theme));
+    for (const b of document.querySelectorAll("#look-styles [data-id]")) b.setAttribute("aria-checked", String(b.dataset.id === look.style));
+  }
+
+  function buildLook() {
+    if (!Theme) return;
+    const mode = Theme.mode.effective();
+    $("look-themes").replaceChildren(...Theme.THEMES.map((t) => {
+      const p = t[mode];
+      const chip = el("span", { class: "swatch-colors", "aria-hidden": "true" },
+        el("span", { class: "sw-bg" }), el("span", { class: "sw-surface" }), el("span", { class: "sw-accent" }));
+      chip.children[0].style.background = p.bg;
+      chip.children[1].style.background = p.surface;
+      chip.children[2].style.background = p.accent;
+      const b = el("button", { type: "button", class: "swatch", role: "radio", "data-id": t.id }, chip, el("span", { text: t.name }));
+      b.addEventListener("click", () => setLook({ theme: t.id }));
+      return b;
+    }));
+    $("look-styles").replaceChildren(...Theme.STYLES.map((st) => {
+      const b = el("button", { type: "button", class: "style-card", role: "radio", "data-id": st.id, "data-preview": st.id },
+        el("span", { class: "style-name", text: st.name }), el("span", { class: "muted small", text: st.desc }));
+      b.addEventListener("click", () => setLook({ style: st.id }));
+      return b;
+    }));
+    markLook();
+  }
+
+  const lookControls = { radius: "look-radius", density: "look-density", font: "look-font", shadow: "look-shadow", width: "look-width" };
+  customElements.whenDefined("ui-segmented-control").then(() => {
+    for (const [key, id] of Object.entries(lookControls)) {
+      const c = $(id);
+      c.value = String(look[key] ?? "");
+      c.addEventListener("valuechange", (e) => {
+        const v = e.detail.value;
+        setLook({ [key]: key === "radius" ? Number(v) : v });
+      });
+    }
+    const m = $("look-mode");
+    m.value = Theme ? Theme.mode.pref() : "auto";
+    m.addEventListener("valuechange", (e) => Theme.mode.set(e.detail.value));
+  });
+  window.addEventListener("fas-theme", () => {
+    // the server's saved look may arrive after the page; keep the controls in step
+    look = Theme.look;
+    buildLook();
+    for (const [key, id] of Object.entries(lookControls)) {
+      const c = $(id);
+      if (c && String(c.value ?? "") !== String(look[key] ?? "")) c.value = String(look[key] ?? "");
+    }
+    const m = $("look-mode");
+    if (m && m.value !== Theme.mode.pref()) m.value = Theme.mode.pref();
+  });
+  buildLook();
+
+  load();
+  return { reload: load };
+}

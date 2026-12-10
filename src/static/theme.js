@@ -1,7 +1,193 @@
-// Applies the saved theme before first paint (classic script, no inline code: CSP).
+"use strict";
+/*
+ * Look & feel for Folder-Amazon-Sync: the same themes and styles as AutoExtract, AutoCompress,
+ * AutoDate and unraid-home, mapped onto the UI SDK tokens (--ui-*) plus a few of our own (--app-*).
+ * Loaded in <head> (a classic script, no inline code: CSP) so the saved look applies before paint.
+ *
+ * look  = { theme, style, radius, density, font, shadow, width, mode }  saved on the server (/data/ui.json)
+ * mode  = auto | light | dark; each browser can override it (localStorage), the server value is the default.
+ * style = classic | console | cockpit | editorial. Classic is the original design; the others (app.css)
+ *         bring their own neutrals and layout and only take the ACCENT colour from the theme.
+ */
 (function () {
-  try {
-    var theme = localStorage.getItem("ias-theme");
-    if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
-  } catch (e) { /* storage blocked: follow the system */ }
+  const P = (bg, surface, text, muted, border, accent, extra) => ({ bg, surface, text, muted, border, accent, ...extra });
+  const THEMES = [
+    { id: "default", name: "Folder-Amazon-Sync",
+      light: P("#ffffff", "#ffffff", "#0a0a0a", "#737373", "#e5e5e5", "#171717"),
+      dark: P("#0a0a0a", "#0a0a0a", "#fafafa", "#a3a3a3", "#2e2e2e", "#fafafa") },
+    { id: "unraid", name: "Unraid orange",
+      light: P("#f4f5f7", "#ffffff", "#1b1f24", "#667085", "#dde1e6", "#e8590c"),
+      dark: P("#111317", "#1a1d23", "#e6e8eb", "#8b94a3", "#2c313a", "#f76707") },
+    { id: "midnight", name: "Midnight",
+      light: P("#eef2fb", "#ffffff", "#14213d", "#5c6b8a", "#d5ddf0", "#3b82f6"),
+      dark: P("#0b1020", "#141b34", "#e6ebff", "#8a96bd", "#25305a", "#5aa2ff", { bg2: "#131a33" }) },
+    { id: "nord", name: "Nord",
+      light: P("#eceff4", "#ffffff", "#2e3440", "#5e6b81", "#d8dee9", "#5e81ac"),
+      dark: P("#2e3440", "#3b4252", "#eceff4", "#a3adc2", "#4c566a", "#88c0d0") },
+    { id: "dracula", name: "Dracula",
+      light: P("#f8f8f2", "#ffffff", "#282a36", "#6272a4", "#e1e1d8", "#7c4dff"),
+      dark: P("#282a36", "#343746", "#f8f8f2", "#a6aecc", "#44475a", "#bd93f9") },
+    { id: "solarized", name: "Solarized",
+      light: P("#fdf6e3", "#fffbf0", "#586e75", "#93a1a1", "#eee8d5", "#b58900"),
+      dark: P("#002b36", "#073642", "#93a1a1", "#657b83", "#0f4452", "#2aa198") },
+    { id: "forest", name: "Forest",
+      light: P("#eef3ec", "#ffffff", "#1d2b1f", "#607264", "#d3dfd0", "#2f9e44"),
+      dark: P("#0f1a12", "#17241a", "#e3efe4", "#8aa38d", "#264030", "#51cf66", { bg2: "#16261a" }) },
+    { id: "rose", name: "Rosé",
+      light: P("#fdf1f4", "#ffffff", "#3a1f2b", "#8a6572", "#f3d5de", "#e64980"),
+      dark: P("#1b1116", "#26181f", "#f6e7ec", "#b58b99", "#3d2530", "#f06595") },
+    { id: "glass", name: "Glass", glass: true,
+      light: P("#dfe9f5", "#ffffff", "#1b2230", "#55627a", "#ffffff", "#3b82f6", { bg2: "#f5dfe9" }),
+      dark: P("#0d1224", "#1b2038", "#eef1ff", "#a2acd0", "#3a4170", "#7aa2ff", { bg2: "#2a1038" }) },
+    { id: "contrast", name: "High contrast", border: 2,
+      light: P("#ffffff", "#ffffff", "#000000", "#333333", "#000000", "#0044cc"),
+      dark: P("#000000", "#000000", "#ffffff", "#dddddd", "#ffffff", "#ffd400") },
+    { id: "terminal", name: "Terminal", font: "mono",
+      light: P("#f2f5ee", "#f8faf4", "#1a2a14", "#4b6a3c", "#9fb88f", "#2f7d12"),
+      dark: P("#050805", "#0a120a", "#7dff6a", "#3fa032", "#1f4d1a", "#39ff14") },
+  ];
+  const FONTS = {
+    system: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+    rounded: 'ui-rounded, "SF Pro Rounded", Nunito, "Segoe UI", system-ui, sans-serif',
+    serif: 'Georgia, "Times New Roman", serif',
+    mono: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+  };
+  const DENSITY = { compact: { pad: "14px", gap: "12px" }, comfortable: { pad: "20px", gap: "16px" },
+                    spacious: { pad: "28px", gap: "24px" } };
+  const WIDTH = { standard: "72rem", wide: "100rem", full: "100%" };
+  const DEFAULTS = { theme: "default", radius: 0, density: "comfortable", font: "", shadow: "none",
+                     width: "standard", mode: "auto", style: "classic" };
+  const STYLES = [
+    { id: "classic", name: "Classic", desc: "Cards and clean lines" },
+    { id: "console", name: "Console", desc: "Hard borders, block type, mono",
+      light: { bg: "#f1efe7", surface: "#f1efe7", text: "#111111", muted: "#55524a", border: "#111111" },
+      dark: { bg: "#0d0d0c", surface: "#0d0d0c", text: "#e9e6dc", muted: "#9a968a", border: "#e9e6dc" } },
+    { id: "cockpit", name: "Cockpit", desc: "Dark panels, gauges and readouts",
+      light: { bg: "#e7eaee", surface: "#f7f8fa", text: "#141a22", muted: "#4f5a68", border: "#cfd5dd", panel: "#f7f8fa" },
+      dark: { bg: "#0a0e14", surface: "#121821", text: "#e3e9f0", muted: "#8d9aab", border: "#2a3340", panel: "#121821" } },
+    { id: "editorial", name: "Editorial", desc: "Newspaper columns, serif headlines",
+      light: { bg: "#f8f5ee", surface: "#f8f5ee", text: "#1c1a16", muted: "#6b6559", border: "#d9d2c3" },
+      dark: { bg: "#15130f", surface: "#15130f", text: "#ece6d8", muted: "#a39b8b", border: "#3a352c" } },
+  ];
+  // status colours stay recognisable in every theme
+  const STATUS = {
+    light: { warn: "#b45309", bad: "#b42318", ok: "#15803d" },
+    dark: { warn: "#fbbf24", bad: "#f87171", ok: "#4ade80" },
+  };
+
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+  };
+  // the light/dark choice of the old footer control carries over
+  const legacy = store.get("ias-theme");
+  if (legacy === "light" || legacy === "dark") store.set("fas-mode", legacy);
+  if (legacy) store.set("ias-theme", null);
+
+  const root = document.documentElement;
+  const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let look = { ...DEFAULTS };
+  let applied = [];
+
+  const isMode = (v) => v === "auto" || v === "light" || v === "dark";
+  const modePref = () => { const v = store.get("fas-mode"); return isMode(v) ? v : (isMode(look.mode) ? look.mode : "auto"); };
+  const effective = () => { const p = modePref(); return p === "auto" ? (mq && mq.matches ? "dark" : "light") : p; };
+
+  function luminance(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return 0;
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  function contrast(a, b) { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  // darken (or lighten) the accent until it reads as text (4.5:1) on the given background
+  function readable(accent, bg, ink) {
+    const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+    if (!/^#[0-9a-f]{6}$/i.test(accent) || !/^#[0-9a-f]{6}$/i.test(ink)) return ink;
+    const A = rgb(accent), I = rgb(ink);
+    for (let k = 0; k <= 10; k++) {
+      const f = 1 - k / 10;
+      const hex = "#" + A.map((v, i) => Math.round(v * f + I[i] * (1 - f)).toString(16).padStart(2, "0")).join("");
+      if (contrast(hex, bg) >= 4.5) return hex;
+    }
+    return ink;
+  }
+
+  function apply(next, opts) {
+    look = { ...DEFAULTS, ...(next || {}) };
+    const t = THEMES.find((x) => x.id === look.theme) || THEMES[0];
+    const mode = effective();
+    const sty = STYLES.find((x) => x.id === look.style && x.light) || STYLES[0];
+    if (!sty.light) look.style = "classic";
+    const p = sty.light ? { ...t[mode], ...sty[mode] } : t[mode];
+    root.dataset.style = sty.id;
+    root.dataset.mode = mode;
+    root.dataset.theme = t.id;
+    root.style.colorScheme = mode;
+    for (const n of applied) root.style.removeProperty(n);
+    applied = [];
+    const set = (n, v) => { root.style.setProperty(n, v); applied.push(n); };
+    const glass = t.glass && !sty.light;
+    const st = STATUS[mode];
+    const accentText = readable(t[mode].accent, p.surface, p.text);
+    // UI SDK tokens (inputs, buttons, dialogs, menus follow these)
+    set("--ui-background", p.surface);
+    set("--ui-foreground", p.text);
+    set("--ui-muted", `color-mix(in srgb, ${p.text} ${mode === "dark" ? 9 : 5}%, ${p.surface})`);
+    set("--ui-muted-foreground", p.muted);
+    set("--ui-border", p.border);
+    set("--ui-input", `color-mix(in srgb, ${p.muted} 70%, ${p.surface})`);
+    set("--ui-primary", sty.light ? accentText : p.accent);
+    set("--ui-primary-foreground", luminance(sty.light ? accentText : p.accent) > 0.4 ? "#111111" : "#ffffff");
+    set("--ui-destructive", st.bad);
+    set("--ui-ring", `color-mix(in srgb, ${p.accent} 30%, ${p.surface})`);
+    set("--ui-ring-border", p.accent);
+    set("--ui-overlay", `color-mix(in srgb, ${p.bg} 70%, transparent)`);
+    const r = Math.max(0, Math.min(24, Number(look.radius) || 0));
+    set("--ui-radius", r + "px");
+    set("--ui-font-sans", FONTS[look.font || t.font || "system"] || FONTS.system);
+    // our own
+    set("--app-bg", p.bg);
+    set("--app-bg-fill", p.bg2 && !sty.light ? `linear-gradient(135deg, ${p.bg}, ${p.bg2})` : p.bg);
+    set("--app-panel", p.panel ? p.panel : glass ? `color-mix(in srgb, ${p.surface} ${mode === "dark" ? 55 : 60}%, transparent)` : p.surface);
+    set("--app-blur", glass ? "14px" : "0px");
+    set("--app-accent", p.accent);
+    set("--app-accent-text", accentText);
+    set("--app-accent-soft", `color-mix(in srgb, ${p.accent} ${mode === "dark" ? 22 : 14}%, ${p.surface})`);
+    set("--app-ok", st.ok);
+    set("--app-warn", st.warn);
+    set("--app-bad", st.bad);
+    set("--app-bw", (sty.light ? 1 : (t.border || 1)) + "px");
+    const d = DENSITY[look.density] || DENSITY.comfortable;
+    set("--app-pad", d.pad);
+    set("--app-gap", d.gap);
+    set("--app-shadow", look.shadow === "soft" ? (mode === "dark" ? "0 1px 2px rgb(0 0 0 / .45), 0 2px 8px rgb(0 0 0 / .25)"
+      : "0 1px 2px rgb(0 0 0 / .06), 0 2px 8px rgb(0 0 0 / .05)")
+      : look.shadow === "strong" ? "0 4px 14px rgb(0 0 0 / .2), 0 1px 3px rgb(0 0 0 / .14)" : "none");
+    set("--app-maxw", WIDTH[look.width] || WIDTH.standard);
+    if (!opts || opts.cache !== false) store.set("fas-look", JSON.stringify(look));
+    window.dispatchEvent(new Event("fas-theme"));
+  }
+
+  const mode = {
+    pref: modePref,
+    effective,
+    set(v) { if (isMode(v)) { store.set("fas-mode", v === look.mode ? null : v); apply(look); } },
+    toggle() { mode.set(effective() === "dark" ? "light" : "dark"); },
+  };
+  if (mq && mq.addEventListener) mq.addEventListener("change", () => { if (modePref() === "auto") apply(look); });
+
+  window.Theme = { THEMES, STYLES, FONTS, DENSITY, WIDTH, DEFAULTS, apply, mode, get look() { return { ...look }; } };
+
+  let cached = null;
+  try { cached = JSON.parse(store.get("fas-look") || "null"); } catch (e) { /* ignore */ }
+  apply(cached && typeof cached === "object" ? cached : DEFAULTS, { cache: false });
+  // then the look saved on the server (shared by every browser and the login page)
+  if (window.fetch) {
+    fetch("/api/ui/look", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((saved) => { if (saved && typeof saved === "object") apply(saved); })
+      .catch(() => { /* offline: keep the cached look */ });
+  }
 })();

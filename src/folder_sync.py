@@ -217,8 +217,45 @@ class AmazonAuthError(AmazonError):
 # Configuration
 
 
+# Settings made on the dashboard (STATE_DIR/settings.json). When the file exists it is
+# the only source for these settings: container variables with the same names are
+# ignored, and a setting missing from it takes its default.
+SETTINGS_FILE_NAME = "settings.json"
+SETTING_KEYS = (
+    "DRY_RUN", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
+    "SYNC_INTERVAL_HOURS",
+    "SYNC_MODE", "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
+    "PRUNE_MODE", "PRUNE_MAX_COUNT", "PRUNE_KEEP_RECENT_DAYS",
+    "SKIP_RAW", "MAX_FILE_MB", "EXCLUDE_PATTERNS", "MIN_FILE_AGE_SECONDS",
+    "UPLOAD_WORKERS", "MAX_UPLOAD_KBPS", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE", "VIDEO_USAGE_LIMIT_GB",
+    "AMAZON_MAX_RETRIES",
+    "AP_TLD", "AP_USER_AGENT",
+    "WEBHOOK_SECRET", "WEBHOOK_DEBOUNCE_SECONDS", "HEALTHCHECK_URL", "METRICS", "VERSION_CHECK",
+)
+_SETTINGS: dict[str, str] | None = None
+
+
+def load_settings(state_dir: Path) -> dict[str, str] | None:
+    """The dashboard's saved settings, or None when there are none (container variables apply)."""
+    path = Path(state_dir) / SETTINGS_FILE_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise ConfigError(f"{path} is unreadable ({e}); fix or delete it") from None
+    values = data.get("values") if isinstance(data, dict) else None
+    if not isinstance(values, dict):
+        raise ConfigError(f"{path} is not a settings file; fix or delete it")
+    return {k: str(v) for k, v in values.items() if k in SETTING_KEYS and isinstance(v, (str, int, float, bool))}
+
+
 def _env(name: str, default: str | None = None) -> str | None:
-    """Read NAME, or the contents of the file named by NAME_FILE (Docker secrets)."""
+    """Read a setting: the dashboard's settings file first (for SETTING_KEYS), else NAME,
+    or the contents of the file named by NAME_FILE (Docker secrets)."""
+    if _SETTINGS is not None and name in SETTING_KEYS:
+        value = _SETTINGS.get(name)
+        return value if value else default
     file_path = os.getenv(f"{name}_FILE")
     if file_path:
         try:
@@ -2616,13 +2653,42 @@ def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
     return total_finished, total_failed
 
 
+def check_config() -> int:
+    """Validate settings read as JSON from stdin ({"KEY": "value"}) as a run would; used by
+    the dashboard before it saves. Prints "ok" or the problem; changes nothing."""
+    global _SETTINGS
+    try:
+        values = json.loads(sys.stdin.read() or "{}")
+        if not isinstance(values, dict):
+            raise ValueError("expected an object")
+    except ValueError as e:
+        print(f"Error: settings are not valid JSON ({e})")
+        return EXIT_ERROR
+    _SETTINGS = {k: str(v) for k, v in values.items() if k in SETTING_KEYS}
+    try:
+        _configure()
+    except ConfigError as e:
+        print(f"Error: {e}")
+        return EXIT_ERROR
+    print("ok")
+    return EXIT_OK
+
+
 def main(argv: list[str] | tuple = ()) -> int:
+    global _SETTINGS
+    if list(argv) == ["check-config"]:
+        return check_config()
+    try:
+        _SETTINGS = load_settings(Path(os.getenv("STATE_DIR") or "/data"))
+    except ConfigError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return EXIT_ERROR
     if list(argv) == ["amazon-login"]:
         return amazon_login()
     if list(argv) == ["amazon-logout"]:
         return amazon_logout()
     if argv:
-        print("Usage: folder_sync.py [amazon-login | amazon-logout]", file=sys.stderr)
+        print("Usage: folder_sync.py [amazon-login | amazon-logout | check-config]", file=sys.stderr)
         return EXIT_ERROR
     try:
         _configure()

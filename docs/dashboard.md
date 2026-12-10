@@ -39,6 +39,10 @@ entrypoint.sh
 | POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` read-only or bad CSRF |
 | POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
+| GET | `/api/settings` | login | The Settings tab: `sections` (fields with label, help, type, limits), `values` (secrets only as `{"set": bool}`), `saved`, `ignored_variables`, `editable`, `running` |
+| POST | `/api/settings` | login + CSRF | `{"values": {"KEY": "value"}}` (only changed keys; a secret as `null` keeps it, `""` removes it). Field checks, then the dashboard's own config, then `folder_sync.py check-config`; `200 {"status", "changed", "now", "next_run"}` or `400 {"error", "errors": {"KEY": "reason"}}`. Writes `settings.json` atomically (0600) and applies it in place |
+| GET | `/api/ui/look` | none | The saved look (`theme`, `style`, `radius`, `density`, `font`, `shadow`, `width`, `mode`); no secrets, read by the login page too |
+| POST | `/api/ui/look` | login + CSRF | Saves the look to `ui.json`; unknown fields and values are dropped |
 | GET | `/metrics` | login | Prometheus text format, only with `METRICS=true` (else 404) |
 | GET | `/static/…` | none | Page assets and the vendored UI SDK. Served from a fixed list built at startup; nothing else on disk is reachable |
 
@@ -58,6 +62,19 @@ script), `X-Frame-Options: DENY`, `nosniff` and `Cache-Control: no-store`.
 Secrets are never shown: the Settings tab lists only non-secret variables, the log tail is masked again with every configured
 secret value and common token patterns, and every HTML/JSON response is scrubbed of those
 values before it is sent.
+
+## Settings
+
+`STATE_DIR/settings.json` = `{"version": 1, "values": {"KEY": "value", ...}}`. The dashboard
+creates it on its first start from the container variables (`ensure_settings`), and from then
+on it is the only source for the keys in `folder_sync.SETTING_KEYS` (the same set as
+`SETTINGS_SCHEMA` in `dashboard.py`; a test keeps them equal): the sync reads it at the start
+of every run and the dashboard re-applies it after every save (`Config.reload`), so no restart
+is needed. `SYNC_INTERVAL_HOURS` moves the next run at once (counted from the end of the last
+real run). Container-only variables: `DASHBOARD_PASSWORD`, `DASHBOARD`, `DASHBOARD_PORT`,
+`DASHBOARD_BIND`, `RUN_ONCE`, `SOURCE_DIR`, `STATE_DIR`, `AP_CONTENT_URL`, `TZ`.
+
+After "Sign in to Amazon" succeeds, a sync is queued right away (trigger `sign-in`).
 
 ## `status.json`
 
@@ -132,7 +149,7 @@ only ever points to `https://github.com/`. Nothing is installed automatically: u
 container (Unraid: Docker tab, "apply update").
 
 `result` is one of `ok`, `error`, `blocked`, `auth`, `stopped`, `interrupted`, `unknown`.
-`trigger` is `schedule`, `webhook`, `sync button`, `dry run button` or `earlier` (a run
+`trigger` is `schedule`, `webhook`, `sync button`, `dry run button`, `sign-in` or `earlier` (a run
 from before the container started).
 
 ## UI components

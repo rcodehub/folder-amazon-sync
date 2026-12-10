@@ -19,6 +19,7 @@ import re
 import secrets
 import signal
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -62,7 +63,7 @@ EXIT_MEANINGS = {
     0: ("ok", "Success"),
     1: ("error", "Finished with errors (config, unreadable folder, or failed uploads). See the log."),
     2: ("blocked", "Synced, but some deletions were held back (see below)."),
-    3: ("auth", 'Not signed in to Amazon, or the sign-in was removed. Use "Sign in to Amazon".'),
+    3: ("auth", 'Amazon sign-in missing or no longer accepted. Use "Sign in to Amazon".'),
 }
 
 # Variables whose values must never leave this process (checked in every response).
@@ -149,15 +150,287 @@ def _same_secret(given, expected):
     return hmac.compare_digest(_digest(given or ""), _digest(expected))
 
 
-class Config:
-    """Dashboard settings from the environment."""
+# Settings made on the dashboard ------------------------------------------------------
+#
+# Saved in STATE_DIR/settings.json. Once that file exists it is the only source for these
+# settings (the sync reads it too); container variables with the same names are ignored.
+# Each run reads it again, so a change applies from the next run without a restart; the
+# schedule, webhook, metrics and update check change at once.
 
-    def __init__(self, environ=None):
+SETTINGS_FILE = "settings.json"
+LOOK_FILE = "ui.json"
+TLD_CHOICES = (("com", "amazon.com (US)"), ("ca", "amazon.ca (Canada)"), ("co.uk", "amazon.co.uk (UK)"),
+               ("de", "amazon.de (Germany)"), ("fr", "amazon.fr (France)"), ("it", "amazon.it (Italy)"),
+               ("es", "amazon.es (Spain)"))
+
+
+def _s(key, section, label, kind, default="", help="", **extra):
+    return {"key": key, "section": section, "label": label, "type": kind, "default": default, "help": help, **extra}
+
+
+SETTINGS_SCHEMA = (
+    # What and when
+    _s("DRY_RUN", "sync", "Dry run", "bool", "false",
+       "Only write to the log what would be uploaded or deleted; nothing changes on Amazon."),
+    _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
+       "A sync runs at start-up and then this many hours after the last one ended.", min=1, max=168),
+    _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
+       "Videos count against your Amazon storage unless your plan includes video.",
+       options=[["IMAGE", "Photos"], ["IMAGE,VIDEO", "Photos and videos"], ["VIDEO", "Videos only"]]),
+    _s("FOLDER_ALBUMS", "sync", "Albums per subfolder", "choice", "off",
+       "Top level: Photos/2024/Trip goes in album 2024. Full path: album 2024 / Trip.",
+       options=[["off", "Off"], ["top", "One per top-level folder"], ["full", "One per folder path"]]),
+    _s("FOLDER_ALBUM_PREFIX", "sync", "Album name prefix", "text", "",
+       "Optional text in front of every folder album name, e.g. NAS: ", max=100),
+    _s("AP_ALBUM_NAME", "sync", "One album for everything", "text", "",
+       "Optional. Every upload is also added to this album (created if missing).", max=200),
+    _s("AP_PARENT_FOLDER", "sync", "Amazon folder", "text", "",
+       "Optional. Upload into this folder instead of the top level. Changing it only affects new uploads.",
+       max=200),
+    # Deleting
+    _s("SYNC_MODE", "delete", "When you delete files locally", "choice", "accumulate",
+       "Keep: nothing is ever deleted from Amazon. Mirror: deleted files go to the Amazon Photos trash.",
+       options=[["accumulate", "Keep them on Amazon"], ["mirror", "Move them to the Amazon trash (mirror)"]]),
+    _s("MAX_DELETE_COUNT", "delete", "Most deletions per run", "int", "50",
+       "More than this in one run and nothing is deleted. Raise it for one run to delete a big folder.",
+       min=0, max=1000000),
+    _s("MAX_DELETE_FRACTION", "delete", "Largest share deleted per run", "number", "0.2",
+       "0.2 = 20%. Checked when more than 10 files would go. Raise it for one run to delete a large part.",
+       min=0, max=1, step=0.05),
+    _s("ALLOW_EMPTY_FOLDER", "delete", "Allow deleting everything", "bool", "false",
+       "On: when the folder is empty (or every synced photo is gone), delete them on Amazon too. "
+       "Off protects you when a share is not mounted. Turn it off again afterwards."),
+    _s("AP_DELETE_MODE", "delete", "How to delete", "choice", "trash", "Mirror mode only.",
+       options=[["trash", "Move to the Amazon trash"], ["album_only", "Only remove from albums"]]),
+    _s("PRUNE_MODE", "delete", "Clean up in keep mode", "choice", "none",
+       "Keep mode only: trash files that are gone from the folder, oldest first.",
+       options=[["none", "Off"], ["max_count", "Above a number of files"], ["keep_recent", "After some days"],
+                ["both", "Both"]]),
+    _s("PRUNE_MAX_COUNT", "delete", "Keep at most this many files", "int", "",
+       "For clean-up above a number of files.", min=1, max=100000000, optional=True),
+    _s("PRUNE_KEEP_RECENT_DAYS", "delete", "Keep files gone for up to (days)", "number", "",
+       "For clean-up after some days.", min=0.1, max=36500, step=1, optional=True),
+    # Files
+    _s("SKIP_RAW", "files", "Skip camera RAW files", "bool", "false", ".cr2, .nef, .arw, .dng and others."),
+    _s("MAX_FILE_MB", "files", "Largest file (MB)", "number", "2048", "Larger files are skipped and logged.",
+       min=1, max=1000000, step=1),
+    _s("EXCLUDE_PATTERNS", "files", "Skip these", "text", "",
+       "Comma-separated, relative to the photos folder, e.g. Screenshots/*,*_thumb.jpg", max=2000),
+    _s("MIN_FILE_AGE_SECONDS", "files", "Wait for new files (seconds)", "number", "120",
+       "A file is uploaded once it has not changed for this long, so copies in progress are left alone.",
+       min=0, max=86400, step=1),
+    # Speed
+    _s("UPLOAD_WORKERS", "speed", "Parallel uploads", "int", "1", "1 to 8.", min=1, max=8),
+    _s("MAX_UPLOAD_KBPS", "speed", "Upload speed limit (KB/s)", "number", "", "Empty = no limit.",
+       min=1, max=10000000, step=1, optional=True),
+    _s("TRANSFER_WINDOW", "speed", "Upload hours", "text", "",
+       "Optional, e.g. 23:00-06:00. Outside these hours a run only checks and uploads later.", max=20,
+       placeholder="23:00-06:00"),
+    _s("TRANSFER_TIMEZONE", "speed", "Time zone for upload hours", "text", "",
+       "Empty = the server's time zone (TZ), e.g. America/New_York.", max=60),
+    _s("VIDEO_USAGE_LIMIT_GB", "speed", "Video storage limit (GB)", "number", "",
+       "Optional. New videos wait once Amazon reports this much video storage in use.",
+       min=0.1, max=1000000, step=1, optional=True),
+    _s("AMAZON_MAX_RETRIES", "speed", "Retries when Amazon is busy", "int", "3",
+       "0 to 10. Uploads themselves are never repeated.", min=0, max=10),
+    # Amazon
+    _s("AP_TLD", "amazon", "Amazon site", "choice", "com",
+       "The Amazon site your account belongs to. To change it, sign out of Amazon first, then sign in again.",
+       options=[list(c) for c in TLD_CHOICES]),
+    _s("AP_USER_AGENT", "amazon", "Browser identification (User-Agent)", "text", "",
+       "Leave empty unless asked to change it.", max=400),
+    # Integrations
+    _s("WEBHOOK_SECRET", "integrations", "Webhook secret", "secret", "",
+       "At least 32 characters. Lets other tools start a sync: POST /api/trigger with the header "
+       "Authorization: Bearer <secret>.", min_length=MIN_WEBHOOK_SECRET),
+    _s("WEBHOOK_DEBOUNCE_SECONDS", "integrations", "Webhook delay (seconds)", "int", "90",
+       "A triggered sync starts after this many seconds without another call.", min=0, max=WEBHOOK_MAX_DELAY),
+    _s("HEALTHCHECK_URL", "integrations", "Health check URL", "secret", "",
+       "Optional, e.g. a healthchecks.io ping URL. Called after every successful run (not dry runs)."),
+    _s("VERSION_CHECK", "integrations", "Check for updates", "bool", "true",
+       "Ask GitHub every 12 hours whether a newer release exists. Nothing is installed automatically."),
+    _s("METRICS", "integrations", "Prometheus metrics", "bool", "false", "Serve /metrics on the dashboard port."),
+)
+SETTINGS_BY_KEY = {f["key"]: f for f in SETTINGS_SCHEMA}
+SETTINGS_SECTIONS = (
+    ("sync", "What and when"), ("delete", "Deleting from Amazon"), ("files", "Files"),
+    ("speed", "Speed and limits"), ("amazon", "Amazon"), ("integrations", "Integrations"),
+)
+# applied by the dashboard itself as soon as they are saved; everything else from the next run
+LIVE_SETTINGS = frozenset({"SYNC_INTERVAL_HOURS", "WEBHOOK_SECRET", "WEBHOOK_DEBOUNCE_SECONDS", "METRICS",
+                           "VERSION_CHECK", "AP_TLD", "AP_USER_AGENT", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE",
+                           "HEALTHCHECK_URL"})
+
+
+def _bool_text(value):
+    v = str(value).strip().lower()
+    if v in ("1", "true", "yes", "on"):
+        return "true"
+    if v in ("0", "false", "no", "off", ""):
+        return "false"
+    return None
+
+
+def validate_setting(field, value):
+    """(normalized string, None) or (None, problem) for one value from the form."""
+    kind = field["type"]
+    if value is None:
+        value = ""
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    if not isinstance(value, (str, int, float)):
+        return None, "Not a valid value."
+    text = str(value).strip()
+    if kind == "bool":
+        b = _bool_text(text)
+        return (b, None) if b else (None, "Must be on or off.")
+    if kind == "choice":
+        allowed = [o[0] for o in field["options"]]
+        return (text, None) if text in allowed else (None, "Pick one of the options.")
+    if kind in ("int", "number"):
+        if text == "" and field.get("optional"):
+            return "", None
+        try:
+            number = float(text)
+        except ValueError:
+            return None, "Must be a number."
+        if number != number or number in (float("inf"), float("-inf")):
+            return None, "Must be a number."
+        if kind == "int" and number != int(number):
+            return None, "Must be a whole number."
+        if number < field.get("min", float("-inf")) or number > field.get("max", float("inf")):
+            return None, f"Must be between {field['min']:g} and {field['max']:g}."
+        return (str(int(number)) if kind == "int" or number == int(number) else repr(number)), None
+    if kind in ("text", "secret"):
+        if not text.isprintable():
+            return None, "Contains characters that are not allowed."
+        if len(text) > field.get("max", 2000):
+            return None, f"At most {field.get('max', 2000)} characters."
+        if kind == "secret" and text and len(text) < field.get("min_length", 0):
+            return None, f"At least {field['min_length']} characters."
+        return text, None
+    return None, "Unknown setting."
+
+
+class SettingsStore:
+    """STATE_DIR/settings.json: {"version": 1, "values": {"KEY": "value"}} (mode 0600)."""
+
+    def __init__(self, state_dir):
+        self.path = Path(state_dir) / SETTINGS_FILE
+        self.lock = threading.Lock()
+
+    def exists(self):
+        return self.path.exists()
+
+    def load(self):
+        """Saved values, or None when nothing was saved yet. Unknown keys are dropped."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            raise ConfigError(f"{self.path} is unreadable ({e}); fix or delete it") from None
+        values = data.get("values") if isinstance(data, dict) else None
+        if not isinstance(values, dict):
+            raise ConfigError(f"{self.path} is not a settings file; fix or delete it")
+        return {k: str(v) for k, v in values.items() if k in SETTINGS_BY_KEY}
+
+    def save(self, values):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"version": 1, "values": {k: values.get(k, SETTINGS_BY_KEY[k]["default"]) for k in SETTINGS_BY_KEY}}
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".settings-", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+
+def initial_settings(environ, state_dir):
+    """What the first settings file holds: the container variables, else the defaults.
+
+    A new install (no state.json yet) starts with a dry run; the Amazon site comes from
+    AP_TLD, else from an existing sign-in, else amazon.com.
+    """
+    state_dir = Path(state_dir)
+    values = {}
+    for key, field in SETTINGS_BY_KEY.items():
+        raw = _env(key, None, environ)
+        if raw is not None:
+            value, problem = validate_setting(field, raw)
+            if problem is None:
+                values[key] = value
+                continue
+            print(f"dashboard: ignoring container variable {key} ({problem})", file=sys.stderr, flush=True)
+        values[key] = field["default"]
+    if _env("DRY_RUN", None, environ) is None and not (state_dir / "state.json").exists():
+        values["DRY_RUN"] = "true"
+    if _env("AP_TLD", None, environ) is None:
+        try:
+            tld = json.loads((state_dir / DEVICE_FILE_NAME).read_text(encoding="utf-8")).get("tld")
+        except (OSError, ValueError, AttributeError):
+            tld = None
+        if tld in dict(TLD_CHOICES):
+            values["AP_TLD"] = tld
+    return values
+
+
+def ignored_variables(environ, saved):
+    """Container variables that a saved setting overrides (shown so nobody wonders)."""
+    out = []
+    for key, field in SETTINGS_BY_KEY.items():
+        raw = _env(key, None, environ)
+        if raw is None:
+            continue
+        value, _ = validate_setting(field, raw)
+        if value != saved.get(key, field["default"]):
+            out.append(key)
+    return out
+
+
+class Config:
+    """Dashboard settings: the settings file (when saved) over the environment."""
+
+    def __init__(self, environ=None, saved=None):
         self.environ = dict(os.environ if environ is None else environ)
+        if saved is None:
+            saved = SettingsStore(Path(_env("STATE_DIR", "/data", self.environ))).load()
+        self.saved = saved  # None: nothing saved on the dashboard yet, container variables apply
         self._load()
 
     def _get(self, name, default=None):
+        if self.saved is not None and name in SETTINGS_BY_KEY:
+            value = self.saved.get(name)
+            return value if value else default
         return _env(name, default, self.environ)
+
+    def _bool(self, name, default):
+        value = (self._get(name) or "").strip().lower()
+        if not value:
+            return default
+        if value in ("1", "true", "yes", "on"):
+            return True
+        if value in ("0", "false", "no", "off"):
+            return False
+        raise ConfigError(f"{name} must be true or false")
+
+    def values(self):
+        """Every dashboard setting (secrets included: never send these out). Before anything was
+        saved: what the first save starts from (the container variables, see initial_settings)."""
+        if self.saved is None:
+            return initial_settings(self.environ, self.state_dir)
+        return {k: (self._get(k, f["default"]) or "") for k, f in SETTINGS_BY_KEY.items()}
+
+    def reload(self, saved):
+        """Apply newly saved settings to this object in place (raises ConfigError, changes nothing)."""
+        fresh = Config(self.environ, saved)
+        self.__dict__.update(fresh.__dict__)
 
     def _load(self):
         interval = (self._get("SYNC_INTERVAL_HOURS", "6") or "6").strip()
@@ -179,8 +452,8 @@ class Config:
         if not debounce.isdigit() or int(debounce) > WEBHOOK_MAX_DELAY:
             raise ConfigError(f"WEBHOOK_DEBOUNCE_SECONDS must be a whole number from 0 to {WEBHOOK_MAX_DELAY}")
         self.debounce = int(debounce)
-        self.metrics = _env_bool("METRICS", environ=self.environ)
-        self.version_check = _env_bool("VERSION_CHECK", True, environ=self.environ)
+        self.metrics = self._bool("METRICS", False)
+        self.version_check = self._bool("VERSION_CHECK", True)
         self.state_dir = Path(self._get("STATE_DIR", "/data"))
         self.tld = (self._get("AP_TLD", "de") or "de").strip()
         self.user_agent = self._get("AP_USER_AGENT") or None
@@ -189,8 +462,6 @@ class Config:
         for name, default in SHOWN_SETTINGS:
             value = (self._get(name) or default or "").strip()
             self.settings.append((name, value or "-"))
-        device = (self.state_dir / "amazon_device.json").exists()
-        self.settings.append(("Amazon login", "device login" if device else "browser cookies"))
         self.settings.append(("HEALTHCHECK_URL", "set" if self._get("HEALTHCHECK_URL") else "-"))
         self.window_spec = self._get("TRANSFER_WINDOW") or ""
         self.window_tz = self._get("TRANSFER_TIMEZONE") or self._get("TZ") or "UTC"
@@ -259,14 +530,20 @@ class _DeviceSecrets:
 
 class Redactor:
     def __init__(self, values, extra=None):
-        # longest first so a secret that contains another is masked whole
-        self.values = sorted(values, key=len, reverse=True)
+        # values: secrets, or a callable returning them (settings saved on the dashboard change)
+        self.base = values if callable(values) else (lambda v=tuple(values): v)
         self.extra = extra  # callable returning secrets that can change (the device login)
 
+    @property
+    def values(self):
+        return sorted(self.base(), key=len, reverse=True)
+
     def __call__(self, text):
-        values = self.values
+        values = set(self.base())
         if self.extra is not None:
-            values = sorted(set(values) | set(self.extra()), key=len, reverse=True)
+            values |= set(self.extra())
+        # longest first so a secret that contains another is masked whole
+        values = sorted(values, key=len, reverse=True)
         for value in values:
             if value in text:
                 text = text.replace(value, "***")
@@ -285,11 +562,11 @@ class Scheduler:
         self.command = list(command)
         self.config = config
         self.clock = clock
-        self.interval = config.interval_hours * 3600
+        self.scheduled_from = None  # when the current interval started (end of the last real run)
         self.env = dict(os.environ if env is None else env)
         for name in DASHBOARD_ONLY_VARS:
             self.env.pop(name, None)
-        self.redact = Redactor(config.secrets, _DeviceSecrets(config.state_dir))
+        self.redact = Redactor(lambda: config.secrets, _DeviceSecrets(config.state_dir))
         self.cond = threading.Condition()
         self.proc = None
         self.current = None  # dict for the running sync
@@ -401,10 +678,22 @@ class Scheduler:
             print(f"Sync finished with exit code {code}", flush=True)
         print(f"=== Next scheduled run: {_iso(self.next_run)} ===", flush=True)
 
+    @property
+    def interval(self):
+        return self.config.interval_hours * 3600
+
     def _schedule_after(self, job):
         # a dry run does not move the schedule; any real run restarts the interval
         if not job["dry_run"]:
-            self.next_run = self.clock() + self.interval
+            self.scheduled_from = self.clock()
+            self.next_run = self.scheduled_from + self.interval
+
+    def interval_changed(self):
+        """SYNC_INTERVAL_HOURS was changed on the dashboard: move the next run to match."""
+        with self.cond:
+            if self.scheduled_from is not None:
+                self.next_run = max(self.clock(), self.scheduled_from + self.interval)
+                self.cond.notify_all()
 
     def stop(self, grace=STOP_GRACE):
         """Stop scheduling and terminate a running sync (SIGTERM, then SIGKILL)."""
@@ -539,12 +828,19 @@ class VersionCheck:
 
     def loop(self):
         while not self.stop.is_set():
-            self.check()
+            if self.enabled:
+                self.check()
             self.stop.wait(VERSION_CHECK_INTERVAL)
 
     def start(self):
-        if self.enabled:
-            threading.Thread(target=self.loop, name="version-check", daemon=True).start()
+        self.started = True
+        threading.Thread(target=self.loop, name="version-check", daemon=True).start()
+
+    def set_enabled(self, enabled):
+        """VERSION_CHECK changed on the dashboard: check right away when turned on."""
+        self.enabled = enabled
+        if enabled and getattr(self, "started", False):
+            threading.Thread(target=self.check, name="version-check-now", daemon=True).start()
 
     def status(self):
         now, new = _version_tuple(self.current), _version_tuple(self.latest)
@@ -563,6 +859,31 @@ def _ts_epoch(value):
     if value is None:
         return None
     return datetime.fromtimestamp(value, timezone.utc).replace(microsecond=0).isoformat()
+
+
+LOOK_CHOICES = {
+    "theme": ("default", "unraid", "midnight", "nord", "dracula", "solarized", "forest", "rose", "glass",
+              "contrast", "terminal"),
+    "style": ("classic", "console", "cockpit", "editorial"),
+    "density": ("compact", "comfortable", "spacious"),
+    "font": ("", "system", "rounded", "serif", "mono"),
+    "shadow": ("none", "soft", "strong"),
+    "width": ("standard", "wide", "full"),
+    "mode": ("auto", "light", "dark"),
+}
+
+
+def clean_look(data):
+    """Only known look fields with allowed values (the browser applies them)."""
+    look = {}
+    for key, allowed in LOOK_CHOICES.items():
+        value = data.get(key)
+        if isinstance(value, str) and value in allowed:
+            look[key] = value
+    radius = data.get("radius")
+    if isinstance(radius, (int, float)) and not isinstance(radius, bool) and 0 <= radius <= 24:
+        look["radius"] = int(radius)
+    return look
 
 
 class AmazonLogin:
@@ -648,7 +969,7 @@ class Dashboard:
     def __init__(self, config, scheduler):
         self.config = config
         self.scheduler = scheduler
-        self.redact = Redactor(config.secrets, _DeviceSecrets(config.state_dir))
+        self.redact = Redactor(lambda: config.secrets, _DeviceSecrets(config.state_dir))
         self.key = secrets.token_bytes(32)  # per process: sessions end on restart
         self.sessions = {}  # sid -> expiry
         self.failures = {}  # client address -> deque of failure times
@@ -657,10 +978,125 @@ class Dashboard:
         self.static = self._index_static()
         self.amazon_login = AmazonLogin(config)
         self.version = VersionCheck(read_version(), config.version_check)
+        self.store = SettingsStore(config.state_dir)
+        self.look_path = config.state_dir / LOOK_FILE
+        self.check_command = [sys.executable, str(APP_DIR / "folder_sync.py"), "check-config"]
 
     @property
     def auth_enabled(self):
         return bool(self.config.password)
+
+    # settings
+
+    def settings_view(self):
+        """The Settings tab: schema, current values (secrets only as set / not set)."""
+        values = self.config.values()
+        saved = self.config.saved
+        shown = {}
+        for key, field in SETTINGS_BY_KEY.items():
+            shown[key] = {"set": bool(values[key])} if field["type"] == "secret" else values[key]
+        return {
+            "sections": [{"id": sid, "title": title,
+                          "fields": [{k: v for k, v in f.items() if k != "section"}
+                                     for f in SETTINGS_SCHEMA if f["section"] == sid]}
+                         for sid, title in SETTINGS_SECTIONS],
+            "values": shown,
+            "saved": saved is not None,
+            "ignored_variables": ignored_variables(self.config.environ, saved) if saved is not None else [],
+            "editable": self.auth_enabled,
+            "live": sorted(LIVE_SETTINGS),
+            "running": self.scheduler.snapshot()["current"] is not None,
+        }
+
+    def check_with_sync(self, values):
+        """Run the sync's own configuration check on these values. None, or the problem."""
+        env = dict(self.scheduler.env)
+        env["STATE_DIR"] = str(self.config.state_dir)
+        try:
+            proc = subprocess.run(self.check_command, input=json.dumps(values), capture_output=True,
+                                  text=True, env=env, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"the settings could not be checked ({type(e).__name__})"
+        if proc.returncode == 0:
+            return None
+        text = (proc.stdout or proc.stderr or "").strip().splitlines()
+        message = text[-1] if text else f"check failed (exit code {proc.returncode})"
+        return message[7:] if message.startswith("Error: ") else message
+
+    def save_settings(self, changes):
+        """Validate and save. Returns (status, body) for the response."""
+        if not isinstance(changes, dict) or not changes:
+            return HTTPStatus.BAD_REQUEST, {"error": "No settings were sent."}
+        with self.store.lock:
+            current = self.config.values()
+            new = dict(current)
+            errors = {}
+            for key, raw in changes.items():
+                field = SETTINGS_BY_KEY.get(key)
+                if field is None:
+                    errors[str(key)[:60]] = "Unknown setting."
+                    continue
+                if field["type"] == "secret" and raw is None:
+                    continue  # secrets are never sent back; None keeps the saved one
+                value, problem = validate_setting(field, raw)
+                if problem:
+                    errors[key] = problem
+                else:
+                    new[key] = value
+            if errors:
+                return HTTPStatus.BAD_REQUEST, {"error": "Some settings need fixing.", "errors": errors}
+            changed = sorted(k for k in SETTINGS_BY_KEY if new[k] != current[k])
+            if not changed and self.config.saved is not None:
+                return HTTPStatus.OK, {"status": "unchanged", "changed": []}
+            try:
+                Config(self.config.environ, new)
+            except ConfigError as e:
+                return HTTPStatus.BAD_REQUEST, self._problem(str(e))
+            problem = self.check_with_sync(new)
+            if problem:
+                return HTTPStatus.BAD_REQUEST, self._problem(problem)
+            try:
+                self.store.save(new)
+            except OSError as e:
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"Could not save the settings ({e.strerror})."}
+            old_interval, old_check = self.config.interval_hours, self.config.version_check
+            self.config.reload(new)
+            if self.config.interval_hours != old_interval:
+                self.scheduler.interval_changed()
+            if self.config.version_check != old_check:
+                self.version.set_enabled(self.config.version_check)
+        print(f"dashboard: settings saved ({', '.join(changed) or 'first save'})", flush=True)
+        return HTTPStatus.OK, {
+            "status": "saved", "changed": changed,
+            "now": [k for k in changed if k in LIVE_SETTINGS],
+            "next_run": [k for k in changed if k not in LIVE_SETTINGS or k in ("AP_TLD", "AP_USER_AGENT",
+                                                                               "HEALTHCHECK_URL")],
+        }
+
+    @staticmethod
+    def _problem(message):
+        """A problem from the checks, attached to the setting it names when it names one."""
+        key = next((k for k in sorted(SETTINGS_BY_KEY, key=len, reverse=True) if k in message), None)
+        body = {"error": message}
+        if key:
+            body["errors"] = {key: message}
+        return body
+
+    # appearance (saved on the server so every browser and the login page share it)
+
+    def load_look(self):
+        try:
+            data = json.loads(self.look_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return clean_look(data) if isinstance(data, dict) else {}
+
+    def save_look(self, data):
+        look = clean_look(data)
+        tmp = self.look_path.with_name(".ui.json.tmp")
+        tmp.write_text(json.dumps(look), encoding="utf-8")
+        os.replace(tmp, self.look_path)
+        return look
 
     @staticmethod
     def _index_static():
@@ -1068,6 +1504,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 lines = 200
             return self._json(HTTPStatus.OK, self._scrub(self.app.status(include_log, lines)))
+        if path == "/api/settings":
+            if self._require_auth() is None:
+                return
+            return self._json(HTTPStatus.OK, self.app.settings_view())
+        if path == "/api/ui/look":
+            # public: the login page uses the saved look too (no secrets in it)
+            return self._json(HTTPStatus.OK, self.app.load_look())
         if path == "/metrics":
             if not self.app.config.metrics:
                 return self._error(HTTPStatus.NOT_FOUND, "not found")
@@ -1112,6 +1555,23 @@ class Handler(BaseHTTPRequestHandler):
             if identity and identity.startswith("session:"):
                 self.app.end_session(identity[8:])
             return self._redirect("/login", {"Set-Cookie": f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+        if path in ("/api/settings", "/api/ui/look"):
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self.app.auth_enabled:
+                return self._error(HTTPStatus.FORBIDDEN, "read-only: set DASHBOARD_PASSWORD to change settings here")
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            if path == "/api/ui/look":
+                try:
+                    return self._json(HTTPStatus.OK, {"status": "saved", "look": self.app.save_look(form)})
+                except OSError as e:
+                    return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"could not save ({e.strerror})")
+            status, result = self.app.save_settings(form.get("values"))
+            self._log(status)
+            return self._json(status, self._scrub(result))
         if path == "/api/sync":
             identity = self._require_auth()
             if identity is None:
@@ -1192,7 +1652,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(HTTPStatus.BAD_REQUEST, {"error": "Paste the complete address from the Amazon page."})
                 result = login.finish(address.strip())
                 print(f"dashboard: Amazon device login saved (device \"{result['device_name']}\")", flush=True)
-                return self._json(HTTPStatus.OK, self._scrub({"status": "ok", **result}))
+                # the run at container start failed without a sign-in: sync now instead of
+                # waiting for the next scheduled run (DRY_RUN still applies)
+                sync = self.app.scheduler.request_now(False, "sign-in")
+                return self._json(HTTPStatus.OK, self._scrub({"status": "ok", "sync": sync, **result}))
             ok, message = login.remove()
             print("dashboard: Amazon device login removed", flush=True)
             return self._json(HTTPStatus.OK, self._scrub({"status": "ok" if ok else "partial", "message": message}))
@@ -1310,9 +1773,26 @@ def make_server(config, command, env=None, host=None, port=None):
     return server, app, scheduler
 
 
+def ensure_settings(environ=None):
+    """First start with the dashboard: copy the container variables into settings.json once."""
+    environ = dict(os.environ if environ is None else environ)
+    state_dir = Path(_env("STATE_DIR", "/data", environ))
+    store = SettingsStore(state_dir)
+    if store.exists():
+        return False
+    store.save(initial_settings(environ, state_dir))
+    print(f"dashboard: settings are now kept in {store.path} and changed on the dashboard's Settings tab; "
+          "container variables for them are no longer read", flush=True)
+    return True
+
+
 def main():
     try:
+        ensure_settings()
         config = Config()
+    except OSError as e:
+        print(f"Error: cannot write the settings file: {e}", file=sys.stderr)
+        return 1
     except ConfigError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1

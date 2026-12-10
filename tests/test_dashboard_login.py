@@ -57,6 +57,9 @@ class TestSignIn(LoginCase):
         status, body = self.post("finish", {"address": MAPLANDING})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["device_name"], "Tobias' Audible for iPhone")
+        # the run at container start failed without a sign-in: a sync starts right away
+        self.assertEqual(body["sync"], "queued")
+        self.assertEqual(self.scheduler.snapshot()["pending"]["reason"], "sign-in")
         saved = json.loads(self.device_file().read_text())
         self.assertEqual(saved["refresh_token"], REFRESH)
         self.assertEqual(oct(self.device_file().stat().st_mode & 0o777), "0o600")

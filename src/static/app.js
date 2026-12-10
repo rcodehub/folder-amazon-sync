@@ -1,6 +1,8 @@
 // Dashboard client: polls /api/status and fills the page. All data goes in with
 // textContent (never innerHTML), so nothing from the log can become markup.
 
+import { initSettings } from "/static/settings.js";
+
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
 const uiBase = document.querySelector('script[src$="/web.js"]').src.replace(/web\.js$/, "");
@@ -20,6 +22,7 @@ const TRIGGERS = {
   webhook: "Webhook",
   "sync button": "Sync now button",
   "dry run button": "Dry run button",
+  "sign-in": "Amazon sign-in",
   earlier: "Before the last container start",
 };
 
@@ -89,6 +92,9 @@ function renderAmazonLogin(s) {
     rows.push(["Signed in with", "Not signed in"]);
   }
   if (info.marketplace) rows.push(["Marketplace", `amazon.${info.marketplace}`]);
+  if (/^[a-z.]{2,6}$/.test(info.marketplace || "")) {
+    $("devices-link").href = `https://www.amazon.${info.marketplace}/hz/mycd/digital-console/alldevices?pageType=devices&ref_=nav_accountFlyOut_manage_devices`;
+  }
   setFacts($("amazon-facts"), rows);
   const hint = !s.actions_enabled
     ? "Set DASHBOARD_PASSWORD to sign in to Amazon from here."
@@ -99,6 +105,13 @@ function renderAmazonLogin(s) {
   $("login-trigger-button").textContent = info.active ? "Sign in again" : "Sign in to Amazon";
   setDisabled($("login-trigger"), !s.actions_enabled || !dialogsReady);
   $("remove-trigger").hidden = !(info.active && s.actions_enabled && dialogsReady);
+}
+
+function signedInAfter(s, run) {
+  const info = s.amazon_login || {};
+  const since = Date.parse(info.registered_at || "");
+  const ended = Date.parse(run.finished_at || run.started_at || "");
+  return Boolean(info.active && info.valid !== false && since && ended && since > ended);
 }
 
 function renderVersion(s) {
@@ -170,6 +183,9 @@ function render(s) {
   if (s.running) {
     resultLine.dataset.result = "running";
     $("result-text").textContent = last ? `Running now · previous: ${last.result_text}` : "Running now";
+  } else if (last && last.result === "auth" && signedInAfter(s, last)) {
+    resultLine.dataset.result = "none";
+    $("result-text").textContent = "That run was before you signed in to Amazon. The next run uses the sign-in.";
   } else if (last) {
     resultLine.dataset.result = last.result;
     $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + last.result_text;
@@ -224,8 +240,6 @@ function render(s) {
   $("errors-empty").hidden = items.length > 0;
   $("error-count").textContent = items.length ? String(items.length) : "";
 
-  // settings
-  setFacts($("settings"), s.settings.map((x) => [x.name, x.value]));
 
   if (s.log) {
     const pre = $("log");
@@ -366,7 +380,9 @@ async function finishAmazonLogin() {
     if (res.status === 502 || /expired|not started/i.test(body.error || "")) startAmazonLogin();
     throw new Error(body.error || "failed");
   }
-  notify("Signed in to Amazon", `Device “${body.device_name}” saved. The next run uses it.`, "success");
+  notify("Signed in to Amazon", body.sync === "queued"
+    ? `Device “${body.device_name}” saved. A sync starts now.`
+    : `Device “${body.device_name}” saved. The next run uses it.`, "success");
   for (const note of body.notes || []) notify("Previous device", note, "info");
   refresh();
 }
@@ -394,18 +410,16 @@ customElements.whenDefined("ui-tabs").then(() => {
   $("tabs").addEventListener("valuechange", () => setTimeout(refresh, 0));
 });
 
-// theme picker
-const themeControl = $("theme");
-let saved = "system";
-try { saved = localStorage.getItem("ias-theme") || "system"; } catch (e) { /* ignore */ }
-themeControl.setAttribute("default-value", saved);
-customElements.whenDefined("ui-segmented-control").then(() => {
-  themeControl.addEventListener("valuechange", (event) => {
-    const value = event.detail.value;
-    if (value === "light" || value === "dark") document.documentElement.dataset.theme = value;
-    else delete document.documentElement.dataset.theme;
-    try { localStorage.setItem("ias-theme", value); } catch (e) { /* ignore */ }
-  });
-});
+// light/dark toggle in the header (this browser only)
+const modeButton = $("btn-mode").querySelector("button");
+function showMode() {
+  const dark = window.Theme && window.Theme.mode.effective() === "dark";
+  modeButton.textContent = dark ? "☀" : "☾";
+  modeButton.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+}
+modeButton.addEventListener("click", () => { window.Theme.mode.toggle(); });
+window.addEventListener("fas-theme", showMode);
+showMode();
 
+initSettings({ postJSON, notify, refresh });
 refresh();

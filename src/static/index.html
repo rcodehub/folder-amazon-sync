@@ -27,6 +27,7 @@
   <div class="actions">
     <ui-button id="btn-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
     <ui-button id="btn-dry" disabled><button type="button">Dry run now</button></ui-button>
+    <ui-button id="btn-mode"><button type="button" aria-label="Switch to dark mode" title="Light or dark">☾</button></ui-button>
     <form method="post" action="/logout" id="logout-form" hidden>
       <input type="hidden" name="csrf" value="{{csrf}}">
       <ui-button><button type="submit">Log out</button></ui-button>
@@ -70,7 +71,7 @@
       <div class="held-back" id="held-back" role="note" hidden>
         <p class="held-back-title">Deletions were held back</p>
         <ul id="held-back-list"></ul>
-        <p class="muted small">Change the setting in the container's template, let one run go through, then set it back. See "Deleting from Amazon" in the README.</p>
+        <p class="muted small">Change it on the Settings tab, let one run go through (Sync now), then set it back. Nothing needs a restart.</p>
       </div>
       <dl class="facts">
         <dt>Started</dt><dd id="last-started">–</dd>
@@ -101,6 +102,7 @@
       <h2 id="amazon-title">Amazon sign-in</h2>
       <dl class="facts" id="amazon-facts"><dt>Signed in with</dt><dd>–</dd></dl>
       <p class="muted small" id="amazon-hint"></p>
+      <p class="small"><a id="devices-link" class="text-link" href="https://www.amazon.com/hz/mycd/digital-console/alldevices?pageType=devices&amp;ref_=nav_accountFlyOut_manage_devices" target="_blank" rel="noopener noreferrer">Devices signed in to your Amazon account ↗</a></p>
       <div class="card-actions">
         <ui-dialog id="login-dialog">
           <ui-dialog-trigger id="login-trigger" disabled>
@@ -168,6 +170,7 @@
       <ui-tabs-tab value="errors"><button type="button">Recent errors <span class="count" id="error-count"></span></button></ui-tabs-tab>
       <ui-tabs-tab value="log"><button type="button">Log</button></ui-tabs-tab>
       <ui-tabs-tab value="settings"><button type="button">Settings</button></ui-tabs-tab>
+      <ui-tabs-tab value="appearance"><button type="button">Appearance</button></ui-tabs-tab>
     </ui-tabs-list>
     <ui-tabs-panel value="errors">
       <p class="muted" id="errors-empty">No errors or warnings in the recent log.</p>
@@ -183,20 +186,89 @@
       <p class="muted small">Last 300 lines of <code>folder-sync.log</code>. Secrets are masked.</p>
     </ui-tabs-panel>
     <ui-tabs-panel value="settings">
-      <dl class="facts settings" id="settings"></dl>
-      <p class="muted small">Change settings in the container template and restart it. Secrets are never shown.</p>
+      <p class="notice" id="settings-note" hidden></p>
+      <form id="settings-form" class="settings-form" novalidate>
+        <div id="settings-sections"><p class="muted">Loading settings…</p></div>
+        <div class="settings-bar" id="settings-bar">
+          <span class="muted small" id="settings-status" aria-live="polite">Changes apply from the next run; no restart needed.</span>
+          <ui-button id="settings-discard"><button type="button" disabled>Discard changes</button></ui-button>
+          <ui-button id="settings-save"><button type="submit" data-variant="solid" disabled>Save settings</button></ui-button>
+        </div>
+      </form>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="appearance">
+      <div class="look-grid" id="look-form">
+        <ui-field class="look-wide">
+          <ui-field-label>Light or dark</ui-field-label>
+          <ui-segmented-control id="look-mode" default-value="auto" aria-label="Light or dark">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="auto">Auto</ui-segmented-control-item>
+            <ui-segmented-control-item value="light">Light</ui-segmented-control-item>
+            <ui-segmented-control-item value="dark">Dark</ui-segmented-control-item>
+          </ui-segmented-control>
+          <ui-field-description>For this browser only. Auto follows the system setting.</ui-field-description>
+        </ui-field>
+        <div class="look-wide">
+          <p class="look-label">Colour theme</p>
+          <div class="swatches" id="look-themes" role="radiogroup" aria-label="Colour theme"></div>
+        </div>
+        <div class="look-wide">
+          <p class="look-label">Style</p>
+          <div class="style-cards" id="look-styles" role="radiogroup" aria-label="Style"></div>
+        </div>
+        <ui-field>
+          <ui-field-label>Corners</ui-field-label>
+          <ui-segmented-control id="look-radius" aria-label="Corners">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="0">Square</ui-segmented-control-item>
+            <ui-segmented-control-item value="6">Slight</ui-segmented-control-item>
+            <ui-segmented-control-item value="10">Round</ui-segmented-control-item>
+            <ui-segmented-control-item value="16">Rounder</ui-segmented-control-item>
+          </ui-segmented-control>
+        </ui-field>
+        <ui-field>
+          <ui-field-label>Spacing</ui-field-label>
+          <ui-segmented-control id="look-density" aria-label="Spacing">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="compact">Compact</ui-segmented-control-item>
+            <ui-segmented-control-item value="comfortable">Comfortable</ui-segmented-control-item>
+            <ui-segmented-control-item value="spacious">Spacious</ui-segmented-control-item>
+          </ui-segmented-control>
+        </ui-field>
+        <ui-field>
+          <ui-field-label>Font</ui-field-label>
+          <ui-segmented-control id="look-font" aria-label="Font">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="">Theme</ui-segmented-control-item>
+            <ui-segmented-control-item value="system">System</ui-segmented-control-item>
+            <ui-segmented-control-item value="rounded">Rounded</ui-segmented-control-item>
+            <ui-segmented-control-item value="serif">Serif</ui-segmented-control-item>
+            <ui-segmented-control-item value="mono">Mono</ui-segmented-control-item>
+          </ui-segmented-control>
+        </ui-field>
+        <ui-field>
+          <ui-field-label>Shadows</ui-field-label>
+          <ui-segmented-control id="look-shadow" aria-label="Shadows">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="none">None</ui-segmented-control-item>
+            <ui-segmented-control-item value="soft">Soft</ui-segmented-control-item>
+            <ui-segmented-control-item value="strong">Strong</ui-segmented-control-item>
+          </ui-segmented-control>
+        </ui-field>
+        <ui-field>
+          <ui-field-label>Page width</ui-field-label>
+          <ui-segmented-control id="look-width" aria-label="Page width">
+            <ui-segmented-control-indicator></ui-segmented-control-indicator>
+            <ui-segmented-control-item value="standard">Standard</ui-segmented-control-item>
+            <ui-segmented-control-item value="wide">Wide</ui-segmented-control-item>
+            <ui-segmented-control-item value="full">Full</ui-segmented-control-item>
+          </ui-segmented-control>
+        </ui-field>
+        <p class="muted small look-wide" id="look-status" aria-live="polite">Changes show at once and are saved for every browser.</p>
+      </div>
     </ui-tabs-panel>
   </ui-tabs>
 
-  <footer class="footer">
-    <span class="muted small">Theme</span>
-    <ui-segmented-control aria-label="Theme" id="theme" default-value="system">
-      <ui-segmented-control-indicator></ui-segmented-control-indicator>
-      <ui-segmented-control-item value="system">System</ui-segmented-control-item>
-      <ui-segmented-control-item value="light">Light</ui-segmented-control-item>
-      <ui-segmented-control-item value="dark">Dark</ui-segmented-control-item>
-    </ui-segmented-control>
-  </footer>
 </main>
 
 <ui-toast-region>
