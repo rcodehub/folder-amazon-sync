@@ -203,13 +203,31 @@
       </div>
     </ui-tabs-panel>
     <ui-tabs-panel value="log">
-      <ui-scroll-area class="log-area" stick-to-end>
+      <ui-scroll-area class="log-area" id="log-area" stick-to-end>
         <ui-scroll-area-viewport role="region" aria-label="Sync log" tabindex="0">
           <ui-scroll-area-content><pre class="log" id="log">Loading…</pre></ui-scroll-area-content>
         </ui-scroll-area-viewport>
         <ui-scroll-area-scrollbar orientation="vertical"><ui-scroll-area-thumb></ui-scroll-area-thumb></ui-scroll-area-scrollbar>
+        <ui-scroll-area-scroll-to-end><button type="button" class="log-jump">Newest ↓</button></ui-scroll-area-scroll-to-end>
       </ui-scroll-area>
-      <p class="muted small">Last 300 lines of <code>folder-sync.log</code>. Secrets are masked.</p>
+      <div class="log-bar">
+        <p class="muted small">Last 300 lines of <code>folder-sync.log</code>, newest at the bottom; it follows new lines unless you scroll up. Secrets are masked.</p>
+        <ui-alert-dialog id="clear-log-dialog">
+          <ui-alert-dialog-trigger id="clear-log-trigger"><button type="button">Clear log</button></ui-alert-dialog-trigger>
+          <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+          <ui-alert-dialog-content hidden>
+            <ui-alert-dialog-title>Clear the log?</ui-alert-dialog-title>
+            <ui-alert-dialog-description>
+              Deletes <code>folder-sync.log</code> and its older copies in the Data folder, and empties the
+              Recent errors tab. Settings, sync state and conflicts are not touched. A running sync keeps writing to the new log.
+            </ui-alert-dialog-description>
+            <div class="dialog-buttons">
+              <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
+              <ui-alert-dialog-close id="clear-log-confirm" value="confirm" action><button type="button" data-variant="destructive">Clear log</button></ui-alert-dialog-close>
+            </div>
+          </ui-alert-dialog-content>
+        </ui-alert-dialog>
+      </div>
     </ui-tabs-panel>
     <ui-tabs-panel value="settings">
       <p class="notice" id="settings-note" hidden></p>

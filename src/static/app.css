@@ -423,3 +423,30 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
 /* Pause / stop under the progress bar */
 .run-controls { align-items: center; }
 .run-controls #control-note { margin-left: calc(var(--ui-spacing) * 1); }
+
+/* Log tab: jump-to-newest button and the bar under the log */
+.log-area { position: relative; }
+.log-jump {
+  position: absolute;
+  inset-block-end: calc(var(--ui-spacing) * 3);
+  inset-inline-end: calc(var(--ui-spacing) * 5);
+  padding: calc(var(--ui-spacing) * 1) calc(var(--ui-spacing) * 3);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+  background: var(--ui-background);
+  color: var(--ui-foreground);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  box-shadow: var(--ui-shadow-sm, none);
+}
+.log-jump:not([data-visible]) { display: none; }
+.log-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--ui-spacing) * 3);
+  flex-wrap: wrap;
+  margin-block-start: calc(var(--ui-spacing) * 2);
+}
+.log-bar p { margin: 0; }

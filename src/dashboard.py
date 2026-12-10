@@ -691,6 +691,11 @@ class Scheduler:
             self.cond.notify_all()
             return "queued"
 
+    def clear_output(self):
+        """Forget the output lines of the last run (Clear log; they feed Recent errors)."""
+        with self.cond:
+            self.output.clear()
+
     def request_debounced(self, reason="webhook"):
         """Coalesce a burst of requests into one run.
 
@@ -940,6 +945,16 @@ def read_decisions(state_dir):
     if not isinstance(decisions, dict):
         return {}
     return {k: v for k, v in decisions.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def clear_log(state_dir):
+    """Empty folder-sync.log (a running sync keeps appending to it) and delete its rotated copies."""
+    path = Path(state_dir) / LOG_FILE_NAME
+    if path.exists():
+        with open(path, "r+b") as f:
+            f.truncate(0)
+    for n in range(1, 10):
+        Path(f"{path}.{n}").unlink(missing_ok=True)
 
 
 def read_log_tail(state_dir, lines=200, max_bytes=256 * 1024):
@@ -1838,7 +1853,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/amazon-rescan", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/amazon-rescan", "/api/log/clear", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -1946,6 +1961,20 @@ class Handler(BaseHTTPRequestHandler):
             if result == "idle":
                 return self._json(HTTPStatus.CONFLICT, {"status": "idle", "error": "nothing is running"})
             return self._json(HTTPStatus.OK, {"status": result})
+        if path == "/api/log/clear":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            try:
+                clear_log(self.app.config.state_dir)
+            except OSError as e:
+                return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"could not clear the log ({e.strerror})")
+            self.app.scheduler.clear_output()
+            self._log(HTTPStatus.OK)
+            return self._json(HTTPStatus.OK, {"status": "cleared"})
         if path == "/api/repair":
             identity = self._require_auth()
             if identity is None:

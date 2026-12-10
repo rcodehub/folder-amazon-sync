@@ -243,12 +243,26 @@ function render(s) {
   if (s.log) {
     const pre = $("log");
     const text = s.log.join("\n") || "The log is empty.";
-    if (pre.textContent !== text) pre.textContent = text;
+    if (pre.textContent !== text) {
+      // follow new lines unless the reader scrolled up to read something
+      const area = $("log-area");
+      const follow = logFollow || typeof area.isAtEnd !== "function" || area.isAtEnd() || area.isSticking();
+      pre.textContent = text;
+      if (follow) scrollLogToEnd();
+      logFollow = false;
+    }
   }
 }
 
 let timer = null;
 let lastStatus = null;
+let logFollow = true; // the next log update jumps to the newest line (first fill, tab opened, cleared)
+
+function scrollLogToEnd() {
+  const area = $("log-area");
+  if (typeof area.scrollToEnd !== "function") return;
+  requestAnimationFrame(() => area.scrollToEnd({ behavior: "instant" }));
+}
 let conflicts = null;
 
 function logTabActive() {
@@ -557,7 +571,25 @@ async function finishAmazonLogin() {
 
 Promise.all(["ui-alert-dialog", "ui-alert-dialog-close"].map((tag) => customElements.whenDefined(tag))).then(() => {
   $("remove-confirm").addEventListener("action", (event) => event.detail.waitUntil(removeAmazonLogin()));
+  $("clear-log-confirm").addEventListener("action", (event) => event.detail.waitUntil(clearLog()));
 });
+
+async function clearLog() {
+  let result;
+  try {
+    result = await postJSON("/api/log/clear");
+  } catch (e) {
+    notify("Could not clear the log", "The dashboard server did not answer.", "error");
+    throw e;
+  }
+  if (!result.res.ok) {
+    notify("Could not clear the log", result.body.error || `HTTP ${result.res.status}`, "error");
+    throw new Error("failed");
+  }
+  notify("Log cleared", "New lines appear here as they are written.", "success");
+  logFollow = true;
+  refresh();
+}
 
 async function removeAmazonLogin() {
   const { res, body } = await postJSON("/api/amazon-login/remove");
@@ -577,7 +609,13 @@ $("btn-repair").querySelector("button").addEventListener("click", startRepair);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 customElements.whenDefined("ui-tabs").then(() => {
-  $("tabs").addEventListener("valuechange", () => setTimeout(refresh, 0));
+  $("tabs").addEventListener("valuechange", () => {
+    if (logTabActive()) {
+      logFollow = true;
+      scrollLogToEnd();
+    }
+    setTimeout(refresh, 0);
+  });
 });
 
 // light/dark toggle in the header (this browser only)

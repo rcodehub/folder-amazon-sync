@@ -10,6 +10,20 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.1] - 2026-12-10
+
+### Added
+
+- **Clear log** button on the Log tab (asks first). It empties `folder-sync.log`, deletes its
+  older copies and empties the Recent errors tab; settings, sync state and conflicts are not
+  touched.
+
+### Changed
+
+- The Log tab follows new lines: it opens at the newest line, stays there as lines arrive and
+  after the log is cleared, and leaves you alone while you scroll up to read; a **Newest ↓**
+  button jumps back.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added
