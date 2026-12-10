@@ -15,6 +15,8 @@ Setup: set the photos folder, start the container, open the WebUI and click "Sig
 Deleting: by default nothing is ever deleted from Amazon. Choose "Move them to the Amazon trash" on the Settings tab to mirror local deletions; the dashboard tells you which limit to raise for a whole folder or the last photos.[br][br]
 Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
   <Changes>
+### 0.9.3 (2026-12-10)
+- Conflicts tab handles hundreds or thousands of photos: grouped by folder (album), one decision for a whole folder or group, whole deleted folders marked, search, and group by top-level folder.
 ### 0.9.2 (2026-12-10)
 - New look: larger text, the mode and run status in the header, and a Run now panel explaining each action.
 - Settings are saved automatically as you change them.

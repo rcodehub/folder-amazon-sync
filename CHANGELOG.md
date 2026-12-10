@@ -10,6 +10,18 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.9.3] - 2026-12-10
+
+### Changed
+
+- **Conflicts tab built for many conflicts.** Photos are grouped by folder (album), biggest
+  first, with one decision per folder from its row, "Decide for all" buttons per group, and
+  photo rows only drawn when you open a folder (100 at a time). A folder whose photos are all in
+  conflict is marked ("The whole folder was deleted here" / "Every photo of this folder was
+  deleted on Amazon"). Search by folder or file name (the bulk buttons then apply to what is
+  shown), and group by folder or top-level folder. Tested with 1,200 conflicts.
+- `conflicts.json` now also holds the number of tracked photos per folder (`folders`).
+
 ## [0.9.2] - 2026-12-10
 
 ### Changed

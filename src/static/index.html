@@ -239,6 +239,20 @@
     <ui-tabs-panel value="conflicts">
       <div id="conflicts-root" class="conflicts">
         <p class="muted" id="conflicts-empty" hidden></p>
+        <div class="conflict-tools" id="conflicts-tools" hidden>
+          <ui-input class="conflict-search">
+            <input id="conflicts-filter" type="search" placeholder="Search by folder or file name" aria-label="Search conflicts" autocomplete="off" spellcheck="false">
+          </ui-input>
+          <div class="conflict-group-by">
+            <span class="muted small">Group by</span>
+            <ui-segmented-control id="conflicts-group-by" default-value="folder" aria-label="Group conflicts by">
+              <ui-segmented-control-indicator></ui-segmented-control-indicator>
+              <ui-segmented-control-item value="folder">Folder</ui-segmented-control-item>
+              <ui-segmented-control-item value="top">Top-level folder</ui-segmented-control-item>
+            </ui-segmented-control>
+          </div>
+          <p class="muted small conflict-help">Photos are grouped by folder (the album they belong to with albums per subfolder). Pick one decision for a whole group or folder, or open a folder to decide per photo. Nothing happens until you save.</p>
+        </div>
         <div id="conflicts-groups" class="conflict-groups"></div>
         <div class="settings-bar conflict-bar" id="conflicts-bar" hidden>
           <span class="muted" id="conflicts-status" aria-live="polite"></span>

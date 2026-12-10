@@ -61,6 +61,7 @@ class TestConflictsApi(ConflictCase):
         self.assertEqual(by_id["a1"]["decision"], "restore_locally")
         self.assertIsNone(by_id["b2"]["decision"])  # wrong action for its kind: not shown as pending
         self.assertEqual(by_id["b2"]["last_error"], "disk full")
+        self.assertEqual((data["folders"], data["folder_albums"]), ({}, "off"))
         self.assertEqual((data["two_way"], data["local_rule"], data["amazon_rule"], data["updated_at"]),
                          (False, "keep", "ask", CONFLICTS["updated_at"]))
         (self.state / "conflicts.json").write_text("not json")

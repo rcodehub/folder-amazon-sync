@@ -3537,6 +3537,21 @@ def _add_conflict(state: dict, kind: str, rel: str, node_id: str, status: str, n
     return True
 
 
+def _conflict_folder_counts(state: dict, items: list) -> dict[str, int]:
+    """Tracked photos per folder ("" = the top of the photos folder), for every folder under a
+    top-level folder that holds a conflict. The Conflicts tab uses it to tell when a whole folder
+    (album) is in conflict."""
+    top = lambda rel: rel.split("/", 1)[0] if "/" in rel else ""  # noqa: E731
+    tops = {top(c["rel"]) for c in items}
+    counts: dict[str, int] = {}
+    for rel in state["synced"]:
+        if "#replaced-" in rel or top(rel) not in tops:
+            continue
+        folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        counts[folder] = counts.get(folder, 0) + 1
+    return counts
+
+
 def write_conflicts_file(state: dict) -> None:
     """STATE_DIR/conflicts.json for the dashboard (atomic, 0600). Never raises; skipped in dry runs."""
     if DRY_RUN:
@@ -3546,7 +3561,8 @@ def write_conflicts_file(state: dict) -> None:
         fd, tmp_name = tempfile.mkstemp(dir=STATE_DIR, prefix=".conflicts-", suffix=".tmp")
         items = sorted(state["conflicts"].values(), key=lambda c: (c.get("detected_at") or "", c["id"]))
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "updated_at": _now_iso(), "conflicts": [
+            json.dump({"version": 1, "updated_at": _now_iso(), "folders": _conflict_folder_counts(state, items),
+                       "conflicts": [
                 {"id": c["id"], "kind": c["kind"], "rel": c["rel"], "node": c["node"],
                  "name": c.get("name") or PurePosixPath(c["rel"]).name, "size": c.get("size"),
                  "taken": c.get("taken"), "detected_at": c.get("detected_at"),

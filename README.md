@@ -84,7 +84,13 @@ Checking for photos deleted on Amazon uses the saved Amazon library (below), so 
 
 ### The Conflicts tab
 
-The photos you're asked about are left as they are, and everything else keeps syncing. Decide per photo or for a selection:
+The photos you're asked about are left as they are, and everything else keeps syncing. They are grouped by folder (with albums per subfolder, a folder is an album), biggest first, so even thousands of conflicts stay manageable:
+
+- **Decide for all** photos of a group (for example everything deleted on Amazon) with one click, or pick one decision for a **whole folder** from its row. Open a folder to decide per photo (shown 100 at a time).
+- A folder whose photos are all in conflict is marked, for example **"The whole folder was deleted here"**.
+- **Search** by folder or file name; the "Decide for" buttons then apply to the photos shown. **Group by** switches between folders and top-level folders (the default follows albums per subfolder).
+
+The choices are:
 
 | Deleted in your folder, still on Amazon | Deleted on Amazon, still in your folder |
 |-----------------------------------------|------------------------------------------|

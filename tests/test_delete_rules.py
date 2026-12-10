@@ -177,3 +177,18 @@ class TestMigration(FolderTestCase):
         (self.src / "a.jpg").unlink()
         self.assertEqual(self.run_sync(SYNC_MODE="mirror", MAX_DELETE_FRACTION="1"), folder_sync.EXIT_OK, self.output)
         self.assertEqual(self.backend.trashed, {node})
+
+
+class TestConflictFolders(FolderTestCase):
+    def test_folder_counts_for_the_conflicts_tab(self):
+        for rel in ("Trip/a.jpg", "Trip/b.jpg", "Trip/day2/c.jpg", "Home/d.jpg", "top.jpg"):
+            self.put(rel)
+        env = {"BACKUP_LOCAL_DELETE": "ask", "BACKUP_AMAZON_DELETE": "leave", "MAX_DELETE_FRACTION": "1"}
+        self.run_sync(**env)
+        for rel in ("Trip/a.jpg", "Trip/b.jpg"):  # the whole Trip folder (not its subfolder)
+            (self.src / rel).unlink()
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        data = json.loads((self.state_dir / "conflicts.json").read_text())
+        self.assertEqual(sorted(c["rel"] for c in data["conflicts"]), ["Trip/a.jpg", "Trip/b.jpg"])
+        # every folder under a top-level folder with a conflict, with its tracked photos
+        self.assertEqual(data["folders"], {"Trip": 2, "Trip/day2": 1})

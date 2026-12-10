@@ -1009,6 +1009,19 @@ def read_conflicts(state_dir):
     return good, data.get("updated_at")
 
 
+def read_conflict_folders(state_dir):
+    """{folder: tracked photos} from conflicts.json (see folder_sync._conflict_folder_counts)."""
+    try:
+        with open(state_dir / CONFLICTS_FILE_NAME, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    folders = data.get("folders") if isinstance(data, dict) else None
+    if not isinstance(folders, dict):
+        return {}
+    return {k: v for k, v in folders.items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)}
+
+
 def read_decisions(state_dir):
     try:
         with open(state_dir / DECISIONS_FILE_NAME, encoding="utf-8") as f:
@@ -1342,7 +1355,8 @@ class Dashboard:
         values = self.config.values()
         out = [{**c, "decision": decisions.get(c["id"]) if decisions.get(c["id"]) in CONFLICT_ACTIONS[c["kind"]]
                 else None} for c in items]
-        return {"conflicts": out, "updated_at": updated,
+        return {"conflicts": out, "updated_at": updated, "folders": read_conflict_folders(self.config.state_dir),
+                "folder_albums": values.get("FOLDER_ALBUMS") or "off",
                 "two_way": str(values.get("TWO_WAY_SYNC", "")).lower() in ("1", "true", "yes", "on"),
                 "local_rule": values.get("TWO_WAY_LOCAL_DELETE" if str(values.get("TWO_WAY_SYNC")) == "true"
                                          else "BACKUP_LOCAL_DELETE"),
