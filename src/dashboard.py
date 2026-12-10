@@ -719,6 +719,8 @@ class Scheduler:
         env = dict(self.env)
         if job["dry_run"]:
             env["DRY_RUN"] = "true"
+            # the saved settings file overrides DRY_RUN; this one cannot be overridden
+            env["FORCE_DRY_RUN"] = "true"
         started = self.clock()
         with self.cond:
             if self.stopping:

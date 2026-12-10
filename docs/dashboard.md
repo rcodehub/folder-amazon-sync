@@ -82,6 +82,9 @@ is needed. `SYNC_INTERVAL_HOURS` moves the next run at once (counted from the en
 real run). Container-only variables: `DASHBOARD_PASSWORD` (starting value only), `DASHBOARD`, `DASHBOARD_PORT`,
 `DASHBOARD_BIND`, `RUN_ONCE`, `SOURCE_DIR`, `STATE_DIR`, `AP_CONTENT_URL`, `TZ`.
 
+"Dry run now" starts the sync with `FORCE_DRY_RUN=true` in its environment; the sync treats
+that as a dry run whatever the saved `DRY_RUN` is (the settings file overrides `DRY_RUN` itself).
+
 After "Sign in to Amazon" succeeds, a sync is queued right away (trigger `sign-in`).
 
 ## `status.json`

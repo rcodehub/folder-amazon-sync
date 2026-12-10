@@ -10,6 +10,15 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.6.1] - 2026-12-09
+
+### Fixed
+
+- **"Dry run now" ran a real sync when the Dry run setting was off.** Since 0.4.0 the saved
+  settings override container variables, including the `DRY_RUN=true` the button passed to
+  the run. The button now also sets `FORCE_DRY_RUN`, which no setting overrides, so it is
+  always a dry run. An end-to-end test runs the real sync with Dry run saved as off.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

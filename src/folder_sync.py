@@ -468,7 +468,8 @@ def _configure() -> None:
         # in mirror mode PRUNE_* would silently do nothing - say so instead
         raise ConfigError("PRUNE_MODE requires SYNC_MODE=accumulate")
 
-    DRY_RUN = _env_bool("DRY_RUN")
+    # FORCE_DRY_RUN: set by the dashboard's "Dry run now" button; wins over the saved setting
+    DRY_RUN = _env_bool("DRY_RUN") or (os.getenv("FORCE_DRY_RUN") or "").lower() in ("1", "true", "yes", "on")
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)

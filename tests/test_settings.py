@@ -2,6 +2,7 @@
 
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -210,3 +211,36 @@ class TestSyncUsesSettingsFile(FolderTestCase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class TestDryRunButton(DashboardCase):
+    """'Dry run now' is a dry run even when the saved Dry run setting is off."""
+
+    def run_real_sync(self, dry_run):
+        photos = self.dir / "photos"
+        photos.mkdir(exist_ok=True)
+        write_settings(self.state, DRY_RUN="false", AP_TLD="de")
+        env = {**self.env, "SOURCE_DIR": str(photos)}
+        sched = dashboard.Scheduler([sys.executable, str(Path(dashboard.APP_DIR) / "folder_sync.py")],
+                                    self.config, env=env)
+        sched.next_run = time.time() + 3600  # only the requested run
+        sched.request_now(dry_run, "dry run button" if dry_run else "sync button")
+        threading.Thread(target=sched.loop, daemon=True).start()
+        self.assertTrue(wait_for(lambda: sched.snapshot()["last"] is not None, timeout=30))
+        sched.stop(grace=2)
+        return "\n".join(sched.output)
+
+    def test_button_forces_a_dry_run(self):
+        self.assertIn("[DRY RUN]", self.run_real_sync(True))
+
+    def test_sync_button_follows_the_setting(self):
+        self.assertNotIn("[DRY RUN]", self.run_real_sync(False))
+
+
+class TestForceDryRun(FolderTestCase):
+    def test_force_wins_over_the_saved_setting(self):
+        self.put("a.jpg")
+        write_settings(self.state_dir, DRY_RUN="false", AP_TLD="de")
+        self.assertEqual(self.run_sync(FORCE_DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
+        self.assertIn("DRY RUN", self.output)
+        self.assertFalse(any(u.startswith("https://content") for _, u, _ in self.backend.calls))
