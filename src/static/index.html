@@ -44,6 +44,11 @@
   </p>
   <p class="notice notice-error" id="conn-error" role="alert" hidden>Cannot reach the dashboard server. Retrying…</p>
 
+  <p class="notice notice-warn" id="conflict-note" role="note" hidden>
+    <span id="conflict-note-text"></span>
+    <button type="button" class="small-button" id="conflict-note-open">Open Conflicts</button>
+  </p>
+
   <section class="card" id="progress-card" hidden aria-labelledby="progress-title">
     <h2 id="progress-title">Sync running</h2>
     <ui-progress id="progress">
@@ -171,6 +176,7 @@
   <ui-tabs default-value="errors" id="tabs">
     <ui-tabs-list aria-label="Details">
       <ui-tabs-tab value="errors"><button type="button">Recent errors <span class="count" id="error-count"></span></button></ui-tabs-tab>
+      <ui-tabs-tab value="conflicts"><button type="button">Conflicts <span class="count" id="conflict-count"></span></button></ui-tabs-tab>
       <ui-tabs-tab value="log"><button type="button">Log</button></ui-tabs-tab>
       <ui-tabs-tab value="settings"><button type="button">Settings</button></ui-tabs-tab>
       <ui-tabs-tab value="appearance"><button type="button">Appearance</button></ui-tabs-tab>
@@ -178,6 +184,17 @@
     <ui-tabs-panel value="errors">
       <p class="muted" id="errors-empty">No errors or warnings in the recent log.</p>
       <ol class="errors" id="errors"></ol>
+    </ui-tabs-panel>
+    <ui-tabs-panel value="conflicts">
+      <div id="conflicts-root" class="conflicts">
+        <p class="muted" id="conflicts-empty" hidden></p>
+        <div id="conflicts-groups" class="conflict-groups"></div>
+        <div class="settings-bar conflict-bar" id="conflicts-bar" hidden>
+          <span class="muted" id="conflicts-status" aria-live="polite"></span>
+          <ui-button id="conflicts-discard"><button type="button" disabled>Discard</button></ui-button>
+          <ui-button id="conflicts-save"><button type="button" data-variant="solid" disabled>Save decisions</button></ui-button>
+        </div>
+      </div>
     </ui-tabs-panel>
     <ui-tabs-panel value="log">
       <ui-scroll-area class="log-area" stick-to-end>

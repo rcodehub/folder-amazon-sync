@@ -176,6 +176,11 @@ SETTINGS_SCHEMA = (
        "Also download photos that are on Amazon but were never in the folder, into the photos folder "
        "(in a folder named after their album). Needs the photos folder mapped read/write. Files you "
        "deleted locally are not downloaded again, and nothing local is ever deleted because of Amazon."),
+    _s("TWO_WAY_CONFLICTS", "sync", "When a photo is deleted on only one side", "choice", "ask",
+       "Two-way sync only. Ask me: the photo is listed on the Conflicts tab and left alone until you decide; "
+       "the sync carries on. The folder wins: a local deletion follows 'When you delete files locally', and a "
+       "photo deleted on Amazon is uploaded again.",
+       options=[["ask", "Ask me (Conflicts tab)"], ["folder", "The folder wins"]]),
     _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
        "A sync runs at start-up and then this many hours after the last one ended.", min=1, max=168),
     _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
@@ -661,7 +666,7 @@ class Scheduler:
 
     # requests (called from HTTP threads)
 
-    def request_now(self, dry_run, reason, download_only=False):
+    def request_now(self, dry_run, reason, download_only=False, resolve_only=False):
         """Start a run as soon as possible. Returns 'queued' or 'busy'."""
         with self.cond:
             if self.stopping:
@@ -670,7 +675,7 @@ class Scheduler:
                 return "busy"
             now = self.clock()
             self.pending = {"dry_run": dry_run, "reason": reason, "not_before": now, "first": now,
-                            "download_only": download_only}
+                            "download_only": download_only, "resolve_only": resolve_only}
             self.cond.notify_all()
             return "queued"
 
@@ -690,13 +695,14 @@ class Scheduler:
                 first = self.pending["first"]
                 self.pending["not_before"] = max(self.pending["not_before"],
                                                  min(now + debounce, first + WEBHOOK_MAX_DELAY))
-                if self.pending["dry_run"] or self.pending.get("download_only"):
+                if self.pending["dry_run"] or self.pending.get("download_only") or self.pending.get("resolve_only"):
                     self.pending["dry_run"] = False
                     self.pending["download_only"] = False
+                    self.pending["resolve_only"] = False
                 result = "coalesced"
             else:
                 self.pending = {"dry_run": False, "reason": reason, "not_before": now + debounce, "first": now,
-                                "download_only": False}
+                                "download_only": False, "resolve_only": False}
                 result = "queued"
             self.cond.notify_all()
             return result, self.pending["not_before"]
@@ -714,7 +720,7 @@ class Scheduler:
                         job, self.pending = self.pending, None
                         break
                     if now >= self.next_run:
-                        job = {"dry_run": False, "reason": "schedule", "download_only": False}
+                        job = {"dry_run": False, "reason": "schedule", "download_only": False, "resolve_only": False}
                         break
                     due = self.next_run
                     if self.pending is not None:
@@ -731,6 +737,8 @@ class Scheduler:
         if job.get("download_only"):
             # not a setting name, so the saved settings file cannot override it
             env["FORCE_DOWNLOAD_ONLY"] = "true"
+        if job.get("resolve_only"):
+            env["FORCE_RESOLVE_ONLY"] = "true"
         started = self.clock()
         with self.cond:
             if self.stopping:
@@ -744,15 +752,17 @@ class Scheduler:
             except OSError as e:
                 self.last = {"started": started, "finished": self.clock(), "exit_code": 127,
                              "reason": job["reason"], "dry_run": job["dry_run"],
-                             "download_only": bool(job.get("download_only")), "pid": None}
+                             "download_only": bool(job.get("download_only")),
+                             "resolve_only": bool(job.get("resolve_only")), "pid": None}
                 self.output.append(f"Error: cannot start sync: {e.strerror}")
                 self._schedule_after(job)
                 return
             self.proc = proc
             self.runs_started += 1
             self.current = {"started": started, "reason": job["reason"], "dry_run": job["dry_run"],
-                            "download_only": bool(job.get("download_only")), "pid": proc.pid}
-        print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}): "
+                            "download_only": bool(job.get("download_only")),
+                            "resolve_only": bool(job.get("resolve_only")), "pid": proc.pid}
+        print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}{', resolve only' if job.get('resolve_only') else ''}): "
               f"{_iso(started)} ===", flush=True)
         for line in proc.stdout:
             sys.stdout.write(line)
@@ -776,7 +786,7 @@ class Scheduler:
 
     def _schedule_after(self, job):
         # a dry run or a download-only run does not move the schedule; any real run restarts the interval
-        if not job["dry_run"] and not job.get("download_only"):
+        if not job["dry_run"] and not job.get("download_only") and not job.get("resolve_only"):
             self.scheduled_from = self.clock()
             self.next_run = self.scheduled_from + self.interval
 
@@ -823,6 +833,41 @@ def read_status_file(state_dir):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+CONFLICTS_FILE_NAME = "conflicts.json"
+DECISIONS_FILE_NAME = "conflict_decisions.json"
+CONFLICT_ACTIONS = {
+    "deleted_locally": ("delete_on_amazon", "restore_locally", "keep_on_amazon_only"),
+    "deleted_on_amazon": ("upload_again", "delete_locally", "keep_locally_only"),
+}
+
+
+def read_conflicts(state_dir):
+    """(conflicts, updated_at) from the sync's conflicts.json; empty when missing or invalid."""
+    try:
+        with open(state_dir / CONFLICTS_FILE_NAME, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return [], None
+    items = data.get("conflicts") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return [], None
+    good = [c for c in items if isinstance(c, dict) and isinstance(c.get("id"), str)
+            and c.get("kind") in CONFLICT_ACTIONS]
+    return good, data.get("updated_at")
+
+
+def read_decisions(state_dir):
+    try:
+        with open(state_dir / DECISIONS_FILE_NAME, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    decisions = data.get("decisions") if isinstance(data, dict) else None
+    if not isinstance(decisions, dict):
+        return {}
+    return {k: v for k, v in decisions.items() if isinstance(k, str) and isinstance(v, str)}
 
 
 def read_log_tail(state_dir, lines=200, max_bytes=256 * 1024):
@@ -1071,6 +1116,7 @@ class Dashboard:
         self.amazon_login = AmazonLogin(config)
         self.version = VersionCheck(read_version(), config.version_check)
         self.store = SettingsStore(config.state_dir)
+        self.conflict_lock = threading.Lock()
         self.passwords = PasswordStore(config.state_dir)
         self.verified = set()
         self.password_hash = self._load_password()
@@ -1111,6 +1157,51 @@ class Dashboard:
             self.password_from_file = True
             self.verified = set()
             self.sessions.clear()
+
+    # conflicts (photos deleted on only one side, two-way sync)
+
+    def conflicts_view(self):
+        items, updated = read_conflicts(self.config.state_dir)
+        decisions = read_decisions(self.config.state_dir)
+        values = self.config.values()
+        out = [{**c, "decision": decisions.get(c["id"]) if decisions.get(c["id"]) in CONFLICT_ACTIONS[c["kind"]]
+                else None} for c in items]
+        return {"conflicts": out, "updated_at": updated,
+                "two_way": str(values.get("TWO_WAY_SYNC", "")).lower() in ("1", "true", "yes", "on"),
+                "mode": values.get("TWO_WAY_CONFLICTS") or "ask"}
+
+    def save_conflict_decisions(self, sent):
+        """Validate and merge decisions. Returns (status, body). Does not start a run."""
+        if not isinstance(sent, dict) or not sent:
+            return HTTPStatus.BAD_REQUEST, {"error": "No decisions were sent."}
+        with self.conflict_lock:
+            items, _ = read_conflicts(self.config.state_dir)
+            kinds = {c["id"]: c["kind"] for c in items}
+            errors = {}
+            for cid, action in sent.items():
+                if cid not in kinds:
+                    errors[str(cid)] = "This conflict no longer exists."
+                elif action is not None and action not in CONFLICT_ACTIONS[kinds[cid]]:
+                    errors[str(cid)] = "This action does not fit this photo."
+            if errors:
+                return HTTPStatus.BAD_REQUEST, {"error": "Some decisions were not accepted.", "errors": errors}
+            merged = {k: v for k, v in read_decisions(self.config.state_dir).items() if k in kinds}
+            for cid, action in sent.items():
+                if action is None:
+                    merged.pop(cid, None)
+                else:
+                    merged[cid] = action
+            path = self.config.state_dir / DECISIONS_FILE_NAME
+            tmp = path.with_name("." + DECISIONS_FILE_NAME + ".tmp")
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump({"version": 1, "decisions": merged}, f)
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, path)
+            except OSError as e:
+                return HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"could not save ({e.strerror})"}
+        return HTTPStatus.OK, {"status": "saved", "pending": len(merged)}
 
     # settings
 
@@ -1328,13 +1419,16 @@ class Dashboard:
             "current_run": None if not running else {
                 "started_at": _iso(current["started"]), "trigger": current["reason"],
                 "dry_run": current["dry_run"], "download_only": bool(current.get("download_only")),
+                "resolve_only": bool(current.get("resolve_only")),
                 "phase": phase, "progress": _clean_progress(progress),
             },
             "last_run": last_run,
+            "conflicts_open": len(read_conflicts(self.config.state_dir)[0]),
             "next_run_at": _iso(snap["next_run"]),
             "pending": None if not pending else {
                 "trigger": pending["reason"], "dry_run": pending["dry_run"],
-                "download_only": bool(pending.get("download_only")), "run_at": _iso(pending["not_before"]),
+                "download_only": bool(pending.get("download_only")),
+                "resolve_only": bool(pending.get("resolve_only")), "run_at": _iso(pending["not_before"]),
             },
             "interval_hours": self.config.interval_hours,
             "upload_window": upload_window_state(self.config.window_spec, self.config.window_tz),
@@ -1368,7 +1462,7 @@ class Dashboard:
         if summary is not None:
             summary = {k: summary.get(k) for k in ("uploaded", "deleted", "skipped", "deferred", "errors",
                                                     "tracked", "delete_blocked", "downloaded", "download_bytes",
-                                                    "download_skipped", "download_errors") if k in summary}
+                                                    "download_skipped", "download_errors", "conflicts", "conflicts_resolved") if k in summary}
             hints = file_status["summary"].get("delete_hints")
             if isinstance(hints, list):
                 summary["delete_hints"] = [str(h)[:500] for h in hints[:5]]
@@ -1378,7 +1472,8 @@ class Dashboard:
             "duration_seconds": round(finished - started, 1) if started and finished else None,
             "exit_code": code, "result": result, "result_text": text,
             "trigger": run.get("reason"), "dry_run": bool(run.get("dry_run")),
-            "download_only": bool(run.get("download_only")), "summary": summary,
+            "download_only": bool(run.get("download_only")),
+            "resolve_only": bool(run.get("resolve_only")), "summary": summary,
         }
 
     def metrics(self):
@@ -1397,6 +1492,7 @@ class Dashboard:
 
         metric("folder_sync_up", 1, "Dashboard process is running.")
         metric("folder_sync_running", s["running"], "A sync is running.")
+        metric("folder_sync_conflicts_open", s["conflicts_open"], "Photos deleted on only one side, waiting for a decision.")
         metric("folder_sync_next_run_timestamp_seconds", _ts(s["next_run_at"]), "Next scheduled run.")
         window = s["upload_window"]
         if window["open"] is not None:
@@ -1644,6 +1740,10 @@ class Handler(BaseHTTPRequestHandler):
             if self._require_auth() is None:
                 return
             return self._json(HTTPStatus.OK, self.app.settings_view())
+        if path == "/api/conflicts":
+            if self._require_auth() is None:
+                return
+            return self._json(HTTPStatus.OK, self._scrub(self.app.conflicts_view()))
         if path == "/api/ui/look":
             # public: the login page uses the saved look too (no secrets in it)
             return self._json(HTTPStatus.OK, self.app.load_look())
@@ -1721,6 +1821,21 @@ class Handler(BaseHTTPRequestHandler):
             if result == "queued":
                 return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "dry_run": dry_run})
             return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
+        if path == "/api/conflicts":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            status, body = self.app.save_conflict_decisions(form.get("decisions"))
+            if status != HTTPStatus.OK:
+                self._log(status)
+                return self._json(status, self._scrub(body))
+            result = self.app.scheduler.request_now(False, "conflict decisions", resolve_only=True)
+            body["applied"] = "now" if result == "queued" else "next run"
+            self._log(HTTPStatus.OK)
+            return self._json(HTTPStatus.OK, body)
         if path == "/api/download":
             identity = self._require_auth()
             if identity is None:

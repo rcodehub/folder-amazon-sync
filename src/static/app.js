@@ -2,6 +2,7 @@
 // textContent (never innerHTML), so nothing from the log can become markup.
 
 import { initSettings } from "/static/settings.js";
+import { initConflicts } from "/static/conflicts.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -23,6 +24,7 @@ const TRIGGERS = {
   "sync button": "Sync now button",
   "dry run button": "Dry run button",
   "download button": "Download from Amazon button",
+  "conflict decisions": "Conflict decisions",
   "sign-in": "Amazon sign-in",
   earlier: "Before the last container start",
 };
@@ -149,6 +151,8 @@ function render(s) {
   const run = s.current_run;
   $("progress-card").hidden = !run;
   if (run) {
+    $("progress-title").textContent = run.download_only ? "Downloading from Amazon"
+      : run.resolve_only ? "Applying conflict decisions" : "Sync running";
     const p = run.progress;
     const progress = $("progress");
     if (p && p.total) {
@@ -198,7 +202,7 @@ function render(s) {
     $("result-text").textContent = "That run was before you signed in to Amazon. The next run uses the sign-in.";
   } else if (last) {
     resultLine.dataset.result = last.result;
-    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + last.result_text;
+    $("result-text").textContent = (last.dry_run ? "Dry run · " : "") + (last.download_only ? "Download · " : "") + (last.resolve_only ? "Conflicts · " : "") + last.result_text;
   } else {
     resultLine.dataset.result = "none";
     $("result-text").textContent = "No run yet";
@@ -249,6 +253,7 @@ function render(s) {
   list.replaceChildren(...items);
   $("errors-empty").hidden = items.length > 0;
   $("error-count").textContent = items.length ? String(items.length) : "";
+  if (conflicts) conflicts.update(s);
 
 
   if (s.log) {
@@ -260,6 +265,7 @@ function render(s) {
 
 let timer = null;
 let lastStatus = null;
+let conflicts = null;
 
 function logTabActive() {
   return $("tabs").value === "log" || $("tabs").getAttribute("value") === "log";
@@ -452,4 +458,5 @@ window.addEventListener("fas-theme", showMode);
 showMode();
 
 initSettings({ postJSON, notify, refresh });
+conflicts = initConflicts({ postJSON, notify, refresh });
 refresh();

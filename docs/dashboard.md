@@ -39,6 +39,8 @@ entrypoint.sh
 | POST | `/api/amazon-login/remove` | login + CSRF | Removes the device from the Amazon account and deletes `amazon_device.json` |
 | POST | `/api/sync` | login + CSRF | Start a sync now; JSON or form body `{"dry_run": true}` for a dry run. `202` queued, `409` busy, `403` bad CSRF |
 | POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
+| GET | `/api/conflicts` | login | Photos deleted on only one side (two-way sync): `{"conflicts":[…, "decision"], "updated_at", "two_way", "mode"}`, read from `STATE_DIR/conflicts.json` |
+| POST | `/api/conflicts` | login + CSRF | `{"decisions": {id: action \| null}}`: validated against `conflicts.json`, merged into `STATE_DIR/conflict_decisions.json` (0600), then a resolve-only run is queued (`FORCE_RESOLVE_ONLY=true`, trigger `conflict decisions`, does not move the schedule). `200 {"status":"saved","applied":"now"\|"next run"}`, `400` with per-id `errors` |
 | POST | `/api/password` | login + CSRF | Set, change or remove the dashboard password (see below) |
 | POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
 | GET | `/api/settings` | login | The Settings tab: `sections` (fields with label, help, type, limits), `values` (secrets only as `{"set": bool}`), `saved`, `ignored_variables`, `editable`, `running` |
@@ -91,6 +93,9 @@ that as a dry run whatever the saved `DRY_RUN` is (the settings file overrides `
 name, so the saved settings file cannot override it; the saved `DRY_RUN` still applies inside the
 sync. Like a dry run, a download-only run does not move the schedule. With `TWO_WAY_SYNC` on,
 normal runs download as well.
+
+Status also carries `conflicts_open` (read from `conflicts.json`), `resolve_only` next to `download_only`,
+and the summary keys `conflicts` and `conflicts_resolved`; metrics add `folder_sync_conflicts_open`.
 
 After "Sign in to Amazon" succeeds, a sync is queued right away (trigger `sign-in`).
 
