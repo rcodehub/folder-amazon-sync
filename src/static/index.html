@@ -36,9 +36,10 @@
 </header>
 
 <main>
-  <p class="notice" id="readonly-note" hidden>
-    Read-only dashboard: no <code>DASHBOARD_PASSWORD</code> is set, so the Sync now and Dry run
-    buttons are turned off. Set a password to enable them.
+  <p class="notice notice-warn" id="open-note" role="note" hidden>
+    <strong>No dashboard password.</strong> Anyone who can open this page can change settings,
+    start syncs and sign in to Amazon.
+    <button type="button" class="small-button" id="open-note-set">Set a password</button>
   </p>
   <p class="notice notice-error" id="conn-error" role="alert" hidden>Cannot reach the dashboard server. Retrying…</p>
 
@@ -187,6 +188,82 @@
     </ui-tabs-panel>
     <ui-tabs-panel value="settings">
       <p class="notice" id="settings-note" hidden></p>
+      <section class="panel password-panel" aria-labelledby="password-title">
+        <div>
+          <h3 id="password-title">Dashboard password</h3>
+          <p class="muted small" id="password-state">–</p>
+        </div>
+        <div class="card-actions">
+          <ui-dialog id="password-dialog">
+            <ui-dialog-trigger id="password-trigger" disabled>
+              <button type="button" data-variant="solid" id="password-trigger-button">Set a password</button>
+            </ui-dialog-trigger>
+            <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+            <ui-dialog-content hidden class="login-dialog">
+              <ui-dialog-title id="password-dialog-title">Set a password</ui-dialog-title>
+              <ui-dialog-description id="password-dialog-text">
+                Every browser then has to sign in with it. Other browsers are signed out.
+              </ui-dialog-description>
+              <form class="password-form" id="password-form" novalidate>
+                <ui-field id="pw-current-field" name="current">
+                  <ui-field-label>Current password</ui-field-label>
+                  <ui-password-input>
+                    <input id="pw-current" autocomplete="current-password">
+                    <ui-password-input-toggle><button type="button" aria-label="Show password"></button></ui-password-input-toggle>
+                  </ui-password-input>
+                </ui-field>
+                <ui-field id="pw-new-field" name="new">
+                  <ui-field-label>New password</ui-field-label>
+                  <ui-password-input>
+                    <input id="pw-new" autocomplete="new-password">
+                    <ui-password-input-toggle><button type="button" aria-label="Show password"></button></ui-password-input-toggle>
+                  </ui-password-input>
+                  <ui-field-description>At least 8 characters.</ui-field-description>
+                </ui-field>
+                <ui-field id="pw-confirm-field" name="confirm">
+                  <ui-field-label>Type it again</ui-field-label>
+                  <ui-password-input>
+                    <input id="pw-confirm" autocomplete="new-password">
+                    <ui-password-input-toggle><button type="button" aria-label="Show password"></button></ui-password-input-toggle>
+                  </ui-password-input>
+                </ui-field>
+                <p class="form-error" id="pw-error" role="alert"></p>
+              </form>
+              <div class="dialog-buttons">
+                <ui-dialog-close><button type="button">Cancel</button></ui-dialog-close>
+                <ui-dialog-close id="pw-save" action><button type="button" data-variant="solid">Save password</button></ui-dialog-close>
+              </div>
+            </ui-dialog-content>
+          </ui-dialog>
+          <ui-dialog id="pw-remove-dialog">
+            <ui-dialog-trigger id="pw-remove-trigger" hidden>
+              <button type="button">Remove password</button>
+            </ui-dialog-trigger>
+            <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+            <ui-dialog-content hidden class="login-dialog">
+              <ui-dialog-title>Remove the dashboard password?</ui-dialog-title>
+              <ui-dialog-description>
+                Anyone who can open this page will be able to change settings, start syncs and sign in to
+                Amazon. Enter the current password to confirm.
+              </ui-dialog-description>
+              <form class="password-form" novalidate>
+                <ui-field id="pw-remove-field" name="current">
+                  <ui-field-label>Current password</ui-field-label>
+                  <ui-password-input>
+                    <input id="pw-remove-current" autocomplete="current-password">
+                    <ui-password-input-toggle><button type="button" aria-label="Show password"></button></ui-password-input-toggle>
+                  </ui-password-input>
+                </ui-field>
+                <p class="form-error" id="pw-remove-error" role="alert"></p>
+              </form>
+              <div class="dialog-buttons">
+                <ui-dialog-close><button type="button">Cancel</button></ui-dialog-close>
+                <ui-dialog-close id="pw-remove-confirm" action><button type="button" data-variant="destructive">Remove password</button></ui-dialog-close>
+              </div>
+            </ui-dialog-content>
+          </ui-dialog>
+        </div>
+      </section>
       <form id="settings-form" class="settings-form" novalidate>
         <div id="settings-sections"><p class="muted">Loading settings…</p></div>
         <div class="settings-bar" id="settings-bar">

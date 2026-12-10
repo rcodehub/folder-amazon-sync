@@ -275,17 +275,21 @@ class TestCsrfAndActions(DashboardCase):
 class TestReadOnly(DashboardCase):
     password = ""
 
-    def test_read_only_without_password(self):
+    def test_open_without_password(self):
         status, _, body = self.request("GET", "/api/status")
         self.assertEqual(status, 200)
         data = json.loads(body)
-        self.assertFalse(data["actions_enabled"])
+        self.assertTrue(data["actions_enabled"])
         self.assertEqual(data["auth"], "none")
         status, _, page = self.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn(b"Read-only dashboard", page)
+        self.assertIn(b"No dashboard password", page)
+        # still needs the page's CSRF token and a same-site request
         self.assertEqual(self.request("POST", "/api/sync", {"X-CSRF-Token": "x"}, {})[0], 403)
+        token = self.csrf_for({})
+        self.assertEqual(self.request("POST", "/api/sync", {"X-CSRF-Token": token, "Origin": "http://evil.example"}, {})[0], 403)
         self.assertIsNone(self.scheduler.pending)
+        self.assertEqual(self.request("POST", "/api/sync", {"X-CSRF-Token": token}, {})[0], 202)
         self.assertEqual(self.request("GET", "/login")[0], 303)
 
 

@@ -153,15 +153,19 @@ class TestSettingsApi(SettingsCase):
         self.assertTrue(wait_for(lambda: self.app.version.latest == "99.0.0"))
 
 
-class TestReadOnlySettings(DashboardCase):
+class TestOpenSettings(DashboardCase):
     password = None
 
-    def test_view_only(self):
+    def test_editable_with_csrf(self):
         status, _, body = self.request("GET", "/api/settings")
         self.assertEqual(status, 200)
-        self.assertFalse(json.loads(body)["editable"])
+        self.assertTrue(json.loads(body)["editable"])
+        self.assertFalse(json.loads(body)["password"]["set"])
         status, _, _ = self.request("POST", "/api/settings", {}, {"values": {"DRY_RUN": "true"}})
         self.assertEqual(status, 403)
+        status, _, _ = self.request("POST", "/api/settings", {"X-CSRF-Token": self.csrf_for({})},
+                                    {"values": {"DRY_RUN": "true"}})
+        self.assertEqual(status, 200)
 
 
 class TestLook(SettingsCase):

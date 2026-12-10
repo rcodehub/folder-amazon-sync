@@ -11,10 +11,14 @@
   <TemplateURL>https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/my-Folder-Amazon-Sync.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/icon.png</Icon>
   <Overview>Folder-Amazon-Sync backs up a photo folder or share to Amazon Photos. It uploads new and changed photos (and videos if you want) on a schedule, recognises moved and renamed files, and can make one Amazon album per subfolder. Everything is set up in the web dashboard: sign in to Amazon, all settings (changes apply without restarting the container), themes, live progress, the log, Sync now and update notices.[br][br]
-Setup: set the photos folder and a dashboard password, start the container, open the WebUI and click "Sign in to Amazon". New installs start with a dry run: check the log, then turn Dry run off on the Settings tab.[br][br]
+Setup: set the photos folder, start the container, open the WebUI and click "Sign in to Amazon". New installs start with a dry run: check the log, then turn Dry run off on the Settings tab.[br][br]
 Deleting: by default nothing is ever deleted from Amazon. Choose "Move them to the Amazon trash" on the Settings tab to mirror local deletions; the dashboard tells you which limit to raise for a whole folder or the last photos.[br][br]
 Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
   <Changes>
+### 0.5.0 (2026-12-09)
+- Set, change or remove the dashboard password on the dashboard (top of the Settings tab). It is stored only as a salted hash in /data/auth.json. Changing or removing it needs the current password and signs out every other browser.
+- Without a password the dashboard is now fully open (like AutoExtract), with a warning banner and a Set a password button; it was read-only before.
+- DASHBOARD_PASSWORD in the template is now an optional starting password, copied in once.
 ### 0.4.0 (2026-12-09)
 - All settings moved to the dashboard's new Settings tab, with explanations. Changes apply from the next run without restarting the container; the schedule, webhook and update check change at once. The template now only has the folders, port and dashboard password. On the first start, your current template values are copied over once; the old variables are then ignored (the Settings tab lists them so you can remove them).
 - Appearance tab: 11 colour themes in light and dark, the Classic, Console, Cockpit and Editorial styles, corners, spacing, font, shadows and page width (same set as AutoExtract), plus a light/dark switch in the header.
@@ -44,5 +48,5 @@ Amazon Photos has no public API. This uses the endpoints of Amazon's own apps an
   <Config Name="Photos folder (read-only)" Target="/photos" Default="/mnt/user/Photos" Mode="ro" Description="The folder or share to back up. It is mounted read-only, so nothing in it is ever changed. Subfolders are included." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Photos</Config>
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/folder-amazon-sync" Mode="rw" Description="Keeps the sync state, the log and the Amazon sign-in. Create it with owner 99:100 first: mkdir -p /mnt/user/appdata/folder-amazon-sync &amp;&amp; chown 99:100 /mnt/user/appdata/folder-amazon-sync" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/folder-amazon-sync</Config>
   <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Web dashboard (WebUI): status, live progress, log, Sync now and Sign in to Amazon. Keep it on your LAN; do not forward it to the internet." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
-  <Config Name="Dashboard password" Target="DASHBOARD_PASSWORD" Default="" Description="Protects the dashboard, where every other setting is made. Needed to sign in to Amazon, change settings and use Sync now; without it the dashboard is read-only. Use a password you do not use elsewhere." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Dashboard password" Target="DASHBOARD_PASSWORD" Default="" Description="Optional starting password, copied in on the first start. Afterwards set, change or remove the password on the dashboard (Settings tab); this field is then ignored. Without a password, anyone who can reach the dashboard can use it." Type="Variable" Display="always" Required="false" Mask="true"/>
 </Container>

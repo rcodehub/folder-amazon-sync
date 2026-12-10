@@ -373,3 +373,13 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
 
 .look-grid [data-slot="segmented-control"] { width: fit-content; }
 #btn-mode [data-slot="button"] { font-size: 1rem; line-height: 1; min-width: 2.25rem; justify-content: center; }
+
+/* Dashboard password */
+.password-panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--app-gap);
+  padding: var(--app-pad); margin-bottom: var(--app-gap); }
+.password-panel h3 { margin: 0 0 calc(var(--ui-spacing) * 1); font-size: 0.9375rem; font-weight: 600; }
+.password-panel .card-actions { margin-top: 0; }
+.password-form { display: grid; gap: calc(var(--ui-spacing) * 4); margin: calc(var(--ui-spacing) * 4) 0; }
+.notice-warn { border-color: color-mix(in srgb, var(--app-warn) 45%, var(--ui-border));
+  background: color-mix(in srgb, var(--app-warn) 10%, var(--ui-background));
+  display: flex; flex-wrap: wrap; gap: calc(var(--ui-spacing) * 2); align-items: center; }

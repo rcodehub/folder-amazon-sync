@@ -23,7 +23,7 @@ It is the folder-only edition of [rcodehub/immich-amazon-sync](https://github.co
      https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/my-Folder-Amazon-Sync.xml
    ```
 
-3. Set the **Photos folder** (mounted read-only) and a **Dashboard password**. That is all the template asks for.
+3. Set the **Photos folder** (mounted read-only). The **Dashboard password** is optional here: you can also set it on the dashboard later.
 4. Start it and open the **WebUI**. On the **Settings** tab, check the **Amazon site** (`amazon.com` unless your account is on .ca, .co.uk, .de, .fr, .it or .es) and anything else you want, then click **Sign in to Amazon** (below). Nothing is synced until you do; signing in starts the first sync.
 5. New installs start with **Dry run** on: check the log, then turn it off on the Settings tab.
 
@@ -66,7 +66,9 @@ Deletions are also skipped while the photos folder is missing or any part of it 
 
 ## Dashboard
 
-On port 8080: running version, current and last run, held-back deletions, Amazon storage, the Amazon sign-in (with a link to the devices signed in to your Amazon account), schedule, errors and log. It also runs the schedule: at start-up, every `SYNC_INTERVAL_HOURS`, and on demand. **Sync now**, **Dry run now**, **Sign in to Amazon** and changing settings need `DASHBOARD_PASSWORD`; without it the page is read-only. Keep it on your LAN.
+On port 8080: running version, current and last run, held-back deletions, Amazon storage, the Amazon sign-in (with a link to the devices signed in to your Amazon account), schedule, errors and log. It also runs the schedule: at start-up, every `SYNC_INTERVAL_HOURS`, and on demand. Keep it on your LAN.
+
+- **Dashboard password:** set, change or remove it at the top of the Settings tab. Without a password the dashboard is **open**: anyone who can reach the port can change settings, start syncs and sign in to Amazon, and a warning banner says so. Changing or removing it asks for the current password and signs out every other browser. It is stored only as a salted hash in `/data/auth.json`. Forgot it? Delete `/data/auth.json` and restart the container: the dashboard is then open (or uses `DASHBOARD_PASSWORD`, if that is still set in the template).
 
 - **Settings tab:** every setting, grouped and explained, with the setting's variable name beside it. Values are checked by the sync itself before they are saved. Changes apply from the next run; the schedule, webhook, health check and update check change at once.
 - **Appearance tab:** 11 colour themes (each in light and dark), the Classic, Console, Cockpit and Editorial styles, corners, spacing, font, shadows and page width. The look is saved for every browser; light or dark is per browser (also the ☾/☀ button in the header).
@@ -99,7 +101,7 @@ Then open `http://<host>:8080`, check the settings and sign in to Amazon. The va
 
 ## Configuration
 
-**Container (template):** Photos folder → `/photos`, Data folder → `/data`, Dashboard port `8080`, and `DASHBOARD_PASSWORD`. Everything else is on the dashboard's Settings tab.
+**Container (template):** Photos folder → `/photos`, Data folder → `/data`, Dashboard port `8080`, and an optional starting `DASHBOARD_PASSWORD` (copied in once; afterwards the password is managed on the dashboard). Everything else is on the dashboard's Settings tab.
 
 **Settings tab:** saved in `/data/settings.json` and read again by every run. On the first start of 0.4.0 or later, the container variables you had are copied there once (new installs: dry run on, Amazon site from an existing sign-in or `com`); from then on the saved values count and the Settings tab lists any old variables that are now ignored, so you can delete them from the template.
 

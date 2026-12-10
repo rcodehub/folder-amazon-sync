@@ -163,9 +163,9 @@ class TestSignInReadOnly(DashboardCase):
         super().setUp()
         (self.state / "amazon_device.json").unlink()
 
-    def test_disabled_without_password(self):
+    def test_open_without_password_but_needs_csrf(self):
         status, _, data = self.request("POST", "/api/amazon-login/start", {}, {})
         self.assertEqual(status, 403)
-        self.assertIn("DASHBOARD_PASSWORD", json.loads(data)["error"])
+        self.assertIn("CSRF", json.loads(data)["error"])
         _, _, data = self.request("GET", "/api/status")
         self.assertEqual(json.loads(data)["amazon_login"]["active"], False)

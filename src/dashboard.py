@@ -352,6 +352,83 @@ class SettingsStore:
             raise
 
 
+# Dashboard password -----------------------------------------------------------------
+#
+# Kept only as a salted PBKDF2 hash in STATE_DIR/auth.json (0600). DASHBOARD_PASSWORD is a
+# starting value: it is copied in while no auth.json exists. {"hash": null} means the
+# password was removed on the dashboard: the page is then open to anyone who can reach it.
+# Forgot it? Delete auth.json and restart (DASHBOARD_PASSWORD, if set, applies again).
+
+AUTH_FILE = "auth.json"
+PASSWORD_ITERATIONS = 310_000
+MIN_PASSWORD = 8
+MAX_PASSWORD = 200
+
+
+def hash_password(password, iterations=PASSWORD_ITERATIONS):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8", "surrogatepass"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password, stored):
+    try:
+        algo, iterations, salt, digest = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        given = hashlib.pbkdf2_hmac("sha256", str(password).encode("utf-8", "surrogatepass"),
+                                    bytes.fromhex(salt), int(iterations))
+    except (AttributeError, ValueError):
+        return False
+    return hmac.compare_digest(given.hex(), digest)
+
+
+def password_problem(password):
+    if not isinstance(password, str):
+        return "Enter a password."
+    if len(password) < MIN_PASSWORD:
+        return f"Use at least {MIN_PASSWORD} characters."
+    if len(password) > MAX_PASSWORD:
+        return f"Use at most {MAX_PASSWORD} characters."
+    if not password.isprintable():
+        return "The password contains characters that are not allowed."
+    return None
+
+
+class PasswordStore:
+    def __init__(self, state_dir):
+        self.path = Path(state_dir) / AUTH_FILE
+
+    def load(self):
+        """(exists, hash or None). Raises ConfigError for a damaged file."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False, None
+        except (OSError, ValueError) as e:
+            raise ConfigError(f"{self.path} is unreadable ({e}); delete it to reset the dashboard password") from None
+        stored = data.get("hash") if isinstance(data, dict) else None
+        if stored is not None and not (isinstance(stored, str) and stored.startswith("pbkdf2_sha256$")):
+            raise ConfigError(f"{self.path} is damaged; delete it to reset the dashboard password")
+        return True, stored
+
+    def save(self, stored):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".auth-", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "hash": stored,
+                           "changed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+
 def initial_settings(environ, state_dir):
     """What the first settings file holds: the container variables, else the defaults.
 
@@ -979,12 +1056,46 @@ class Dashboard:
         self.amazon_login = AmazonLogin(config)
         self.version = VersionCheck(read_version(), config.version_check)
         self.store = SettingsStore(config.state_dir)
+        self.passwords = PasswordStore(config.state_dir)
+        self.verified = set()
+        self.password_hash = self._load_password()
         self.look_path = config.state_dir / LOOK_FILE
         self.check_command = [sys.executable, str(APP_DIR / "folder_sync.py"), "check-config"]
 
     @property
     def auth_enabled(self):
-        return bool(self.config.password)
+        return bool(self.password_hash)
+
+    def _load_password(self):
+        """The saved hash; without auth.json the DASHBOARD_PASSWORD variable (hashed in memory)."""
+        exists, stored = self.passwords.load()
+        self.password_from_file = exists
+        if exists:
+            return stored
+        return hash_password(self.config.password, 1000) if self.config.password else None
+
+    def check_password(self, given):
+        if not self.password_hash or not isinstance(given, str) or not given:
+            return False
+        key = _digest(given)
+        with self.lock:
+            if key in self.verified:
+                return True
+        ok = verify_password(given, self.password_hash)
+        if ok:
+            with self.lock:
+                self.verified.add(key)  # Basic auth on every poll stays fast
+        return ok
+
+    def set_password(self, new):
+        """Set (str) or remove (None) the password. Every session ends."""
+        stored = hash_password(new) if new else None
+        self.passwords.save(stored)
+        with self.lock:
+            self.password_hash = stored
+            self.password_from_file = True
+            self.verified = set()
+            self.sessions.clear()
 
     # settings
 
@@ -1003,7 +1114,10 @@ class Dashboard:
             "values": shown,
             "saved": saved is not None,
             "ignored_variables": ignored_variables(self.config.environ, saved) if saved is not None else [],
-            "editable": self.auth_enabled,
+            "editable": True,
+            "password": {"set": self.auth_enabled,
+                         "variable_ignored": bool(self.password_from_file and self.config.password
+                                                  and not self.check_password(self.config.password))},
             "live": sorted(LIVE_SETTINGS),
             "running": self.scheduler.snapshot()["current"] is not None,
         }
@@ -1210,7 +1324,7 @@ class Dashboard:
             "storage": storage,
             "settings": [{"name": n, "value": v} for n, v in self.config.settings],
             "auth": "password" if self.auth_enabled else "none",
-            "actions_enabled": self.auth_enabled,
+            "actions_enabled": True,
             "webhook": {"enabled": bool(self.config.webhook_secret), "problem": self.config.webhook_problem,
                         "debounce_seconds": self.config.debounce},
             "metrics_enabled": self.config.metrics,
@@ -1435,7 +1549,7 @@ class Handler(BaseHTTPRequestHandler):
             _, _, password = decoded.partition(":")
             if self.app.too_many_failures(self._client()):
                 return None
-            if _same_secret(password, self.app.config.password):
+            if self.app.check_password(password):
                 return "basic"
             self.app.note_failure(self._client())
         return None
@@ -1465,7 +1579,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _check_csrf(self, identity, token):
-        if identity in (None, "open"):
+        if identity is None or (identity == "open" and self.app.auth_enabled):
             return False
         expected = self.app.csrf_token(identity)
         return bool(token) and hmac.compare_digest(str(token), expected) and self._same_origin()
@@ -1492,7 +1606,7 @@ class Handler(BaseHTTPRequestHandler):
             if identity is None:
                 return
             return self._page("index.html", {
-                "csrf": self.app.csrf_token(identity) if identity != "open" else "",
+                "csrf": self.app.csrf_token(identity),
             })
         if path == "/api/status":
             if self._require_auth() is None:
@@ -1555,12 +1669,12 @@ class Handler(BaseHTTPRequestHandler):
             if identity and identity.startswith("session:"):
                 self.app.end_session(identity[8:])
             return self._redirect("/login", {"Set-Cookie": f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+        if path == "/api/password":
+            return self._password(form)
         if path in ("/api/settings", "/api/ui/look"):
             identity = self._require_auth()
             if identity is None:
                 return
-            if not self.app.auth_enabled:
-                return self._error(HTTPStatus.FORBIDDEN, "read-only: set DASHBOARD_PASSWORD to change settings here")
             if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
                 self._log(HTTPStatus.FORBIDDEN)
                 return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
@@ -1576,8 +1690,6 @@ class Handler(BaseHTTPRequestHandler):
             identity = self._require_auth()
             if identity is None:
                 return
-            if not self.app.auth_enabled:
-                return self._error(HTTPStatus.FORBIDDEN, "read-only: set DASHBOARD_PASSWORD to enable actions")
             if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
                 self._log(HTTPStatus.FORBIDDEN)
                 return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
@@ -1613,7 +1725,7 @@ class Handler(BaseHTTPRequestHandler):
             self._log(HTTPStatus.TOO_MANY_REQUESTS)
             return self._page("login.html", {"error": "Too many failed attempts. Wait a few minutes."},
                               status=HTTPStatus.TOO_MANY_REQUESTS)
-        if not _same_secret(str(form.get("password", "")), self.app.config.password):
+        if not self.app.check_password(str(form.get("password", ""))):
             self.app.note_failure(client)
             self._log(HTTPStatus.UNAUTHORIZED)
             time.sleep(0.5)
@@ -1621,6 +1733,51 @@ class Handler(BaseHTTPRequestHandler):
         sid = self.app.new_session()
         cookie = f"{COOKIE_NAME}={sid}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Strict"
         return self._redirect("/", {"Set-Cookie": cookie})
+
+    def _password(self, form):
+        """POST /api/password {"current", "new"}: set, change ("new") or remove ("new": "")."""
+        identity = self._require_auth()
+        if identity is None:
+            return
+        if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+            self._log(HTTPStatus.FORBIDDEN)
+            return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+        client = self._client()
+        if self.app.auth_enabled:
+            # changing or removing it needs the current password again (an open session is not enough)
+            if self.app.too_many_failures(client):
+                self._log(HTTPStatus.TOO_MANY_REQUESTS)
+                return self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Too many failed attempts. Wait a few minutes.",
+                                                                 "errors": {"current": "Too many failed attempts."}})
+            if not self.app.check_password(form.get("current")):
+                self.app.note_failure(client)
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._json(HTTPStatus.FORBIDDEN, {"error": "The current password is wrong.",
+                                                         "errors": {"current": "Wrong password."}})
+        new = form.get("new")
+        if new in ("", None):
+            if not self.app.auth_enabled:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "There is no password to remove.",
+                                                           "errors": {"new": "Enter a password."}})
+            new = None
+        else:
+            problem = password_problem(new)
+            if problem:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": problem, "errors": {"new": problem}})
+        try:
+            self.app.set_password(new)
+        except OSError as e:
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"could not save the password ({e.strerror})")
+        self._log(HTTPStatus.OK)
+        if new is None:
+            print("dashboard: password removed; the dashboard is open to anyone who can reach it", flush=True)
+            return self._json(HTTPStatus.OK, {"status": "removed"},
+                              {"Set-Cookie": f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+        print("dashboard: password changed; other browsers are signed out", flush=True)
+        sid = self.app.new_session()
+        cookie = f"{COOKIE_NAME}={sid}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; SameSite=Strict"
+        return self._json(HTTPStatus.OK, {"status": "set", "csrf": self.app.csrf_token("session:" + sid)},
+                          {"Set-Cookie": cookie})
 
     def _amazon_login(self, action):
         """POST /api/amazon-login/{start,finish,remove}: needs the password and a CSRF token."""
@@ -1632,8 +1789,6 @@ class Handler(BaseHTTPRequestHandler):
         identity = self._require_auth()
         if identity is None:
             return
-        if not self.app.auth_enabled:
-            return self._error(HTTPStatus.FORBIDDEN, "read-only: set DASHBOARD_PASSWORD to sign in to Amazon here")
         form = self._form(body)
         if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
             self._log(HTTPStatus.FORBIDDEN)
@@ -1777,6 +1932,13 @@ def ensure_settings(environ=None):
     """First start with the dashboard: copy the container variables into settings.json once."""
     environ = dict(os.environ if environ is None else environ)
     state_dir = Path(_env("STATE_DIR", "/data", environ))
+    passwords = PasswordStore(state_dir)
+    if not passwords.load()[0]:
+        password = _env("DASHBOARD_PASSWORD", None, environ)
+        if password:
+            passwords.save(hash_password(password))
+            print(f"dashboard: the dashboard password is now kept (hashed) in {passwords.path}; change or "
+                  "remove it on the Settings tab. DASHBOARD_PASSWORD is no longer read", flush=True)
     store = SettingsStore(state_dir)
     if store.exists():
         return False
@@ -1817,7 +1979,7 @@ def main():
     app.version.start()
     sched_thread = threading.Thread(target=scheduler.loop, name="scheduler", daemon=True)
     sched_thread.start()
-    mode = "password required" if app.auth_enabled else "read-only, no password set"
+    mode = "password required" if app.auth_enabled else "OPEN: no password, anyone who can reach it can use it"
     print(f"{APP_NAME} {app.version.current} starting. Interval: every {config.interval_hours}h. "
           f"Dashboard on port {config.port} ({mode}); webhook trigger "
           f"{'enabled' if config.webhook_secret else 'disabled'}.", flush=True)

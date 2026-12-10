@@ -10,6 +10,25 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.5.0] - 2026-12-09
+
+### Added
+
+- **Dashboard password on the dashboard.** A panel at the top of the Settings tab sets,
+  changes or removes it. It is stored only as a salted PBKDF2-SHA256 hash in
+  `/data/auth.json` (mode 0600). Changing or removing it asks for the current password
+  (wrong attempts count toward the login lockout) and ends every session; the browser that
+  made the change stays signed in. Forgot it: delete `/data/auth.json` and restart.
+
+### Changed
+
+- **No password = open dashboard** (like AutoExtract), instead of read-only: anyone who can
+  reach the port can change settings, sync and sign in to Amazon. A warning banner with a
+  "Set a password" button shows while no password is set. Actions still need the page's CSRF
+  token and a same-site request.
+- `DASHBOARD_PASSWORD` is an optional starting password: copied (hashed) into `auth.json`
+  while that file does not exist, then ignored. The template no longer requires it.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

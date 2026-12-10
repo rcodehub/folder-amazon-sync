@@ -96,9 +96,7 @@ function renderAmazonLogin(s) {
     $("devices-link").href = `https://www.amazon.${info.marketplace}/hz/mycd/digital-console/alldevices?pageType=devices&ref_=nav_accountFlyOut_manage_devices`;
   }
   setFacts($("amazon-facts"), rows);
-  const hint = !s.actions_enabled
-    ? "Set DASHBOARD_PASSWORD to sign in to Amazon from here."
-    : info.active
+  const hint = info.active
       ? "A fresh Amazon session is fetched before every run. Sign in again to replace this device."
       : "Nothing is synced until you sign in to Amazon once.";
   $("amazon-hint").textContent = hint;
@@ -131,7 +129,7 @@ function render(s) {
   renderVersion(s);
   renderAmazonLogin(s);
   const actions = s.actions_enabled;
-  $("readonly-note").hidden = actions;
+  $("open-note").hidden = s.auth !== "none";
   $("logout-form").hidden = s.auth !== "password";
   const busy = s.running || !!s.pending || s.stopping;
   setDisabled($("btn-sync"), !actions || busy);

@@ -191,12 +191,12 @@ export function initSettings({ postJSON, notify, refresh }) {
 
     const note = $("settings-note");
     const lines = [];
-    if (!editable) lines.push("Read-only: set DASHBOARD_PASSWORD on the container to change settings here.");
     if (view.ignored_variables.length) {
       lines.push(`These container variables are ignored because the setting is saved here: ${view.ignored_variables.join(", ")}. ` +
         "You can remove them from the container template.");
     }
     if (view.running) lines.push("A sync is running now; changes apply from the next run.");
+    showPassword(view.password || {});
     note.textContent = lines.join(" ");
     note.hidden = lines.length === 0;
     $("settings-status").textContent = view.saved
@@ -218,6 +218,87 @@ export function initSettings({ postJSON, notify, refresh }) {
     edits = {};
     // draw now: the UI SDK loads each component when its tag first appears, then upgrades it
     render();
+  }
+
+  // Dashboard password -------------------------------------------------------------------
+  let passwordSet = false;
+  function showPassword(info) {
+    passwordSet = Boolean(info.set);
+    $("password-state").textContent = passwordSet
+      ? "Set. Every browser signs in with it." + (info.variable_ignored
+        ? " The DASHBOARD_PASSWORD container variable is ignored now; you can remove it from the template." : "")
+      : "Not set: anyone who can open this page can use it. Set a password to require a sign-in.";
+    $("password-trigger-button").textContent = passwordSet ? "Change password" : "Set a password";
+    $("pw-remove-trigger").hidden = !passwordSet;
+  }
+
+  function fieldError(fieldId, errorId, message) {
+    const field = $(fieldId);
+    if (field) field.invalid = message ? true : undefined;
+    $(errorId).textContent = message || "";
+  }
+
+  function resetPasswordForm() {
+    for (const id of ["pw-current", "pw-new", "pw-confirm"]) $(id).value = "";
+    for (const id of ["pw-current-field", "pw-new-field", "pw-confirm-field"]) $(id).invalid = undefined;
+    $("pw-error").textContent = "";
+    $("pw-current-field").hidden = !passwordSet;
+    $("password-dialog-title").textContent = passwordSet ? "Change the dashboard password" : "Set a dashboard password";
+    $("password-dialog-text").textContent = passwordSet
+      ? "Every browser is signed out and signs in again with the new password."
+      : "From then on every browser has to sign in with it.";
+  }
+
+  async function sendPassword(body, errorTarget) {
+    const { res, body: answer } = await postJSON("/api/password", body)
+      .catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
+    if (!res.ok) {
+      const errors = answer.errors || {};
+      if (errorTarget === "remove") fieldError("pw-remove-field", "pw-remove-error", errors.current || answer.error || `HTTP ${res.status}`);
+      else {
+        if (errors.current) $("pw-current-field").invalid = true;
+        if (errors.new) $("pw-new-field").invalid = true;
+        $("pw-error").textContent = answer.error || `HTTP ${res.status}`;
+      }
+      throw new Error(answer.error || "failed");
+    }
+    return answer;
+  }
+
+  async function savePassword() {
+    const current = $("pw-current").value;
+    const next = $("pw-new").value;
+    $("pw-error").textContent = "";
+    if (passwordSet && !current) { $("pw-current-field").invalid = true; $("pw-error").textContent = "Enter the current password."; throw new Error("x"); }
+    if (next.length < 8) { $("pw-new-field").invalid = true; $("pw-error").textContent = "Use at least 8 characters."; throw new Error("x"); }
+    if (next !== $("pw-confirm").value) { $("pw-confirm-field").invalid = true; $("pw-error").textContent = "The two passwords are not the same."; throw new Error("x"); }
+    await sendPassword({ current, new: next });
+    notify("Password saved", "Other browsers are signed out. This page reloads.", "success");
+    setTimeout(() => window.location.reload(), 900); // new session cookie and CSRF token
+  }
+
+  async function removePassword() {
+    await sendPassword({ current: $("pw-remove-current").value, new: "" }, "remove");
+    notify("Password removed", "The dashboard is open to anyone who can reach it. This page reloads.", "warning");
+    setTimeout(() => window.location.reload(), 900);
+  }
+
+  Promise.all(["ui-dialog", "ui-dialog-close"].map((t) => customElements.whenDefined(t))).then(() => {
+    $("password-trigger").removeAttribute("disabled");
+    $("password-dialog").addEventListener("openchange", (e) => { if (e.detail.value === true) resetPasswordForm(); });
+    $("pw-save").addEventListener("action", (e) => e.detail.waitUntil(savePassword()));
+    $("pw-remove-dialog").addEventListener("openchange", (e) => {
+      if (e.detail.value === true) { $("pw-remove-current").value = ""; fieldError("pw-remove-field", "pw-remove-error", ""); }
+    });
+    $("pw-remove-confirm").addEventListener("action", (e) => e.detail.waitUntil(removePassword()));
+    $("open-note-set").addEventListener("click", () => {
+      $("tabs").value = "settings";
+      resetPasswordForm();
+      $("password-dialog").open = true;
+    });
+  });
+  for (const id of ["pw-current", "pw-new", "pw-confirm"]) {
+    $(id).addEventListener("input", () => { $(`${id}-field`).invalid = undefined; $("pw-error").textContent = ""; });
   }
 
   $("settings-discard").querySelector("button").addEventListener("click", () => load());
@@ -255,7 +336,7 @@ export function initSettings({ postJSON, notify, refresh }) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       if (!view || !view.editable) {
-        $("look-status").textContent = "Shown in this browser only: set DASHBOARD_PASSWORD to save it for everyone.";
+        $("look-status").textContent = "Shown in this browser only.";
         return;
       }
       const { res } = await postJSON("/api/ui/look", look).catch(() => ({ res: { ok: false } }));
