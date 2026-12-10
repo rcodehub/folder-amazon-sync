@@ -188,6 +188,17 @@ UPLOAD_WORKERS: int = 1
 ALLOW_EMPTY_FOLDER: bool = False  # allow deleting the last file(s): an empty folder is really empty
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
 DOWNLOAD_ONLY: bool = False  # FORCE_DOWNLOAD_ONLY (dashboard button): this run only downloads
+RESOLVE_ONLY: bool = False  # FORCE_RESOLVE_ONLY (dashboard): this run only applies conflict decisions
+TWO_WAY_CONFLICTS: str = "ask"  # ask | folder: what to do when a photo is deleted on only one side
+CONFLICTS_ASK: bool = False  # TWO_WAY_SYNC and TWO_WAY_CONFLICTS == "ask"
+CONFLICTS_FILE_NAME = "conflicts.json"
+DECISIONS_FILE_NAME = "conflict_decisions.json"
+CONFLICT_TRASH_DIR = ".folder-amazon-sync-trash"
+CONFLICT_CONFIRM_CAP = 500  # Amazon lookups per run to confirm that a node is really gone
+CONFLICT_KINDS = {
+    "deleted_locally": ("delete_on_amazon", "restore_locally", "keep_on_amazon_only"),
+    "deleted_on_amazon": ("upload_again", "delete_locally", "keep_locally_only"),
+}
 DELETE_HINTS: list[str] = []  # this run: what to change to let held-back deletions through
 
 # Values that must never show up in logs (see _RedactingFormatter)
@@ -233,7 +244,7 @@ class AmazonAuthError(AmazonError):
 # ignored, and a setting missing from it takes its default.
 SETTINGS_FILE_NAME = "settings.json"
 SETTING_KEYS = (
-    "DRY_RUN", "TWO_WAY_SYNC", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
+    "DRY_RUN", "TWO_WAY_SYNC", "TWO_WAY_CONFLICTS", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
     "SYNC_INTERVAL_HOURS",
     "SYNC_MODE", "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
     "PRUNE_MODE", "PRUNE_MAX_COUNT", "PRUNE_KEEP_RECENT_DAYS",
@@ -390,7 +401,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER
-    global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY
+    global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY, TWO_WAY_CONFLICTS, CONFLICTS_ASK
 
     _SECRETS.clear()
 
@@ -485,6 +496,11 @@ def _configure() -> None:
     # the environment on purpose: settings.json overrides setting keys and this is not one.
     TWO_WAY_SYNC = _env_bool("TWO_WAY_SYNC")
     DOWNLOAD_ONLY = (os.getenv("FORCE_DOWNLOAD_ONLY") or "").lower() in ("1", "true", "yes", "on")
+    RESOLVE_ONLY = (os.getenv("FORCE_RESOLVE_ONLY") or "").lower() in ("1", "true", "yes", "on")
+    TWO_WAY_CONFLICTS = (_env("TWO_WAY_CONFLICTS", "ask") or "ask").lower()
+    if TWO_WAY_CONFLICTS not in ("ask", "folder"):
+        raise ConfigError("TWO_WAY_CONFLICTS must be 'ask' or 'folder'")
+    CONFLICTS_ASK = TWO_WAY_SYNC and TWO_WAY_CONFLICTS == "ask"
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
@@ -810,7 +826,10 @@ def _parse_iso(value) -> datetime | None:
 #                    sync downloaded from; never trashed)}},
 #  "remote_known": ["<amazon node id>", ...],  (nodes two-way sync never downloads again:
 #                    downloaded before, deleted locally, or duplicates of local files)
-#  "album_sources": {"<folder key>": "<user's album node id>"}}
+#  "album_sources": {"<folder key>": "<user's album node id>"},
+#  "conflicts": {"<cid>": {"id", "kind", "rel", "node", "name", "size", "taken", "detected_at",
+#                "amazon_status", "last_error"}},  (photos deleted on only one side, TWO_WAY_CONFLICTS=ask)
+#  "local_only": ["<rel>", ...]}  (files the user chose to keep locally only: never uploaded)
 #
 # Keys of `synced` are paths relative to SOURCE_DIR with "/" separators. When a
 # file's content changes, its old Amazon copy is kept under the key
@@ -824,7 +843,8 @@ def _empty_state() -> dict:
     return {"version": STATE_VERSION, "album_node_id": None, "synced": {}, "files": {},
             "pending_album_add": [], "adopted_nodes": [],
             "first_added": {}, "last_seen": {},
-            "parent_folder": None, "mirror_albums": {}, "remote_known": [], "album_sources": {}}
+            "parent_folder": None, "mirror_albums": {}, "remote_known": [], "album_sources": {},
+            "conflicts": {}, "local_only": []}
 
 
 def _dict_field(data: dict, key: str) -> dict:
@@ -872,6 +892,11 @@ def load_state() -> dict:
                 state["mirror_albums"][key]["owned"] = False
     state["remote_known"] = [n for n in data.get("remote_known") or [] if isinstance(n, str)]
     state["album_sources"] = {k: v for k, v in _dict_field(data, "album_sources").items() if isinstance(v, str)}
+    state["local_only"] = [r for r in data.get("local_only") or [] if isinstance(r, str)]
+    for cid, rec in _dict_field(data, "conflicts").items():
+        if (isinstance(rec, dict) and rec.get("kind") in CONFLICT_KINDS
+                and isinstance(rec.get("rel"), str) and isinstance(rec.get("node"), str)):
+            state["conflicts"][cid] = rec
     return state
 
 
@@ -1961,8 +1986,7 @@ def flush_pending_album_adds(state: dict) -> int:
     )
     if gone:
         # node no longer exists on Amazon → forget it so the asset is uploaded again
-        log.warning(f"  {len(gone)} node(s) no longer exist on Amazon; will re-upload")
-        state["synced"] = {a: n for a, n in state["synced"].items() if n not in gone}
+        _forget_gone_nodes(state, gone)
     if done:
         log.info(f"  Added {len(done)} node(s) to album")
     state["pending_album_add"] = [n for n in pending if n in failed]
@@ -2375,8 +2399,12 @@ def _mirror_album_name(key: str, _unused: str = "") -> str:
 
 
 def _forget_gone_nodes(state: dict, gone: set) -> None:
-    """Amazon answered 404 for these nodes: forget them so their assets are uploaded again."""
-    if gone:
+    """Amazon answered 404 for these nodes: forget them so their assets are uploaded again
+    (TWO_WAY_CONFLICTS=ask: files still in the folder become conflicts instead)."""
+    if gone and CONFLICTS_ASK:
+        log.warning(f"  {len(gone)} node(s) no longer exist on Amazon")
+        conflicts_for_gone_nodes(state, gone)
+    elif gone:
         log.warning(f"  {len(gone)} node(s) no longer exist on Amazon; will re-upload")
         state["synced"] = {a: n for a, n in state["synced"].items() if n not in gone}
 
@@ -2462,9 +2490,11 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
         members = set(entry["members"])
         synced = state["synced"]
         live = set(synced.values())
-        desired = {synced[a] for a in src.album_members.get(album_key_id, ()) if a in synced}
+        held = {c["rel"]: c for c in state["conflicts"].values()}  # undecided photos: albums stay as they are
+        desired = {synced[a] for a in src.album_members.get(album_key_id, ()) if a in synced and a not in held}
+        protected = {c["node"] for c in held.values()}
         to_add = sorted(desired - members)
-        to_remove = sorted(members - desired)
+        to_remove = sorted(members - desired - protected)
         if to_remove and not src.album_complete.get(album_key_id):
             log.error(f"Folder album '{name}': not removing {len(to_remove)} photo(s) - "
                       "the folder scan was incomplete")
@@ -2527,6 +2557,41 @@ def _node_count(filters: str) -> int:
     return int(page.get("count") or 0)
 
 
+_LISTING: dict = {}  # this run's listing of the AVAILABLE photos/videos on Amazon (see get_listing)
+_listing_incomplete = False
+
+
+def get_listing() -> dict[str, dict]:
+    """Every AVAILABLE image (and video, with SYNC_TYPES) node on Amazon, listed once per run.
+
+    Raises what the first attempt raised (an Amazon login problem is never cached).
+    """
+    global _listing_incomplete
+    if "error" in _LISTING:
+        raise _LISTING["error"]
+    if "nodes" in _LISTING:
+        return _LISTING["nodes"]
+    _listing_incomplete = False
+    nodes: dict[str, dict] = {}
+    try:
+        for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")):
+            if wanted not in SYNC_TYPES:
+                continue
+            found = list_nodes_windowed(
+                f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND status:(AVAILABLE*)")
+            for node in found:
+                if isinstance(node, dict) and node.get("id"):
+                    nodes.setdefault(node["id"], node)
+    except AmazonAuthError:
+        raise
+    except Exception as e:
+        _LISTING["error"] = e
+        raise
+    _LISTING["nodes"] = nodes
+    _LISTING["complete"] = not _listing_incomplete
+    return nodes
+
+
 def list_nodes_windowed(filters: str) -> list[dict]:
     """Every node matching `filters`, even beyond Amazon's offset limit (9999).
 
@@ -2547,6 +2612,8 @@ def list_nodes_windowed(filters: str) -> list[dict]:
             return
         if count <= DOWNLOAD_WINDOW_MAX or (hi - lo) <= timedelta(seconds=1):
             if count > AMAZON_MAX_OFFSET:
+                global _listing_incomplete
+                _listing_incomplete = True
                 log.warning(f"{count} Amazon nodes were created within one second; only {AMAZON_MAX_OFFSET} "
                             "can be listed")
             for node in list_nodes(clause):
@@ -2672,19 +2739,13 @@ class _Downloader:
         self.root: dict | None = None
         self.unsaved = 0
         self.known = set(state["synced"].values()) | set(state["adopted_nodes"]) | set(state["remote_known"])
+        self.known |= {c["node"] for c in state["conflicts"].values()}  # undecided: left alone
+        self.last_rel: str | None = None
 
     # what to download
 
     def candidates(self) -> list[dict]:
-        nodes: dict[str, dict] = {}
-        for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")):
-            if wanted not in SYNC_TYPES:
-                continue
-            found = list_nodes_windowed(
-                f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND status:(AVAILABLE*)")
-            for node in found:
-                if isinstance(node, dict) and node.get("id"):
-                    nodes.setdefault(node["id"], node)
+        nodes = get_listing()
         todo = []
         for node in nodes.values():
             props = node.get("contentProperties") or {}
@@ -2787,15 +2848,20 @@ class _Downloader:
             if resp is not None:
                 resp.close()
 
-    def download_one(self, node: dict, parts: list[str]) -> str:
-        """Download one node. Returns "downloaded", "duplicate" or "skipped". Raises on errors."""
+    def download_one(self, node: dict, parts: list[str], *, restore_name: str | None = None) -> str:
+        """Download one node. Returns "downloaded", "duplicate" or "skipped". Raises on errors.
+
+        `restore_name` (a conflict decision) downloads to exactly that file name in `parts`: no
+        EXCLUDE_PATTERNS and no duplicate check, only the collision rules.
+        """
         state = self.state
         props = node.get("contentProperties") or {}
         want_md5 = str(props.get("md5") or "").lower() or None
         want_size = _node_size(props)
-        name = _safe_component(node["name"], keep_extension=True)
+        name = _safe_component(restore_name or node["name"], keep_extension=True)
         rel = "/".join([*parts, name])
-        if any(fnmatch.fnmatchcase(rel, p) or fnmatch.fnmatchcase(name, p) for p in EXCLUDE_PATTERNS):
+        self.last_rel = rel
+        if not restore_name and any(fnmatch.fnmatchcase(rel, p) or fnmatch.fnmatchcase(name, p) for p in EXCLUDE_PATTERNS):
             self.skip(node, "matches EXCLUDE_PATTERNS")
             return "skipped"
 
@@ -2817,13 +2883,14 @@ class _Downloader:
             suffix = PurePosixPath(name).suffix
             name = _safe_component(f"{stem} (amazon {node['id'][:8]}){suffix}", keep_extension=True)
             rel = "/".join([*parts, name])
+            self.last_rel = rel
             target = SOURCE_DIR / rel
             if os.path.lexists(target):
                 self.skip(node, "name taken")
                 log.warning(f"  Not downloading {name}: that name is taken")
                 return "skipped"
 
-        if want_md5 and want_size is not None and self.index.has_content(want_md5, want_size):
+        if not restore_name and want_md5 and want_size is not None and self.index.has_content(want_md5, want_size):
             self.remember(node["id"])
             log.info(f"  Duplicate of a file in the folder, not downloading: {node['name']} ({node['id']})")
             return "duplicate"
@@ -2842,7 +2909,7 @@ class _Downloader:
                 raise AmazonError(200, f"size mismatch ({size} bytes, expected {want_size})")
             if want_md5 and md5 != want_md5:
                 raise AmazonError(200, "MD5 mismatch (the download is damaged)")
-            if not want_md5 and self.index.has_content(md5, size):
+            if not restore_name and not want_md5 and self.index.has_content(md5, size):
                 self.remember(node["id"])
                 log.info(f"  Duplicate of a file in the folder, not keeping: {node['name']} ({node['id']})")
                 return "duplicate"
@@ -3007,13 +3074,411 @@ def download_step(state: dict, scan: _Scan) -> dict:
         return {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 1}
 
 
-def _download_summary(dl: dict) -> dict:
+# Two-way sync conflicts: photos deleted on only one side (TWO_WAY_CONFLICTS=ask)
+#
+# A tracked photo that vanished from the folder while Amazon still has it, or that vanished from
+# Amazon while the file is still in the folder, cannot be judged automatically: which side is the
+# master? Such items are recorded as conflicts (state["conflicts"], mirrored to conflicts.json for
+# the dashboard) and left completely alone - no upload, deletion, album change or download - until
+# the user decides on the dashboard (conflict_decisions.json). Nothing here ever stops a run.
+
+
+def _cid(kind: str, rel: str, node: str) -> str:
+    return hashlib.sha1(f"{kind}\0{rel}\0{node}".encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+
+
+def _forget_tracking(state: dict, rel: str) -> str | None:
+    """Drop everything the state knows about `rel`. Returns the node it pointed to."""
+    node = state["synced"].pop(rel, None)
+    for field in ("files", "first_added", "last_seen"):
+        state[field].pop(rel, None)
+    if node and node not in state["synced"].values():
+        state["pending_album_add"] = [n for n in state["pending_album_add"] if n != node]
+        for entry in state["mirror_albums"].values():
+            if node in entry["members"]:
+                entry["members"] = [n for n in entry["members"] if n != node]
+    return node
+
+
+def _remember_node(state: dict, node: str | None) -> None:
+    if node:
+        state["remote_known"] = sorted(set(state["remote_known"]) | {node})
+
+
+def _photo_date(node: dict | None) -> str | None:
+    props = (node or {}).get("contentProperties") or {}
+    for value in (props.get("contentDate"), (node or {}).get("createdDate")):
+        if _parse_iso(value) is not None:
+            return value
+    return None
+
+
+def _add_conflict(state: dict, kind: str, rel: str, node_id: str, status: str, node: dict | None = None) -> bool:
+    """Record a conflict (once). Returns True when it is new."""
+    cid = _cid(kind, rel, node_id)
+    existing = state["conflicts"].get(cid)
+    if existing:
+        existing["amazon_status"] = status
+        return False
+    rec = state["files"].get(rel) or {}
+    taken = _photo_date(node)
+    if taken is None and rec.get("mtime_ns"):
+        taken = datetime.fromtimestamp(rec["mtime_ns"] / 1e9, timezone.utc).isoformat(timespec="seconds")
+    size = rec.get("size")
+    if size is None:
+        size = _node_size((node or {}).get("contentProperties") or {})
+    state["conflicts"][cid] = {
+        "id": cid, "kind": kind, "rel": rel, "node": node_id, "name": PurePosixPath(rel).name,
+        "size": size, "taken": taken, "detected_at": _now_iso(), "amazon_status": status, "last_error": None}
+    if kind == "deleted_locally":
+        log.info(f"Conflict: {rel} was deleted locally but is still on Amazon — decide on the Conflicts tab")
+    else:
+        log.info(f"Conflict: {rel} was deleted on Amazon but is still in the folder — decide on the Conflicts tab")
+    return True
+
+
+def write_conflicts_file(state: dict) -> None:
+    """STATE_DIR/conflicts.json for the dashboard (atomic, 0600). Never raises; skipped in dry runs."""
+    if DRY_RUN:
+        return
+    tmp_name = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=STATE_DIR, prefix=".conflicts-", suffix=".tmp")
+        items = sorted(state["conflicts"].values(), key=lambda c: (c.get("detected_at") or "", c["id"]))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "updated_at": _now_iso(), "conflicts": [
+                {"id": c["id"], "kind": c["kind"], "rel": c["rel"], "node": c["node"],
+                 "name": c.get("name") or PurePosixPath(c["rel"]).name, "size": c.get("size"),
+                 "taken": c.get("taken"), "detected_at": c.get("detected_at"),
+                 "amazon_status": c.get("amazon_status") or "AVAILABLE", "last_error": c.get("last_error")}
+                for c in items]}, f)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, STATE_DIR / CONFLICTS_FILE_NAME)
+    except Exception as e:  # noqa: BLE001 - informational
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
+        log.warning(f"Could not write {CONFLICTS_FILE_NAME}: {type(e).__name__}")
+
+
+class _NodeStatus:
+    """AVAILABLE / TRASH / GONE of Amazon nodes. The run's listing answers for free; anything
+    else is looked up (at most CONFLICT_CONFIRM_CAP lookups per run)."""
+
+    def __init__(self, available: set):
+        self.available = available
+        self.left = CONFLICT_CONFIRM_CAP
+        self.capped = False
+        self.cache: dict[str, str | None] = {}
+        self.nodes: dict[str, dict] = {}
+
+    def of(self, node_id: str) -> str | None:
+        if node_id in self.available:
+            return "AVAILABLE"
+        if node_id in self.cache:
+            return self.cache[node_id]
+        if self.left <= 0:
+            self.capped = True
+            return None
+        self.left -= 1
+        try:
+            node = get_node(node_id)
+        except AmazonAuthError:
+            raise
+        except Exception as e:
+            log.warning(f"Could not look up Amazon node {node_id}: {e}")
+            self.cache[node_id] = None
+            return None
+        if node is None:
+            status = "GONE"
+        else:
+            self.nodes[node_id] = node
+            raw = node.get("status", "AVAILABLE")
+            status = {"AVAILABLE": "AVAILABLE", "TRASH": "TRASH", "PURGED": "GONE"}.get(raw)
+        self.cache[node_id] = status
+        return status
+
+
+def _open_conflicts_by_rel(state: dict) -> dict[str, dict]:
+    return {c["rel"]: c for c in state["conflicts"].values()}
+
+
+def apply_conflict_skips(state: dict, scan: _Scan) -> None:
+    """Rels with an open conflict, and files kept locally only, are not uploaded."""
+    skip = {c["rel"] for c in state["conflicts"].values()} | set(state["local_only"])
+    for rel in skip:
+        scan.wanted.pop(rel, None)
+
+
+def detect_conflicts(state: dict, scan: _Scan) -> None:
+    """Find photos deleted on only one side (ask mode), re-check the open conflicts.
+
+    Runs before the uploads. Every Amazon problem only skips the check: a conflict is never
+    created from a guess.
+    """
+    synced = state["synced"]
+    if scan.complete:
+        # a file that is gone again, or never was in the folder, is no longer "kept locally only"
+        state["local_only"] = [r for r in state["local_only"] if r in scan.present]
+    try:
+        listing = get_listing()
+    except AmazonAuthError:
+        raise
+    except Exception as e:
+        listing = None
+        log.warning(f"Conflict check for photos deleted on Amazon skipped: the Amazon listing failed ({e})")
+    listed_ok = listing is not None and _LISTING.get("complete", False)
+    if listing is not None and not listed_ok:
+        log.warning("Conflict check for photos deleted on Amazon skipped: the Amazon listing was incomplete")
+    status = _NodeStatus(set(listing) if listed_ok else set())
+
+    # 1. conflicts from earlier runs that may have resolved themselves
+    for cid, c in list(state["conflicts"].items()):
+        rel, node, kind = c["rel"], c["node"], c["kind"]
+        if synced.get(rel) != node:
+            del state["conflicts"][cid]  # moved, uploaded again, or decided otherwise
+            continue
+        if not scan.complete:
+            continue
+        present = rel in scan.present
+        if kind == "deleted_locally":
+            if present:
+                del state["conflicts"][cid]  # the file is back
+                log.info(f"Conflict resolved by itself: {rel} is back in the folder")
+            elif (now := status.of(node)) in ("TRASH", "GONE"):
+                del state["conflicts"][cid]
+                _forget_tracking(state, rel)
+                log.info(f"Conflict resolved by itself: {rel} is gone on both sides")
+            elif now == "AVAILABLE":
+                c["amazon_status"] = "AVAILABLE"
+        else:
+            if not present:
+                del state["conflicts"][cid]
+                _forget_tracking(state, rel)
+                log.info(f"Conflict resolved by itself: {rel} is gone on both sides")
+            elif node in status.available:  # the (complete) listing answers for free
+                del state["conflicts"][cid]
+                log.info(f"Conflict resolved by itself: {rel} is on Amazon again")
+
+    # 2. photos deleted locally that Amazon still has
+    skip_prune = SYNC_MODE == "accumulate" and PRUNE_MODE != "none"  # an explicit prune policy decides
+    open_rels = _open_conflicts_by_rel(state)
+    if scan.complete and not skip_prune:
+        for rel in sorted(set(synced) - set(scan.present)):
+            if "#replaced-" in rel or rel in open_rels:
+                continue
+            node = synced[rel]
+            now = status.of(node)
+            if now == "AVAILABLE":
+                _add_conflict(state, "deleted_locally", rel, node, "AVAILABLE",
+                              (listing or {}).get(node) or status.nodes.get(node))
+            elif now in ("TRASH", "GONE"):
+                _forget_tracking(state, rel)
+                log.info(f"  Forgetting {rel}: it is gone on both sides")
+
+    # 3. photos deleted on Amazon that are still in the folder
+    open_rels = _open_conflicts_by_rel(state)
+    if scan.complete and listed_ok:
+        for rel, node in sorted(synced.items()):
+            if rel not in scan.present or "#replaced-" in rel or rel in open_rels or node in status.available:
+                continue
+            if media_type(rel) not in SYNC_TYPES:
+                continue  # the listing only covers the synced types
+            now = status.of(node)
+            if now in ("TRASH", "GONE"):
+                _add_conflict(state, "deleted_on_amazon", rel, node, now)
+    if status.capped:
+        log.info(f"Conflict check: more than {CONFLICT_CONFIRM_CAP} Amazon lookups needed; the rest follows "
+                 "in later runs")
+    apply_conflict_skips(state, scan)
+    save_state(state)
+
+
+def conflicts_for_gone_nodes(state: dict, gone: set) -> None:
+    """Ask mode: Amazon answered 404 for these nodes. Files still in the folder become conflicts."""
+    for rel, node in list(state["synced"].items()):
+        if node not in gone:
+            continue
+        if "#replaced-" in rel or not os.path.lexists(SOURCE_DIR / rel):
+            _forget_tracking(state, rel)
+        else:
+            _add_conflict(state, "deleted_on_amazon", rel, node, "GONE")
+
+
+def _read_decisions() -> dict | None:
+    path = STATE_DIR / DECISIONS_FILE_NAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        log.warning(f"{DECISIONS_FILE_NAME} is unreadable ({e}); ignoring it")
+        return None
+    decisions = data.get("decisions") if isinstance(data, dict) else None
+    return decisions if isinstance(decisions, dict) else None
+
+
+def _drop_decisions(done: set) -> None:
+    """Remove the handled decisions from the file, keeping any the dashboard added meanwhile."""
+    path = STATE_DIR / DECISIONS_FILE_NAME
+    current = _read_decisions()
+    if current is None:
+        return
+    left = {k: v for k, v in current.items() if k not in done}
+    tmp_name = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=STATE_DIR, prefix=".decisions-", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "decisions": left}, f)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except Exception as e:  # noqa: BLE001
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
+        log.warning(f"Could not rewrite {DECISIONS_FILE_NAME}: {type(e).__name__}")
+
+
+def _move_to_conflict_trash(rel: str) -> Path:
+    """Move SOURCE_DIR/rel to SOURCE_DIR/.folder-amazon-sync-trash/rel (hidden: the scan ignores it).
+    Never overwrites: a numeric suffix is added instead."""
+    pure = PurePosixPath(rel)
+    folder = SOURCE_DIR / CONFLICT_TRASH_DIR
+    for part in ("", *pure.parent.parts):
+        folder = folder / part if part else folder
+        if not folder.is_dir():
+            os.mkdir(folder, 0o775)
+            os.chmod(folder, 0o775)
+    dest, n = folder / pure.name, 1
+    while os.path.lexists(dest):
+        n += 1
+        dest = folder / f"{pure.stem} ({n}){pure.suffix}"
+    os.rename(SOURCE_DIR / rel, dest)
+    return dest
+
+
+def _apply_one_decision(state: dict, scan: _Scan | None, c: dict, action: str) -> None:
+    """Carry out one decision. Raises on failure (nothing is half-done: the tracking is only
+    changed after the action worked)."""
+    rel, node_id = c["rel"], c["node"]
+    synced = state["synced"]
+    if synced.get(rel) != node_id:
+        return  # situation changed: nothing left to decide
+    if action == "delete_on_amazon":
+        if node_id in state["adopted_nodes"]:
+            log.info(f"  {rel}: its Amazon copy was not uploaded by this tool; it is kept, only forgotten")
+        else:
+            trash_nodes([node_id])
+            log.info(f"  Trashed on Amazon: {rel} ({node_id})")
+        state["adopted_nodes"] = [n for n in state["adopted_nodes"] if n != node_id]
+        _forget_tracking(state, rel)
+        _remember_node(state, node_id)
+    elif action == "keep_on_amazon_only":
+        _forget_tracking(state, rel)
+        _remember_node(state, node_id)
+        log.info(f"  {rel}: stays on Amazon only; it is not downloaded again")
+    elif action == "restore_locally":
+        node = get_node(node_id)
+        if not _available(node, "FILE"):
+            raise AmazonError(404, "the photo is no longer available on Amazon")
+        backup = {f: state[f].get(rel) for f in ("synced", "files", "first_added", "last_seen")}
+        _forget_tracking(state, rel)
+        loader = _Downloader(state, scan or _Scan())
+        parts = list(PurePosixPath(rel).parent.parts)
+        try:
+            outcome = loader.download_one(node, parts, restore_name=PurePosixPath(rel).name)
+            if outcome != "downloaded" or state["synced"].get(loader.last_rel) != node_id:
+                raise AmazonError(200, "the photo could not be restored")
+        except BaseException as e:
+            for field, value in backup.items():
+                if value is not None:
+                    state[field][rel] = value
+            if isinstance(e, _ReadOnly):
+                raise AmazonError(0, READ_ONLY_MESSAGE) from None
+            raise
+        finally:
+            loader.save(force=True)
+        if scan is not None:
+            st = os.stat(SOURCE_DIR / loader.last_rel)
+            scan.present[loader.last_rel] = {"rel": loader.last_rel, "path": str(SOURCE_DIR / loader.last_rel),
+                                             "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                             "type": media_type(loader.last_rel)}
+        log.info(f"  Restored {loader.last_rel} from Amazon")
+    elif action == "upload_again":
+        _forget_tracking(state, rel)
+        _remember_node(state, node_id)  # the dead copy is never "downloaded" if it comes back
+        log.info(f"  {rel}: will be uploaded again")
+    elif action == "keep_locally_only":
+        _forget_tracking(state, rel)
+        _remember_node(state, node_id)
+        if rel not in state["local_only"]:
+            state["local_only"].append(rel)
+        if scan is not None:
+            scan.wanted.pop(rel, None)
+        log.info(f"  {rel}: kept in the folder only; it is never uploaded")
+    elif action == "delete_locally":
+        path = SOURCE_DIR / rel
+        if os.path.lexists(path):
+            rec = state["files"].get(rel) or {}
+            if rec.get("md5") and _hash_or_none(path) != rec["md5"]:
+                raise OSError("the file was changed after it was synced; not moving it away")
+            dest = _move_to_conflict_trash(rel)
+            log.info(f"  Moved {rel} to {dest.relative_to(SOURCE_DIR)}")
+        _forget_tracking(state, rel)
+        _remember_node(state, node_id)
+        if scan is not None:
+            scan.present.pop(rel, None)
+            scan.wanted.pop(rel, None)
+
+
+def apply_decisions(state: dict, scan: _Scan | None) -> tuple[int, int]:
+    """Carry out the decisions the dashboard wrote. Returns (applied, failed)."""
+    decisions = _read_decisions()
+    if not decisions:
+        return 0, 0
+    applied = failed = 0
+    done: set[str] = set()
+    for cid, action in sorted(decisions.items()):
+        c = state["conflicts"].get(cid)
+        if c is None:
+            log.warning(f"Conflict decision {cid} ignored: that conflict no longer exists")
+            done.add(cid)
+            continue
+        if action not in CONFLICT_KINDS[c["kind"]]:
+            log.warning(f"Conflict decision {cid} ignored: '{action}' does not fit a photo '{c['kind']}'")
+            done.add(cid)
+            continue
+        if DRY_RUN:
+            log.info(f"[dry-run] Would apply '{action}' to {c['rel']}")
+            continue
+        try:
+            _apply_one_decision(state, scan, c, action)
+        except AmazonAuthError:
+            raise
+        except Exception as e:
+            failed += 1
+            c["last_error"] = str(e)[:300]
+            log.error(f"Could not apply '{action}' to {c['rel']}: {e}")
+        else:
+            applied += 1
+            del state["conflicts"][cid]
+            done.add(cid)
+            save_state(state)
+    if failed:
+        save_state(state)
+    if not DRY_RUN:
+        _drop_decisions(done)
+    return applied, failed
+
+
+def _download_summary(dl: dict, state: dict | None = None, resolved: int = 0) -> dict:
     return {"downloaded": dl["downloaded"], "download_bytes": dl["bytes"],
-            "download_skipped": dl["skipped"], "download_errors": dl["errors"]}
+            "download_skipped": dl["skipped"], "download_errors": dl["errors"],
+            "conflicts": len(state["conflicts"]) if state else 0, "conflicts_resolved": resolved}
 
 
-def _download_done_text(dl: dict) -> str:
-    return ((f"Downloaded: {dl['downloaded']}, " if dl["downloaded"] else "")
+def _download_done_text(dl: dict, state: dict | None = None, resolved: int = 0) -> str:
+    return ((f"Conflicts resolved: {resolved}, " if resolved else "")
+            + (f"Conflicts: {len(state['conflicts'])}, " if state and state["conflicts"] else "")
+            + (f"Downloaded: {dl['downloaded']}, " if dl["downloaded"] else "")
             + (f"Download skipped: {dl['skipped']}, " if dl["skipped"] else "")
             + (f"Download errors: {dl['errors']}, " if dl["errors"] else ""))
 
@@ -3023,19 +3488,46 @@ def run_download_only(state: dict, scan: _Scan) -> int:
     if AUTH_MODE != "device":
         raise NotSignedIn()
     refresh_device_session()
+    resolved, decision_errors = apply_decisions(state, scan)
+    _LISTING.clear()
     dl = download_step(state, scan)
     synced = state["synced"]
-    errors = dl["errors"] + scan.errors
+    errors = dl["errors"] + scan.errors + decision_errors
+    write_conflicts_file(state)
     status_update(force=True, phase="finishing", summary={
         "uploaded": 0, "deleted": 0, "skipped": 0, "deferred": 0, "errors": errors, "tracked": len(synced),
         "delete_blocked": False, "source_complete": scan.complete, "delete_hints": [],
-        "kept_on_amazon": 0, "albums_removed": 0, **_download_summary(dl)})
-    log.info("Done. Uploaded: 0, Deleted: 0, Skipped: 0, " + _download_done_text(dl)
+        "kept_on_amazon": 0, "albums_removed": 0, **_download_summary(dl, state, resolved)})
+    log.info("Done. Uploaded: 0, Deleted: 0, Skipped: 0, " + _download_done_text(dl, state, resolved)
              + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else ""))
     return EXIT_ERROR if errors or not scan.complete else EXIT_OK
 
 
+def run_resolve_only(state: dict) -> int:
+    """FORCE_RESOLVE_ONLY: apply the conflict decisions and rewrite conflicts.json; nothing else."""
+    if not SOURCE_DIR.is_dir():
+        raise FatalError(f"SOURCE_DIR {SOURCE_DIR} does not exist or is not a folder - "
+                         "is the share mounted? Nothing was changed.")
+    if AUTH_MODE != "device":
+        raise NotSignedIn()
+    refresh_device_session()
+    resolved, errors = apply_decisions(state, None)
+    write_conflicts_file(state)
+    status_update(force=True, phase="finishing", summary={
+        "uploaded": 0, "deleted": 0, "skipped": 0, "deferred": 0, "errors": errors,
+        "tracked": len(state["synced"]), "delete_blocked": False, "source_complete": True, "delete_hints": [],
+        "kept_on_amazon": 0, "albums_removed": 0,
+        **_download_summary({"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 0}, state, resolved)})
+    log.info(f"Done. Uploaded: 0, Deleted: 0, Skipped: 0, Conflicts resolved: {resolved}, Errors: {errors}, "
+             f"Tracked: {len(state['synced'])}" + (" [DRY RUN - nothing written]" if DRY_RUN else ""))
+    return EXIT_ERROR if errors else EXIT_OK
+
+
 def run() -> int:
+    _LISTING.clear()
+    if RESOLVE_ONLY:
+        log.info(f"{APP_NAME} {__version__}: applying conflict decisions" + (" [DRY RUN]" if DRY_RUN else ""))
+        return run_resolve_only(load_state())
     if DOWNLOAD_ONLY:
         log.info(f"{APP_NAME} {__version__}: downloading new photos from Amazon Photos into {SOURCE_DIR} "
                  "(download only)" + (" [DRY RUN]" if DRY_RUN else ""))
@@ -3079,6 +3571,7 @@ def run() -> int:
     refresh_device_session()
     root_id = get_root_id()
     log.info(f"Amazon Photos root node: {root_id}")
+    resolved, decision_errors = apply_decisions(state, scan)
     parent_id: str | None = root_id
     if AP_PARENT_FOLDER:
         parent_id = resolve_parent_folder(state, root_id)
@@ -3096,8 +3589,13 @@ def run() -> int:
             state["album_node_id"] = album_id
             save_state(state)
 
-    errors = flush_pending_album_adds(state) + scan.errors
+    errors = flush_pending_album_adds(state) + scan.errors + decision_errors
     moves = detect_moves(state, scan)
+    if CONFLICTS_ASK:
+        detect_conflicts(state, scan)
+    else:
+        state["conflicts"].clear()  # folder wins (or two-way sync is off): nothing is undecided
+        apply_conflict_skips(state, scan)
     jobs, _ = plan_jobs(state, scan)
     changed = sum(1 for j in jobs if j["kind"] == "changed")
     log.info(f"{len(jobs) - changed} new, {changed} changed"
@@ -3127,6 +3625,9 @@ def run() -> int:
 
     # Tracked files (and replaced versions) that are no longer in the folder
     removed = sorted(set(synced) - set(scan.present))
+    if CONFLICTS_ASK and not (SYNC_MODE == "accumulate" and PRUNE_MODE != "none"):
+        # photos missing from the folder are conflicts (or were forgotten): never deleted here
+        removed = [r for r in removed if "#replaced-" in r]
     if SYNC_MODE == "mirror":
         candidates = removed
     else:
@@ -3179,6 +3680,7 @@ def run() -> int:
         errors += dl["errors"]
         synced = state["synced"]
 
+    write_conflicts_file(state)
     log_storage_usage()
     status_update(force=True, phase="finishing", summary={
         "uploaded": totals["uploaded"], "deleted": total_deleted, "skipped": totals["skipped"],
@@ -3186,13 +3688,13 @@ def run() -> int:
         "delete_blocked": delete_blocked, "source_complete": scan.complete,
         "delete_hints": DELETE_HINTS[:5],
         "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0,
-        "albums_removed": albums_removed, **_download_summary(dl)})
+        "albums_removed": albums_removed, **_download_summary(dl, state, resolved)})
     log.info(
         f"Done. Uploaded: {totals['uploaded']}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
         + (f"Moved: {moves}, " if moves else "")
         + (f"Albums removed: {albums_removed}, " if albums_removed else "")
         + (f"Deferred: {totals['deferred']}, " if totals["deferred"] else "")
-        + _download_done_text(dl)
+        + _download_done_text(dl, state, resolved)
         + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")
     )
     if delete_blocked:

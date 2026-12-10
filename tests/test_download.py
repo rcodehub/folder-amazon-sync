@@ -22,6 +22,7 @@ class DownloadCase(FolderTestCase):
     def setUp(self):
         super().setUp()
         self.env["TWO_WAY_SYNC"] = "true"
+        self.env["TWO_WAY_CONFLICTS"] = "folder"  # conflicts are tested in test_conflicts.py
 
     def sync(self, **env):
         return self.run_sync(**env)
