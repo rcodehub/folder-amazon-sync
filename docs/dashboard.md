@@ -41,7 +41,7 @@ entrypoint.sh
 | POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
 | POST | `/api/log/clear` | login + CSRF | Clear log button: empties `STATE_DIR/folder-sync.log` (a running sync keeps appending to it), deletes its rotated copies (`.1`…) and forgets the last run's output lines, so Recent errors is empty too. `200 {"status":"cleared"}` |
 | POST | `/api/repair` | login + CSRF | Start a sync now that also checks for photos missing on Amazon (the "Re-upload missing" button; `FORCE_REPAIR=true`, trigger `re-upload missing button`, a full Amazon read; moves the schedule like any sync). `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
-| GET | `/api/conflicts` | login | Photos deleted on only one side (two-way sync): `{"conflicts":[…, "decision"], "updated_at", "two_way", "mode"}`, read from `STATE_DIR/conflicts.json` |
+| GET | `/api/conflicts` | login | Photos deleted on only one side (whenever the active mode's rule is "Ask me"): `{"conflicts":[…, "decision"], "updated_at", "two_way", "local_rule", "amazon_rule"}`, read from `STATE_DIR/conflicts.json` |
 | POST | `/api/conflicts` | login + CSRF | `{"decisions": {id: action \| null}}`: validated against `conflicts.json`, merged into `STATE_DIR/conflict_decisions.json` (0600), then a resolve-only run is queued (`FORCE_RESOLVE_ONLY=true`, trigger `conflict decisions`, does not move the schedule). `200 {"status":"saved","applied":"now"\|"next run"}`, `400` with per-id `errors` |
 | POST | `/api/run/pause` | login + CSRF | Pause the running sync (`SIGUSR1`; it waits at its next safe point). `200 {"status":"paused"}`, `409` nothing running |
 | POST | `/api/run/resume` | login + CSRF | Carry on (`SIGUSR2`). `200 {"status":"resumed"}`, `409` nothing running |
@@ -81,6 +81,16 @@ secret value and common token patterns, and every HTML/JSON response is scrubbed
 values before it is sent.
 
 ## Settings
+
+Mode and deletion rules (0.9.1): `TWO_WAY_SYNC` picks the mode; each mode has its own pair of rules,
+`BACKUP_LOCAL_DELETE` / `TWO_WAY_LOCAL_DELETE` (`keep` | `delete` | `ask`) and `BACKUP_AMAZON_DELETE` /
+`TWO_WAY_AMAZON_DELETE` (`ask` | `reupload` | `leave`); only the active mode's pair is used. In the schema
+the mode field has `"display": "cards"` and, like the rules, an `option_help` list (one explanation per
+option). Sections `backup` and `two_way` are shown only for their mode. A settings file without the rules
+(before 0.9.1) is rewritten at start-up from `SYNC_MODE`, `TWO_WAY_CONFLICTS` and `REUPLOAD_MISSING`
+(`legacy_delete_rules`, the same in the dashboard and the sync); without a settings file the sync maps
+those container variables the same way. `PRUNE_*` only applies under `keep` and is ignored (not an error)
+otherwise, so switching modes never makes the saved settings invalid.
 
 `STATE_DIR/settings.json` = `{"version": 1, "values": {"KEY": "value", ...}}`. The dashboard
 creates it on its first start from the container variables (`ensure_settings`), and from then
@@ -123,7 +133,7 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "paused": false,               // true while paused from the dashboard
   "app_version": "0.3.0",
   "dry_run": false,
-  "sync_mode": "accumulate",
+  "sync_mode": "accumulate",     // "mirror" when the active mode deletes local deletions on Amazon
   "progress": {"done": 12, "total": 340, "uploaded": 11, "skipped": 0, "errors": 1},
   // while downloading: "phase": "downloading" and
   // "progress": {"kind": "download", "done": 5, "total": 40, "downloaded": 4, "skipped": 1, "errors": 0}
@@ -135,10 +145,10 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
     "downloaded": 0, "download_bytes": 0, "download_skipped": 0, "download_errors": 0,  // two-way sync
-    "reuploaded_missing": 0,     // Re-upload missing / REUPLOAD_MISSING: gone from Amazon, uploaded again
+    "reuploaded_missing": 0,     // deleted on Amazon, uploaded again (*_AMAZON_DELETE, Re-upload missing)
     "trashed_on_amazon": 0,      // ... newly found in the Amazon trash (deleted_on_amazon conflicts)
     "tracked": 18342, "delete_blocked": false, "source_complete": true,
-    "kept_on_amazon": 0,         // accumulate mode: files deleted locally but kept on Amazon
+    "kept_on_amazon": 0,         // "Keep it on Amazon": files deleted locally but kept on Amazon
     "delete_hints": []           // when deletions were held back: what to change, in plain words
   },
   "storage": {                   // as reported by Amazon (account/usage)
@@ -179,7 +189,7 @@ the dashboard shows the `Error:` line from the sync's output instead.
   "pending": null,           // {"trigger", "dry_run", "download_only", "run_at"}
   "upload_window": {"configured": true, "open": false, "window": "23:00-06:00", "timezone": "Europe/Berlin"},
   "storage": {"photo": {"count": 18342, "bytes": 61234567890, "size": "57.0 GB"}},
-  "settings": [{"name": "SYNC_MODE", "value": "accumulate"}, …],
+  "settings": [{"name": "TWO_WAY_SYNC", "value": "false"}, …],
   "auth": "password",        // or "none"
   "actions_enabled": true,
   "webhook": {"enabled": true, "problem": null, "debounce_seconds": 90},

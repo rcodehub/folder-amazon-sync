@@ -16,6 +16,7 @@ Deleting: by default nothing is ever deleted from Amazon. Choose "Move them to t
 Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
   <Changes>
 ### 0.9.1 (2026-12-10)
+- Settings tab: choose One-way backup or Two-way sync, each clearly explained, with its own settings for photos deleted in your folder and photos deleted on Amazon (keep, delete, upload again, or ask on the Conflicts tab). Your current settings are moved over unchanged, and switching modes keeps each mode's choices.
 - Clear log button on the Log tab.
 - The log now follows new lines automatically (unless you scroll up to read), with a Newest button to jump back.
 ### 0.9.0 (2026-12-10)

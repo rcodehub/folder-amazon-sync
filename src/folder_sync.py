@@ -111,6 +111,15 @@ READ_ONLY_MESSAGE = ("The photos folder is mounted read-only. In Unraid, edit th
 STATE_VERSION = 1
 
 SYNC_MODES = ("mirror", "accumulate")
+# What happens when a photo is deleted on one side only; one pair per mode, so switching
+# between one-way backup and two-way sync never loses either mode's choices.
+LOCAL_DELETE_RULES = ("keep", "delete", "ask")  # deleted in the folder, still on Amazon
+AMAZON_DELETE_RULES = ("ask", "reupload", "leave")  # deleted on Amazon, still in the folder
+DELETE_RULE_KEYS = ("BACKUP_LOCAL_DELETE", "BACKUP_AMAZON_DELETE", "TWO_WAY_LOCAL_DELETE", "TWO_WAY_AMAZON_DELETE")
+DELETE_RULE_DEFAULTS = {"BACKUP_LOCAL_DELETE": "keep", "BACKUP_AMAZON_DELETE": "ask",
+                        "TWO_WAY_LOCAL_DELETE": "ask", "TWO_WAY_AMAZON_DELETE": "ask"}
+# settings before 0.9.1, replaced by the four above (see legacy_delete_rules)
+LEGACY_DELETE_KEYS = ("SYNC_MODE", "TWO_WAY_CONFLICTS", "REUPLOAD_MISSING")
 FOLDER_ALBUM_MODES = ("off", "top", "full")
 MAX_UPLOAD_WORKERS = 8
 
@@ -189,15 +198,16 @@ VIDEO_USAGE_LIMIT_BYTES: int = 0  # 0 = no video budget
 UPLOAD_WORKERS: int = 1
 ALLOW_EMPTY_FOLDER: bool = False  # allow deleting the last file(s): an empty folder is really empty
 AMAZON_FULL_RESCAN_DAYS: int = 7  # read the whole Amazon library again after this long
-REUPLOAD_MISSING: bool = False  # every run: upload again photos deleted on Amazon for good
+LOCAL_RULE: str = "keep"  # the active mode's LOCAL_DELETE rule
+AMAZON_RULE: str = "leave"  # the active mode's AMAZON_DELETE rule
+ASK_LOCAL: bool = False  # LOCAL_RULE == "ask": local deletions become conflicts
+PRUNE_IGNORED: str = ""  # PRUNE_MODE is set but the active mode does not keep local deletions
 REPAIR_FORCED: bool = False  # FORCE_REPAIR: the button; this run also reads the whole Amazon library
 REPAIR: bool = False  # this run checks for photos missing on Amazon (setting or FORCE_REPAIR)
 REPAIR_CONFIRM_CAP = 5000  # Amazon lookups per run for that check
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
 DOWNLOAD_ONLY: bool = False  # FORCE_DOWNLOAD_ONLY (dashboard button): this run only downloads
 RESOLVE_ONLY: bool = False  # FORCE_RESOLVE_ONLY (dashboard): this run only applies conflict decisions
-TWO_WAY_CONFLICTS: str = "ask"  # ask | folder: what to do when a photo is deleted on only one side
-CONFLICTS_ASK: bool = False  # TWO_WAY_SYNC and TWO_WAY_CONFLICTS == "ask"
 CONFLICTS_FILE_NAME = "conflicts.json"
 DECISIONS_FILE_NAME = "conflict_decisions.json"
 CONFLICT_TRASH_DIR = ".folder-amazon-sync-trash"
@@ -251,17 +261,50 @@ class AmazonAuthError(AmazonError):
 # ignored, and a setting missing from it takes its default.
 SETTINGS_FILE_NAME = "settings.json"
 SETTING_KEYS = (
-    "DRY_RUN", "TWO_WAY_SYNC", "TWO_WAY_CONFLICTS", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
+    "DRY_RUN", "TWO_WAY_SYNC", *DELETE_RULE_KEYS, "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
     "SYNC_INTERVAL_HOURS",
-    "SYNC_MODE", "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
+    "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
     "PRUNE_MODE", "PRUNE_MAX_COUNT", "PRUNE_KEEP_RECENT_DAYS",
     "SKIP_RAW", "MAX_FILE_MB", "EXCLUDE_PATTERNS", "MIN_FILE_AGE_SECONDS",
     "UPLOAD_WORKERS", "MAX_UPLOAD_KBPS", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE", "VIDEO_USAGE_LIMIT_GB",
     "AMAZON_MAX_RETRIES",
-    "AP_TLD", "AP_USER_AGENT", "AMAZON_FULL_RESCAN_DAYS", "REUPLOAD_MISSING",
+    "AP_TLD", "AP_USER_AGENT", "AMAZON_FULL_RESCAN_DAYS",
     "WEBHOOK_SECRET", "WEBHOOK_DEBOUNCE_SECONDS", "HEALTHCHECK_URL", "METRICS", "VERSION_CHECK",
 )
 _SETTINGS: dict[str, str] | None = None
+
+
+def legacy_delete_rules(get) -> dict[str, str]:
+    """The four deletion rules from the settings before 0.9.1, so nothing changes on upgrade.
+
+    SYNC_MODE (accumulate | mirror) was the local rule of both modes; TWO_WAY_CONFLICTS=ask
+    asked about both sides in two-way sync; REUPLOAD_MISSING checked Amazon in one-way mode
+    (without it, photos deleted on Amazon were left alone). `get(name)` returns the old value.
+    """
+    truthy = ("1", "true", "yes", "on")
+    if str(get("SYNC_MODE") or "accumulate").lower() not in SYNC_MODES:
+        raise ConfigError("SYNC_MODE must be 'accumulate' or 'mirror'")
+    if str(get("TWO_WAY_CONFLICTS") or "ask").lower() not in ("ask", "folder"):
+        raise ConfigError("TWO_WAY_CONFLICTS must be 'ask' or 'folder'")
+    local = "delete" if str(get("SYNC_MODE") or "").lower() == "mirror" else "keep"
+    reupload = str(get("REUPLOAD_MISSING") or "").lower() in truthy
+    ask = str(get("TWO_WAY_CONFLICTS") or "ask").lower() != "folder"
+    return {"BACKUP_LOCAL_DELETE": local, "BACKUP_AMAZON_DELETE": "ask" if reupload else "leave",
+            "TWO_WAY_LOCAL_DELETE": "ask" if ask else local,
+            "TWO_WAY_AMAZON_DELETE": "ask" if ask or reupload else "leave"}
+
+
+def migrate_settings(values: dict) -> dict | None:
+    """Saved settings from before 0.9.1 (no deletion rules yet): the rules derived from the old
+    keys, which are dropped. None when there is nothing to migrate."""
+    if any(k in values for k in DELETE_RULE_KEYS):
+        return None
+    new = {k: v for k, v in values.items() if k not in LEGACY_DELETE_KEYS}
+    try:
+        new.update(legacy_delete_rules(values.get))
+    except ConfigError:
+        new.update(DELETE_RULE_DEFAULTS)
+    return new
 
 
 def load_settings(state_dir: Path) -> dict[str, str] | None:
@@ -276,6 +319,7 @@ def load_settings(state_dir: Path) -> dict[str, str] | None:
     values = data.get("values") if isinstance(data, dict) else None
     if not isinstance(values, dict):
         raise ConfigError(f"{path} is not a settings file; fix or delete it")
+    values = migrate_settings(values) or values  # the dashboard rewrites the file at its next start
     return {k: str(v) for k, v in values.items() if k in SETTING_KEYS and isinstance(v, (str, int, float, bool))}
 
 
@@ -408,8 +452,8 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
-    global REUPLOAD_MISSING, REPAIR, REPAIR_FORCED
-    global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY, TWO_WAY_CONFLICTS, CONFLICTS_ASK
+    global REPAIR, REPAIR_FORCED, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
+    global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY
 
     _SECRETS.clear()
 
@@ -479,9 +523,22 @@ def _configure() -> None:
     if DELETE_MODE not in ("trash", "album_only"):
         raise ConfigError("AP_DELETE_MODE must be 'trash' or 'album_only'")
 
-    SYNC_MODE = _env("SYNC_MODE", "accumulate").lower()
-    if SYNC_MODE not in SYNC_MODES:
-        raise ConfigError("SYNC_MODE must be 'accumulate' or 'mirror'")
+    # Mode and what happens when a photo is deleted on one side only
+    TWO_WAY_SYNC = _env_bool("TWO_WAY_SYNC")
+    rules = {k: _env(k) for k in DELETE_RULE_KEYS}
+    if _SETTINGS is None and not any(rules.values()):
+        # container variables only (no dashboard settings): the pre-0.9.1 variables decide
+        rules = legacy_delete_rules(os.getenv)
+    for key in DELETE_RULE_KEYS:
+        value = (rules.get(key) or DELETE_RULE_DEFAULTS[key]).lower()
+        allowed = LOCAL_DELETE_RULES if "LOCAL" in key else AMAZON_DELETE_RULES
+        if value not in allowed:
+            raise ConfigError(f"{key} must be one of: {', '.join(allowed)}")
+        rules[key] = value
+    prefix = "TWO_WAY" if TWO_WAY_SYNC else "BACKUP"
+    LOCAL_RULE, AMAZON_RULE = rules[f"{prefix}_LOCAL_DELETE"], rules[f"{prefix}_AMAZON_DELETE"]
+    ASK_LOCAL = LOCAL_RULE == "ask"
+    SYNC_MODE = "mirror" if LOCAL_RULE == "delete" else "accumulate"  # the deletion engine's view
 
     PRUNE_MODE = _env("PRUNE_MODE", "none").lower()
     if PRUNE_MODE not in PRUNE_MODES:
@@ -494,25 +551,21 @@ def _configure() -> None:
         raise ConfigError("PRUNE_MODE needs PRUNE_MAX_COUNT >= 1")
     if PRUNE_MODE in ("keep_recent", "both") and PRUNE_KEEP_RECENT_DAYS <= 0:
         raise ConfigError("PRUNE_MODE needs PRUNE_KEEP_RECENT_DAYS > 0")
-    if PRUNE_MODE != "none" and SYNC_MODE != "accumulate":
-        # in mirror mode PRUNE_* would silently do nothing - say so instead
-        raise ConfigError("PRUNE_MODE requires SYNC_MODE=accumulate")
+    PRUNE_IGNORED = ""
+    if PRUNE_MODE != "none" and LOCAL_RULE != "keep":
+        # clean-up belongs to "keep it on Amazon"; the other mode may still use it, so no error
+        PRUNE_IGNORED = PRUNE_MODE
+        PRUNE_MODE = "none"
 
     # FORCE_DRY_RUN: set by the dashboard's "Dry run now" button; wins over the saved setting
     DRY_RUN = _env_bool("DRY_RUN") or (os.getenv("FORCE_DRY_RUN") or "").lower() in ("1", "true", "yes", "on")
     # FORCE_DOWNLOAD_ONLY: set by the dashboard's one-off "Download now" button. Read from
     # the environment on purpose: settings.json overrides setting keys and this is not one.
-    TWO_WAY_SYNC = _env_bool("TWO_WAY_SYNC")
     DOWNLOAD_ONLY = (os.getenv("FORCE_DOWNLOAD_ONLY") or "").lower() in ("1", "true", "yes", "on")
     RESOLVE_ONLY = (os.getenv("FORCE_RESOLVE_ONLY") or "").lower() in ("1", "true", "yes", "on")
-    TWO_WAY_CONFLICTS = (_env("TWO_WAY_CONFLICTS", "ask") or "ask").lower()
-    if TWO_WAY_CONFLICTS not in ("ask", "folder"):
-        raise ConfigError("TWO_WAY_CONFLICTS must be 'ask' or 'folder'")
-    CONFLICTS_ASK = TWO_WAY_SYNC and TWO_WAY_CONFLICTS == "ask"
-    REUPLOAD_MISSING = _env_bool("REUPLOAD_MISSING")
     # FORCE_REPAIR: the dashboard's "Re-upload missing" button (not a setting name, see above)
     REPAIR_FORCED = (os.getenv("FORCE_REPAIR") or "").lower() in ("1", "true", "yes", "on")
-    REPAIR = REUPLOAD_MISSING or REPAIR_FORCED
+    REPAIR = AMAZON_RULE != "leave" or REPAIR_FORCED
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
@@ -844,7 +897,7 @@ def _parse_iso(value) -> datetime | None:
 #                    downloaded before, deleted locally, or duplicates of local files)
 #  "album_sources": {"<folder key>": "<user's album node id>"},
 #  "conflicts": {"<cid>": {"id", "kind", "rel", "node", "name", "size", "taken", "detected_at",
-#                "amazon_status", "last_error"}},  (photos deleted on only one side, TWO_WAY_CONFLICTS=ask)
+#                "amazon_status", "last_error"}},  (photos deleted on only one side, "Ask me")
 #  "local_only": ["<rel>", ...]}  (files the user chose to keep locally only: never uploaded)
 #
 # Keys of `synced` are paths relative to SOURCE_DIR with "/" separators. When a
@@ -2516,15 +2569,21 @@ def _mirror_album_name(key: str, _unused: str = "") -> str:
     return name[:200] or f"Folder {file_uid(key)[:8]}"
 
 
-def _forget_gone_nodes(state: dict, gone: set) -> None:
-    """Amazon answered 404 for these nodes: forget them so their assets are uploaded again
-    (TWO_WAY_CONFLICTS=ask: files still in the folder become conflicts instead)."""
-    if gone and CONFLICTS_ASK:
-        log.warning(f"  {len(gone)} node(s) no longer exist on Amazon")
-        conflicts_for_gone_nodes(state, gone)
-    elif gone:
-        log.warning(f"  {len(gone)} node(s) no longer exist on Amazon; will re-upload")
-        state["synced"] = {a: n for a, n in state["synced"].items() if n not in gone}
+def _forget_gone_nodes(state: dict, gone: set) -> set:
+    """Amazon answered 404 for these nodes (deleted for good). Unless photos deleted on Amazon are
+    left alone, they are forgotten so the files are uploaded again. Returns the nodes kept."""
+    if not gone:
+        return set()
+    if AMAZON_RULE == "leave" and not REPAIR_FORCED:
+        log.warning(f"  {len(gone)} photo(s) no longer exist on Amazon; left as they are "
+                    "(When a photo is deleted on Amazon: Leave it)")
+        return set(gone)
+    log.warning(f"  {len(gone)} photo(s) no longer exist on Amazon; uploading them again")
+    for rel, node in list(state["synced"].items()):
+        if node in gone:
+            _forget_tracking(state, rel)
+            _remember_node(state, node)
+    return set()
 
 
 def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _Scan) -> tuple[int, bool]:
@@ -2542,7 +2601,8 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
     current = {aid for _, aid in target_albums}
     left = [aid for aid in mirrors if aid not in current]
     if left and SYNC_MODE != "mirror":
-        log.info(f"{len(left)} folder album(s) whose folder is gone are kept on Amazon (SYNC_MODE=accumulate)")
+        log.info(f"{len(left)} folder album(s) whose folder is gone are kept on Amazon (photos deleted in the "
+                 "folder are not deleted on Amazon)")
     for album_label, album_key_id in target_albums:
         checkpoint()
         name = _mirror_album_name(album_label, album_key_id)
@@ -2631,8 +2691,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
         if to_add:
             done, gone, failed = _apply_in_batches(
                 lambda ids: album_children(album_node, "add", ids), to_add, f"Add to album '{name}'")
-            members |= done
-            _forget_gone_nodes(state, gone)
+            members |= done | _forget_gone_nodes(state, gone)  # kept ones: not tried again
             errors += len(failed)
         if to_remove:
             done, gone, failed = _apply_in_batches(
@@ -3414,7 +3473,8 @@ def download_step(state: dict, scan: _Scan) -> dict:
         return {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 1}
 
 
-# Two-way sync conflicts: photos deleted on only one side (TWO_WAY_CONFLICTS=ask)
+# Conflicts: photos deleted on only one side, when the active mode's rule is "Ask me"
+# (BACKUP_/TWO_WAY_LOCAL_DELETE=ask for the folder side, *_AMAZON_DELETE=ask for the Amazon trash)
 #
 # A tracked photo that vanished from the folder while Amazon still has it, or that vanished from
 # Amazon while the file is still in the folder, cannot be judged automatically: which side is the
@@ -3554,7 +3614,7 @@ def apply_conflict_skips(state: dict, scan: _Scan) -> None:
 
 
 def detect_conflicts(state: dict, scan: _Scan) -> None:
-    """Find photos deleted on only one side (ask mode), re-check the open conflicts.
+    """Re-check the open conflicts; with LOCAL_RULE ask, find photos deleted in the folder.
 
     Runs before the uploads. Every Amazon problem only skips the check: a conflict is never
     created from a guess.
@@ -3603,10 +3663,9 @@ def detect_conflicts(state: dict, scan: _Scan) -> None:
                 del state["conflicts"][cid]
                 log.info(f"Conflict resolved by itself: {rel} is on Amazon again")
 
-    # 2. photos deleted locally that Amazon still has
-    skip_prune = SYNC_MODE == "accumulate" and PRUNE_MODE != "none"  # an explicit prune policy decides
+    # 2. photos deleted locally that Amazon still has (When you delete a photo: Ask me)
     open_rels = _open_conflicts_by_rel(state)
-    if scan.complete and not skip_prune:
+    if scan.complete and ASK_LOCAL:
         for rel in sorted(set(synced) - set(scan.present)):
             if "#replaced-" in rel or rel in open_rels:
                 continue
@@ -3619,17 +3678,7 @@ def detect_conflicts(state: dict, scan: _Scan) -> None:
                 _forget_tracking(state, rel)
                 log.info(f"  Forgetting {rel}: it is gone on both sides")
 
-    # 3. photos deleted on Amazon that are still in the folder
-    open_rels = _open_conflicts_by_rel(state)
-    if scan.complete and listed_ok:
-        for rel, node in sorted(synced.items()):
-            if rel not in scan.present or "#replaced-" in rel or rel in open_rels or node in status.available:
-                continue
-            if media_type(rel) not in SYNC_TYPES:
-                continue  # the listing only covers the synced types
-            now = status.of(node)
-            if now in ("TRASH", "GONE"):
-                _add_conflict(state, "deleted_on_amazon", rel, node, now)
+    # 3. photos deleted on Amazon that are still in the folder: repair_missing (AMAZON_RULE)
     if status.capped:
         log.info(f"Conflict check: more than {CONFLICT_CONFIRM_CAP} Amazon lookups needed; the rest follows "
                  "in later runs")
@@ -3638,11 +3687,14 @@ def detect_conflicts(state: dict, scan: _Scan) -> None:
 
 
 def repair_missing(state: dict, scan: _Scan) -> dict:
-    """REUPLOAD_MISSING / the "Re-upload missing" button: photos still in the folder whose Amazon
-    copy is gone for good are uploaded again (and so go back into their albums). Copies that are
-    in the Amazon trash may have been deleted on purpose: they become "deleted on Amazon"
-    conflicts for the user to confirm. Photos only removed from an album are not touched.
-    Runs before the uploads are planned. Never decides from an incomplete listing."""
+    """Photos still in the folder whose Amazon copy was deleted (AMAZON_RULE, or the
+    "Re-upload missing" button, which acts as "ask" when the rule is "leave").
+
+    Gone for good: uploaded again (and so back into their albums). In the Amazon trash: with
+    "ask" they become "deleted on Amazon" conflicts, because that may have been on purpose;
+    with "reupload" they are uploaded again too. Photos only removed from an album are not
+    touched. Runs before the uploads are planned. Never decides from an incomplete listing."""
+    rule = AMAZON_RULE if AMAZON_RULE != "leave" else "ask"
     result = {"reupload": 0, "trashed": 0}
     if not scan.complete:
         log.warning("Check for photos missing on Amazon skipped: the folder could not be read completely")
@@ -3670,7 +3722,7 @@ def repair_missing(state: dict, scan: _Scan) -> dict:
         if node in status.available:
             del state["conflicts"][cid]
             log.info(f"{rel} is on Amazon again")
-        elif c.get("amazon_status") == "GONE" or status.of(node) == "GONE":
+        elif rule == "reupload" or c.get("amazon_status") == "GONE" or status.of(node) == "GONE":
             del state["conflicts"][cid]
             _reupload(state, scan, rel, node, result)
 
@@ -3680,17 +3732,16 @@ def repair_missing(state: dict, scan: _Scan) -> dict:
                 or media_type(rel) not in SYNC_TYPES):
             continue
         now = status.of(node)
-        if now == "GONE":
+        if now == "GONE" or (now == "TRASH" and rule == "reupload"):
             _reupload(state, scan, rel, node, result)
-        elif now == "TRASH":
-            if _add_conflict(state, "deleted_on_amazon", rel, node, "TRASH"):
-                result["trashed"] += 1
-            state["conflicts"][_cid("deleted_on_amazon", rel, node)]["origin"] = "repair"
+        elif now == "TRASH" and _add_conflict(state, "deleted_on_amazon", rel, node, "TRASH"):
+            result["trashed"] += 1
     if status.capped:
         log.info(f"Check for photos missing on Amazon: more than {REPAIR_CONFIRM_CAP} lookups needed; "
                  "the rest follows in later runs")
-    log.info(f"Photos missing on Amazon: {result['reupload']} to upload again, "
-             f"{result['trashed']} newly found in the Amazon trash (decide on the Conflicts tab)")
+    log.info(f"Photos deleted on Amazon: {result['reupload']} to upload again"
+             + (f", {result['trashed']} newly found in the Amazon trash (decide on the Conflicts tab)"
+                if rule == "ask" else ""))
     apply_conflict_skips(state, scan)
     save_state(state)
     return result
@@ -3708,17 +3759,6 @@ def _reupload(state: dict, scan: _Scan, rel: str, node: str, result: dict) -> No
         scan.wanted[rel] = scan.present[rel]  # an open conflict had taken it off the upload list
     result["reupload"] += 1
     log.info(f"  {rel} is gone from Amazon; uploading it again")
-
-
-def conflicts_for_gone_nodes(state: dict, gone: set) -> None:
-    """Ask mode: Amazon answered 404 for these nodes. Files still in the folder become conflicts."""
-    for rel, node in list(state["synced"].items()):
-        if node not in gone:
-            continue
-        if "#replaced-" in rel or not os.path.lexists(SOURCE_DIR / rel):
-            _forget_tracking(state, rel)
-        else:
-            _add_conflict(state, "deleted_on_amazon", rel, node, "GONE")
 
 
 def _read_decisions() -> dict | None:
@@ -4008,19 +4048,22 @@ def run() -> int:
 
     errors = flush_pending_album_adds(state) + scan.errors + decision_errors
     moves = detect_moves(state, scan)
-    if CONFLICTS_ASK:
-        detect_conflicts(state, scan)
+    if not ASK_LOCAL:
+        # the active mode no longer asks about local deletions (or the mode was switched): those
+        # photos follow "When you delete a photo in your folder" from now on
+        dropped = [cid for cid, c in state["conflicts"].items() if c["kind"] == "deleted_locally"]
+        for cid in dropped:
+            del state["conflicts"][cid]
+        if dropped:
+            log.info(f"{len(dropped)} open question(s) about photos deleted in the folder now follow the "
+                     f"setting ({'delete them on Amazon' if LOCAL_RULE == 'delete' else 'keep them on Amazon'})")
+    if ASK_LOCAL or state["conflicts"]:
+        detect_conflicts(state, scan)  # also settles open questions that resolved themselves
     else:
-        # folder wins (or two-way sync is off): nothing is undecided, except photos found in the
-        # Amazon trash by the missing-photo check, which wait for the user's decision
-        for cid, c in list(state["conflicts"].items()):
-            if c.get("origin") != "repair" or state["synced"].get(c["rel"]) != c["node"]:
-                del state["conflicts"][cid]
-            elif scan.complete and c["rel"] not in scan.present:
-                del state["conflicts"][cid]  # deleted in the folder too: gone on both sides
-                _forget_tracking(state, c["rel"])
-                log.info(f"{c['rel']} is gone from the folder and in the Amazon trash; forgetting it")
         apply_conflict_skips(state, scan)
+    if PRUNE_IGNORED:
+        log.info(f"Clean-up (PRUNE_MODE={PRUNE_IGNORED}) is not used: it applies only when photos deleted in "
+                 "the folder are kept on Amazon")
     repaired = repair_missing(state, scan) if REPAIR else {"reupload": 0, "trashed": 0}
     jobs, _ = plan_jobs(state, scan)
     changed = sum(1 for j in jobs if j["kind"] == "changed")
@@ -4051,7 +4094,7 @@ def run() -> int:
 
     # Tracked files (and replaced versions) that are no longer in the folder
     removed = sorted(set(synced) - set(scan.present))
-    if CONFLICTS_ASK and not (SYNC_MODE == "accumulate" and PRUNE_MODE != "none"):
+    if ASK_LOCAL:
         # photos missing from the folder are conflicts (or were forgotten): never deleted here
         removed = [r for r in removed if "#replaced-" in r]
     if SYNC_MODE == "mirror":

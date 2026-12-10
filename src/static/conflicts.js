@@ -63,7 +63,7 @@ function splitRel(rel) {
 }
 
 export function initConflicts({ postJSON, notify }) {
-  let data = { conflicts: [], two_way: false, mode: "ask" };
+  let data = { conflicts: [], two_way: false, local_rule: "keep", amazon_rule: "ask" };
   let edits = {}; // id -> action | null (null = clear the saved decision)
   let selected = new Set();
   let shown = {}; // kind -> rows drawn
@@ -172,7 +172,8 @@ export function initConflicts({ postJSON, notify }) {
     empty.hidden = items.length > 0;
     if (!items.length) {
       empty.textContent = "No conflicts. Photos deleted on only one side show up here." +
-        (data.two_way ? "" : " With two-way sync off, only photos that Re-upload missing finds in the Amazon trash show up here.");
+        (data.local_rule === "ask" || data.amazon_rule === "ask" ? ""
+          : " The Settings tab decides which deletions are asked about here; currently none are, except what Re-upload missing finds in the Amazon trash.");
     }
     const parts = [];
     for (const group of GROUPS) {

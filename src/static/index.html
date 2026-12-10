@@ -231,6 +231,14 @@
     </ui-tabs-panel>
     <ui-tabs-panel value="settings">
       <p class="notice" id="settings-note" hidden></p>
+      <form id="settings-form" class="settings-form" novalidate>
+        <div id="settings-sections"><p class="muted">Loading settings…</p></div>
+        <div class="settings-bar" id="settings-bar">
+          <span class="muted small" id="settings-status" aria-live="polite">Changes apply from the next run; no restart needed.</span>
+          <ui-button id="settings-discard"><button type="button" disabled>Discard changes</button></ui-button>
+          <ui-button id="settings-save"><button type="submit" data-variant="solid" disabled>Save settings</button></ui-button>
+        </div>
+      </form>
       <section class="panel password-panel" aria-labelledby="password-title">
         <div>
           <h3 id="password-title">Dashboard password</h3>
@@ -309,21 +317,13 @@
       </section>
       <section class="panel password-panel" aria-labelledby="index-title">
         <div>
-          <h3 id="index-title">Amazon library (two-way sync)</h3>
-          <p class="muted small" id="index-state">Not read yet. Two-way sync and Download from Amazon read your Amazon Photos library and remember it, so later runs only ask Amazon what changed.</p>
+          <h3 id="index-title">Amazon library</h3>
+          <p class="muted small" id="index-state">Not read yet. Two-way sync, Download from Amazon and the check for photos deleted on Amazon read your Amazon Photos library and remember it, so later runs only ask Amazon what changed.</p>
         </div>
         <div class="card-actions">
           <ui-button id="btn-rescan"><button type="button">Read everything on the next run</button></ui-button>
         </div>
       </section>
-      <form id="settings-form" class="settings-form" novalidate>
-        <div id="settings-sections"><p class="muted">Loading settings…</p></div>
-        <div class="settings-bar" id="settings-bar">
-          <span class="muted small" id="settings-status" aria-live="polite">Changes apply from the next run; no restart needed.</span>
-          <ui-button id="settings-discard"><button type="button" disabled>Discard changes</button></ui-button>
-          <ui-button id="settings-save"><button type="submit" data-variant="solid" disabled>Save settings</button></ui-button>
-        </div>
-      </form>
     </ui-tabs-panel>
     <ui-tabs-panel value="appearance">
       <div class="look-grid" id="look-form">

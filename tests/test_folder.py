@@ -526,7 +526,8 @@ class TestConfig(FolderTestCase):
     def test_bad_values(self):
         for env in ({"SOURCE_DIR": "photos"}, {"FOLDER_ALBUMS": "yes"}, {"SYNC_MODE": "copy"},
                     {"UPLOAD_WORKERS": "9"}, {"AP_PARENT_FOLDER": "a/b"},
-                    {"PRUNE_MODE": "max_count", "PRUNE_MAX_COUNT": "5", "SYNC_MODE": "mirror"},
+                    {"BACKUP_LOCAL_DELETE": "maybe"}, {"TWO_WAY_AMAZON_DELETE": "delete"},
+                    {"TWO_WAY_CONFLICTS": "maybe"},
                     {"TRANSFER_WINDOW": "5-6"}):
             with self.subTest(env=env):
                 self.assertEqual(self.run_sync(**env), folder_sync.EXIT_ERROR)

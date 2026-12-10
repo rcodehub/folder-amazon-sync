@@ -12,6 +12,28 @@ history goes back to the original
 
 ## [0.9.1] - 2026-12-10
 
+### Changed
+
+- **Two modes with their own rules for deleted photos.** The Settings tab starts with the mode,
+  **One-way backup** or **Two-way sync**, each explained. Each mode has two settings: **When you
+  delete a photo in your folder** (Keep it on Amazon · Delete it on Amazon too · Ask me) and **When a
+  photo is deleted on Amazon but is still in your folder** (Ask me · Upload it again · Leave it). Only
+  the chosen mode's settings are shown, with an explanation of the option that is picked; the other
+  mode's are kept for when you switch back. Defaults: one-way backup keeps local deletions on Amazon
+  and asks about photos deleted on Amazon; two-way sync asks about both.
+- **Ask me** about a photo deleted on Amazon now means: in the Amazon trash, listed on the Conflicts
+  tab; deleted for good, uploaded again (two-way sync used to list those too).
+- Switching modes is safe: questions the new mode doesn't ask about follow its setting, questions
+  about photos in the Amazon trash stay until you decide, and clean-up (`PRUNE_MODE`) is ignored
+  instead of being an error when the mode doesn't keep deleted photos.
+- Settings `SYNC_MODE`, `TWO_WAY_CONFLICTS` and `REUPLOAD_MISSING` are replaced by
+  `BACKUP_LOCAL_DELETE`, `BACKUP_AMAZON_DELETE`, `TWO_WAY_LOCAL_DELETE` and `TWO_WAY_AMAZON_DELETE`.
+  Saved settings are moved over at start-up so nothing changes for existing setups; without
+  dashboard settings the old container variables still work. The section "Deleting from Amazon"
+  is now "Deletion safety".
+- The Settings tab opens with the settings; the dashboard password and the Amazon library panel
+  follow them.
+
 ### Added
 
 - **Clear log** button on the Log tab (asks first). It empties `folder-sync.log`, deletes its

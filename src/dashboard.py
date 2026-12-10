@@ -77,7 +77,8 @@ DASHBOARD_ONLY_VARS = ("DASHBOARD_PASSWORD", "DASHBOARD_PASSWORD_FILE", "WEBHOOK
 
 # Shown on the Settings tab: (variable, default shown when unset). Nothing secret here.
 SHOWN_SETTINGS = (
-    ("SOURCE_DIR", "/photos"), ("SYNC_MODE", "accumulate"), ("DRY_RUN", "false"), ("AP_TLD", "de"),
+    ("SOURCE_DIR", "/photos"), ("TWO_WAY_SYNC", "false"), ("BACKUP_LOCAL_DELETE", "keep"),
+    ("BACKUP_AMAZON_DELETE", "ask"), ("TWO_WAY_LOCAL_DELETE", "ask"), ("TWO_WAY_AMAZON_DELETE", "ask"), ("DRY_RUN", "false"), ("AP_TLD", "de"),
     ("AP_ALBUM_NAME", ""), ("FOLDER_ALBUMS", "off"), ("FOLDER_ALBUM_PREFIX", ""),
     ("AP_PARENT_FOLDER", ""), ("AP_DELETE_MODE", "trash"), ("PRUNE_MODE", "none"),
     ("PRUNE_MAX_COUNT", ""), ("PRUNE_KEEP_RECENT_DAYS", ""), ("SYNC_TYPES", "IMAGE"),
@@ -171,19 +172,76 @@ def _s(key, section, label, kind, default="", help="", **extra):
     return {"key": key, "section": section, "label": label, "type": kind, "default": default, "help": help, **extra}
 
 
+LOCAL_DELETE_OPTIONS = [["keep", "Keep it on Amazon"], ["delete", "Delete it on Amazon too"],
+                        ["ask", "Ask me (Conflicts tab)"]]
+AMAZON_DELETE_OPTIONS = [["ask", "Ask me (Conflicts tab)"], ["reupload", "Upload it again"],
+                         ["leave", "Leave it deleted on Amazon"]]
+
 SETTINGS_SCHEMA = (
-    # What and when
+    # Mode: one-way backup or two-way sync (each mode keeps its own deletion rules below)
+    _s("TWO_WAY_SYNC", "mode", "Which way photos go", "choice", "false",
+       "Switch at any time: photos already synced stay synced, and each mode keeps its own settings "
+       "for deleted photos, so switching back brings them back unchanged.",
+       display="cards",
+       options=[["false", "One-way backup"], ["true", "Two-way sync"]],
+       option_help=[
+           "Your folder is the master. New and changed photos are uploaded to Amazon Photos. Nothing is "
+           "downloaded, and nothing in your folder is changed or deleted unless you choose that on the "
+           "Conflicts tab.",
+           "Your folder and Amazon Photos are kept in step. Uploads work as in backup, and photos added on "
+           "Amazon (for example by the phone app) are downloaded into your folder, in a folder named after "
+           "their album. Needs the photos folder mapped read/write. Nothing in your folder is deleted "
+           "unless you choose that on the Conflicts tab."]),
+    # One-way backup
+    _s("BACKUP_LOCAL_DELETE", "backup", "When you delete a photo in your folder", "choice", "keep",
+       "The photo is still on Amazon Photos. What should happen to it there?",
+       options=LOCAL_DELETE_OPTIONS,
+       option_help=[
+           "It stays on Amazon. The backup keeps everything you ever had, which is what a backup is for. "
+           "(Optionally clean up old ones under Deletion safety.)",
+           "It goes to the Amazon Photos trash too (or only out of its albums, see How to delete), within the "
+           "deletion safety limits. The album of a deleted folder goes as well.",
+           "It is listed on the Conflicts tab and nothing happens until you decide: delete it on Amazon, put "
+           "it back in the folder, or keep it only on Amazon. Syncing carries on meanwhile."]),
+    _s("BACKUP_AMAZON_DELETE", "backup", "When a photo is deleted on Amazon but is still in your folder",
+       "choice", "ask",
+       "For example deleted in the Amazon Photos app. Photos only removed from an album are always left alone.",
+       options=AMAZON_DELETE_OPTIONS,
+       option_help=[
+           "A photo in the Amazon trash may have been deleted on purpose, so it is listed on the Conflicts tab: "
+           "upload it again, delete it from the folder, or keep it only in the folder. A photo deleted for good "
+           "(emptied from the trash) is uploaded again. Each run asks Amazon only what changed.",
+           "It is uploaded again and goes back into its albums, whether it is in the Amazon trash or deleted "
+           "for good. Each run asks Amazon only what changed.",
+           "Nothing happens: the photo stays only in your folder and Amazon is not checked. The Re-upload "
+           "missing button still checks once when you press it."]),
+    # Two-way sync
+    _s("TWO_WAY_LOCAL_DELETE", "two_way", "When you delete a photo in your folder", "choice", "ask",
+       "The photo is still on Amazon Photos. With two-way sync neither side is the master, so the default "
+       "is to ask.",
+       options=LOCAL_DELETE_OPTIONS,
+       option_help=[
+           "It stays on Amazon and is not downloaded again. (Optionally clean up old ones under Deletion "
+           "safety.)",
+           "It goes to the Amazon Photos trash too (or only out of its albums, see How to delete), within the "
+           "deletion safety limits. The album of a deleted folder goes as well.",
+           "It is listed on the Conflicts tab and nothing happens until you decide: delete it on Amazon, put "
+           "it back in the folder, or keep it only on Amazon. Syncing carries on meanwhile."]),
+    _s("TWO_WAY_AMAZON_DELETE", "two_way", "When a photo is deleted on Amazon but is still in your folder",
+       "choice", "ask",
+       "For example deleted in the Amazon Photos app. Your folder is never changed without your choice, and "
+       "photos only removed from an album are always left alone.",
+       options=AMAZON_DELETE_OPTIONS,
+       option_help=[
+           "A photo in the Amazon trash is listed on the Conflicts tab: upload it again, delete it from the "
+           "folder, or keep it only in the folder. A photo deleted for good (emptied from the trash) is "
+           "uploaded again.",
+           "It is uploaded again and goes back into its albums, whether it is in the Amazon trash or deleted "
+           "for good.",
+           "Nothing happens: the photo stays only in your folder. The Re-upload missing button still checks "
+           "once when you press it."]),
     _s("DRY_RUN", "sync", "Dry run", "bool", "false",
        "Only write to the log what would be uploaded or deleted; nothing changes on Amazon."),
-    _s("TWO_WAY_SYNC", "sync", "Two-way sync (download from Amazon)", "bool", "false",
-       "Also download photos that are on Amazon but were never in the folder, into the photos folder "
-       "(in a folder named after their album). Needs the photos folder mapped read/write. Files you "
-       "deleted locally are not downloaded again, and nothing local is ever deleted because of Amazon."),
-    _s("TWO_WAY_CONFLICTS", "sync", "When a photo is deleted on only one side", "choice", "ask",
-       "Two-way sync only. Ask me: the photo is listed on the Conflicts tab and left alone until you decide; "
-       "the sync carries on. The folder wins: a local deletion follows 'When you delete files locally', and a "
-       "photo deleted on Amazon is uploaded again.",
-       options=[["ask", "Ask me (Conflicts tab)"], ["folder", "The folder wins"]]),
     _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
        "A sync runs at start-up and then this many hours after the last one ended.", min=1, max=168),
     _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
@@ -199,11 +257,7 @@ SETTINGS_SCHEMA = (
     _s("AP_PARENT_FOLDER", "sync", "Amazon folder", "text", "",
        "Optional. Upload into this folder instead of the top level. Changing it only affects new uploads.",
        max=200),
-    # Deleting
-    _s("SYNC_MODE", "delete", "When you delete files locally", "choice", "accumulate",
-       "Keep: nothing is ever deleted from Amazon. Mirror: deleted files go to the Amazon Photos trash, "
-       "and so does the album of a deleted folder.",
-       options=[["accumulate", "Keep them on Amazon"], ["mirror", "Move them to the Amazon trash (mirror)"]]),
+    # Deletion safety (applies to every deletion on Amazon, in both modes)
     _s("MAX_DELETE_COUNT", "delete", "Most deletions per run", "int", "50",
        "More than this in one run and nothing is deleted. Raise it for one run to delete a big folder.",
        min=0, max=1000000),
@@ -213,15 +267,12 @@ SETTINGS_SCHEMA = (
     _s("ALLOW_EMPTY_FOLDER", "delete", "Allow deleting everything", "bool", "false",
        "On: when the folder is empty (or every synced photo is gone), delete them on Amazon too. "
        "Off protects you when a share is not mounted. Turn it off again afterwards."),
-    _s("REUPLOAD_MISSING", "delete", "Upload again photos deleted on Amazon", "bool", "false",
-       "On: every run checks that the photos still in your folder are on Amazon. Photos gone from Amazon "
-       "for good are uploaded again and go back into their albums; photos in the Amazon trash are listed "
-       "on the Conflicts tab for you to decide. Photos only removed from an album are left alone. "
-       "The Re-upload missing button does this once."),
-    _s("AP_DELETE_MODE", "delete", "How to delete", "choice", "trash", "Mirror mode only.",
+    _s("AP_DELETE_MODE", "delete", "How to delete", "choice", "trash",
+       "When photos deleted in your folder are deleted on Amazon too.",
        options=[["trash", "Move to the Amazon trash"], ["album_only", "Only remove from albums"]]),
-    _s("PRUNE_MODE", "delete", "Clean up in keep mode", "choice", "none",
-       "Keep mode only: trash files that are gone from the folder, oldest first.",
+    _s("PRUNE_MODE", "delete", "Clean up kept photos", "choice", "none",
+       "Only when photos deleted in your folder are kept on Amazon: trash them on Amazon after a while, "
+       "oldest first. Ignored (not an error) in a mode that deletes or asks.",
        options=[["none", "Off"], ["max_count", "Above a number of files"], ["keep_recent", "After some days"],
                 ["both", "Both"]]),
     _s("PRUNE_MAX_COUNT", "delete", "Keep at most this many files", "int", "",
@@ -256,9 +307,9 @@ SETTINGS_SCHEMA = (
        "The Amazon site your account belongs to. To change it, sign out of Amazon first, then sign in again.",
        options=[list(c) for c in TLD_CHOICES]),
     _s("AMAZON_FULL_RESCAN_DAYS", "amazon", "Read the whole Amazon library every (days)", "int", "7",
-       "Two-way sync remembers what is on Amazon and asks only for what changed since the last run. Every "
-       "this many days it reads everything again, which also catches photos deleted for good on Amazon. "
-       "0 = read everything on every run.", min=0, max=365),
+       "What is on Amazon is remembered, so two-way sync and the check for photos deleted on Amazon ask only "
+       "for what changed since the last run. Every this many days everything is read again, which also "
+       "catches photos deleted for good on Amazon. 0 = read everything on every run.", min=0, max=365),
     _s("AP_USER_AGENT", "amazon", "Browser identification (User-Agent)", "text", "",
        "Leave empty unless asked to change it.", max=400),
     # Integrations
@@ -275,7 +326,8 @@ SETTINGS_SCHEMA = (
 )
 SETTINGS_BY_KEY = {f["key"]: f for f in SETTINGS_SCHEMA}
 SETTINGS_SECTIONS = (
-    ("sync", "What and when"), ("delete", "Deleting from Amazon"), ("files", "Files"),
+    ("mode", "Mode"), ("backup", "One-way backup: deleted photos"), ("two_way", "Two-way sync: deleted photos"),
+    ("sync", "What and when"), ("delete", "Deletion safety"), ("files", "Files"),
     ("speed", "Speed and limits"), ("amazon", "Amazon"), ("integrations", "Integrations"),
 )
 # applied by the dashboard itself as soon as they are saved; everything else from the next run
@@ -334,6 +386,20 @@ def validate_setting(field, value):
     return None, "Unknown setting."
 
 
+DELETE_RULE_KEYS = ("BACKUP_LOCAL_DELETE", "BACKUP_AMAZON_DELETE", "TWO_WAY_LOCAL_DELETE", "TWO_WAY_AMAZON_DELETE")
+LEGACY_DELETE_KEYS = ("SYNC_MODE", "TWO_WAY_CONFLICTS", "REUPLOAD_MISSING")  # before 0.9.1
+
+
+def legacy_delete_rules(get):
+    """The four deletion rules from the settings before 0.9.1 (same as folder_sync's)."""
+    local = "delete" if str(get("SYNC_MODE") or "").strip().lower() == "mirror" else "keep"
+    reupload = _bool_text(get("REUPLOAD_MISSING") or "") == "true"
+    ask = str(get("TWO_WAY_CONFLICTS") or "ask").strip().lower() != "folder"
+    return {"BACKUP_LOCAL_DELETE": local, "BACKUP_AMAZON_DELETE": "ask" if reupload else "leave",
+            "TWO_WAY_LOCAL_DELETE": "ask" if ask else local,
+            "TWO_WAY_AMAZON_DELETE": "ask" if ask or reupload else "leave"}
+
+
 class SettingsStore:
     """STATE_DIR/settings.json: {"version": 1, "values": {"KEY": "value"}} (mode 0600)."""
 
@@ -355,7 +421,17 @@ class SettingsStore:
         values = data.get("values") if isinstance(data, dict) else None
         if not isinstance(values, dict):
             raise ConfigError(f"{self.path} is not a settings file; fix or delete it")
+        if not any(k in values for k in DELETE_RULE_KEYS):  # saved before 0.9.1
+            values = {**values, **legacy_delete_rules(values.get)}
         return {k: str(v) for k, v in values.items() if k in SETTINGS_BY_KEY}
+
+    def needs_migration(self):
+        """The file predates 0.9.1's deletion rules (ensure_settings rewrites it)."""
+        try:
+            values = json.loads(self.path.read_text(encoding="utf-8")).get("values")
+        except (OSError, ValueError, AttributeError):
+            return False
+        return isinstance(values, dict) and not any(k in values for k in DELETE_RULE_KEYS)
 
     def save(self, values):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -468,6 +544,9 @@ def initial_settings(environ, state_dir):
                 continue
             print(f"dashboard: ignoring container variable {key} ({problem})", file=sys.stderr, flush=True)
         values[key] = field["default"]
+    if not any(_env(k, None, environ) for k in DELETE_RULE_KEYS) and any(
+            _env(k, None, environ) for k in LEGACY_DELETE_KEYS):
+        values.update(legacy_delete_rules(lambda k: _env(k, None, environ)))
     if _env("DRY_RUN", None, environ) is None and not (state_dir / "state.json").exists():
         values["DRY_RUN"] = "true"
     if _env("AP_TLD", None, environ) is None:
@@ -482,7 +561,7 @@ def initial_settings(environ, state_dir):
 
 def ignored_variables(environ, saved):
     """Container variables that a saved setting overrides (shown so nobody wonders)."""
-    out = []
+    out = [k for k in LEGACY_DELETE_KEYS if _env(k, None, environ) is not None]  # replaced in 0.9.1
     for key, field in SETTINGS_BY_KEY.items():
         raw = _env(key, None, environ)
         if raw is None:
@@ -1255,7 +1334,10 @@ class Dashboard:
                 else None} for c in items]
         return {"conflicts": out, "updated_at": updated,
                 "two_way": str(values.get("TWO_WAY_SYNC", "")).lower() in ("1", "true", "yes", "on"),
-                "mode": values.get("TWO_WAY_CONFLICTS") or "ask"}
+                "local_rule": values.get("TWO_WAY_LOCAL_DELETE" if str(values.get("TWO_WAY_SYNC")) == "true"
+                                         else "BACKUP_LOCAL_DELETE"),
+                "amazon_rule": values.get("TWO_WAY_AMAZON_DELETE" if str(values.get("TWO_WAY_SYNC")) == "true"
+                                          else "BACKUP_AMAZON_DELETE")}
 
     def save_conflict_decisions(self, sent):
         """Validate and merge decisions. Returns (status, body). Does not start a run."""
@@ -2241,6 +2323,12 @@ def ensure_settings(environ=None):
                   "remove it on the Settings tab. DASHBOARD_PASSWORD is no longer read", flush=True)
     store = SettingsStore(state_dir)
     if store.exists():
+        if store.needs_migration():
+            values = store.load()
+            store.save(values)
+            print("dashboard: settings moved to the 0.9.1 layout: one-way backup and two-way sync each have "
+                  "their own rules for deleted photos, set from your earlier settings ("
+                  + ", ".join(f"{k}={values[k]}" for k in DELETE_RULE_KEYS) + ")", flush=True)
         return False
     store.save(initial_settings(environ, state_dir))
     print(f"dashboard: settings are now kept in {store.path} and changed on the dashboard's Settings tab; "

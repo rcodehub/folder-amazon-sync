@@ -16,25 +16,30 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
-// which settings only matter for one mode (shown dimmed otherwise)
+// the mode picked on the form, and what that mode does with photos deleted in the folder
+const twoWay = (v) => String(v.TWO_WAY_SYNC) === "true";
+const localRule = (v) => (twoWay(v) ? v.TWO_WAY_LOCAL_DELETE : v.BACKUP_LOCAL_DELETE);
+const modeName = (v) => (twoWay(v) ? "two-way sync" : "one-way backup");
+
+// which settings only matter in some cases (shown dimmed otherwise)
 const ACTIVE_WHEN = {
-  AP_DELETE_MODE: (v) => v.SYNC_MODE === "mirror",
-  PRUNE_MODE: (v) => v.SYNC_MODE === "accumulate",
-  PRUNE_MAX_COUNT: (v) => v.SYNC_MODE === "accumulate" && ["max_count", "both"].includes(v.PRUNE_MODE),
-  PRUNE_KEEP_RECENT_DAYS: (v) => v.SYNC_MODE === "accumulate" && ["keep_recent", "both"].includes(v.PRUNE_MODE),
+  AP_DELETE_MODE: (v) => localRule(v) === "delete",
+  PRUNE_MODE: (v) => localRule(v) === "keep",
+  PRUNE_MAX_COUNT: (v) => localRule(v) === "keep" && ["max_count", "both"].includes(v.PRUNE_MODE),
+  PRUNE_KEEP_RECENT_DAYS: (v) => localRule(v) === "keep" && ["keep_recent", "both"].includes(v.PRUNE_MODE),
   FOLDER_ALBUM_PREFIX: (v) => v.FOLDER_ALBUMS !== "off",
   TRANSFER_TIMEZONE: (v) => Boolean(v.TRANSFER_WINDOW),
-  TWO_WAY_CONFLICTS: (v) => String(v.TWO_WAY_SYNC) === "true",
 };
 const INACTIVE_NOTE = {
-  AP_DELETE_MODE: "Used when deleted files go to the Amazon trash (mirror).",
-  PRUNE_MODE: "Used when files are kept on Amazon.",
-  PRUNE_MAX_COUNT: "Used with clean-up above a number of files.",
-  PRUNE_KEEP_RECENT_DAYS: "Used with clean-up after some days.",
-  FOLDER_ALBUM_PREFIX: "Used with albums per subfolder.",
-  TRANSFER_TIMEZONE: "Used with upload hours.",
-  TWO_WAY_CONFLICTS: "Used with two-way sync.",
+  AP_DELETE_MODE: (v) => `Not used now: in ${modeName(v)}, photos deleted in your folder are not deleted on Amazon.`,
+  PRUNE_MODE: (v) => `Not used now: in ${modeName(v)}, photos deleted in your folder are not kept on Amazon.`,
+  PRUNE_MAX_COUNT: () => "Used with clean-up above a number of files.",
+  PRUNE_KEEP_RECENT_DAYS: () => "Used with clean-up after some days.",
+  FOLDER_ALBUM_PREFIX: () => "Used with albums per subfolder.",
+  TRANSFER_TIMEZONE: () => "Used with upload hours.",
 };
+// sections that belong to one mode: only the chosen mode's are shown (the other keeps its values)
+const SECTION_MODE = { backup: false, two_way: true };
 
 function randomSecret() {
   const bytes = new Uint8Array(24);
@@ -91,8 +96,18 @@ export function initSettings({ postJSON, notify, refresh }) {
       if (!f) continue;
       const active = test(values);
       f.wrap.toggleAttribute("data-inactive", !active);
-      f.note.textContent = active ? "" : INACTIVE_NOTE[key];
+      f.note.textContent = active ? "" : INACTIVE_NOTE[key](values);
       f.note.hidden = active;
+    }
+    for (const section of document.querySelectorAll("#settings-sections [data-section]")) {
+      const mode = SECTION_MODE[section.dataset.section];
+      if (mode !== undefined) section.hidden = mode !== twoWay(values);
+    }
+    const other = $("mode-other-note");
+    if (other) {
+      other.textContent = twoWay(values)
+        ? "Your one-way backup settings are kept and come back if you switch to one-way backup."
+        : "Your two-way sync settings are kept and come back if you switch to two-way sync.";
     }
     if (dirty) $("settings-status").textContent = `${Object.keys(edits).length} unsaved change(s).`;
   }
@@ -100,6 +115,18 @@ export function initSettings({ postJSON, notify, refresh }) {
   function control(field, value, editable) {
     const key = field.key;
     const id = `set-${key}`;
+    if (field.display === "cards") {
+      // a radio group with one explained card per option (the Mode)
+      const group = el("ui-radio-group", { id, name: key, "default-value": value, disabled: !editable,
+                                           "aria-label": field.label, class: "mode-cards" },
+        ...field.options.map(([v, label], i) => el("ui-field", { class: "mode-card" },
+          el("label", { class: "mode-card-head" },
+            el("ui-radio", { value: v }, el("ui-radio-indicator")),
+            el("ui-field-label", { text: label })),
+          el("ui-field-description", { text: (field.option_help || [])[i] || "" }))));
+      group.addEventListener("valuechange", (e) => setEdit(key, e.detail.value == null ? "" : String(e.detail.value)));
+      return group;
+    }
     if (field.type === "bool") {
       const sw = el("ui-switch", { id, name: key, "default-checked": value === "true", disabled: !editable },
         el("ui-switch-thumb"));
@@ -111,6 +138,16 @@ export function initSettings({ postJSON, notify, refresh }) {
         el("ui-select-trigger", {}, el("button", { type: "button", "aria-label": field.label }, el("ui-select-value"))),
         el("ui-select-content", {}, ...field.options.map(([v, label]) => el("ui-select-item", { value: v, text: label }))));
       select.addEventListener("valuechange", (e) => setEdit(key, e.detail.value == null ? "" : String(e.detail.value)));
+      if (!field.option_help) return select;
+      // explain the option that is picked right now
+      const explain = el("p", { class: "option-help", "aria-live": "polite" });
+      const show = (v) => {
+        const i = field.options.findIndex(([o]) => o === v);
+        explain.textContent = i >= 0 ? field.option_help[i] || "" : "";
+      };
+      show(value);
+      select.addEventListener("valuechange", (e) => show(e.detail.value == null ? "" : String(e.detail.value)));
+      select.explain = explain; // shown under the question's description, see render()
       return select;
     }
     if (field.type === "int" || field.type === "number") {
@@ -181,11 +218,12 @@ export function initSettings({ postJSON, notify, refresh }) {
           el("code", { class: "setting-key", text: field.key }));
         const error = el("ui-field-error", { match: "true", hidden: true });
         const note = el("p", { class: "setting-note", hidden: true });
-        wrap.append(label, control(field, value, editable),
-          el("ui-field-description", { text: field.help }), note, error);
+        const input = control(field, value, editable);
+        wrap.append(label, input, el("ui-field-description", { text: field.help }), input.explain || "", note, error);
         fields[field.key] = { wrap, error, note, field };
         return wrap;
       });
+      if (section.id === "mode") body.push(el("p", { class: "muted small", id: "mode-other-note" }));
       return el("fieldset", { class: "settings-section panel", "data-section": section.id },
         el("legend", { text: section.title }), ...body);
     });

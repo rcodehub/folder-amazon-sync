@@ -46,21 +46,45 @@ The device shows up in your Amazon account as "<first name>'s Audible for iPhone
 - When Amazon rejects an upload as a duplicate of a file already there (for example from the phone app), that copy is adopted and never trashed.
 - Skips hidden files and folders, symlinks, and NAS system folders (`@eaDir`, `#recycle`, `#snapshot`, `$RECYCLE.BIN`, `System Volume Information`, `lost+found`).
 - File types: common photo formats (`.jpg`, `.png`, `.heic`, `.webp`, `.tif`, `.avif`, `.jxl` and more) plus about 30 camera RAW formats; videos (`.mp4`, `.mov`, `.mkv`, `.avi` and more) with `SYNC_TYPES=IMAGE,VIDEO`.
-- Only writes to the photos folder for two-way sync and **Download from Amazon** (below); otherwise nothing in it is changed. State is kept in `/data/state.json`, the log in `/data/folder-sync.log`.
+- Only writes to the photos folder for two-way sync, **Download from Amazon** and your choices on the Conflicts tab (below); otherwise nothing in it is changed. State is kept in `/data/state.json`, the log in `/data/folder-sync.log`.
 
-**Albums:** `FOLDER_ALBUMS=top` makes one album per first-level subfolder (`2024/Beach/a.jpg` → `2024`), `full` one per folder path (`2024 / Beach`). Only albums Folder-Amazon-Sync created are changed. When a folder is deleted or renamed in mirror mode, its album is removed from Amazon Photos too (it goes to the trash; a renamed folder gets a new album with the same photos). An album that also holds photos you added in Amazon Photos yourself is kept. In keep mode albums are never removed. `AP_ALBUM_NAME` adds every upload to one extra album. Files are stored in the Amazon root, or in `AP_PARENT_FOLDER`.
+**Albums:** `FOLDER_ALBUMS=top` makes one album per first-level subfolder (`2024/Beach/a.jpg` → `2024`), `full` one per folder path (`2024 / Beach`). Only albums Folder-Amazon-Sync created are changed. When a folder is deleted or renamed and deleted photos are deleted on Amazon too, its album is removed from Amazon Photos as well (it goes to the trash; a renamed folder gets a new album with the same photos). An album that also holds photos you added in Amazon Photos yourself is kept. Otherwise albums are never removed. `AP_ALBUM_NAME` adds every upload to one extra album. Files are stored in the Amazon root, or in `AP_PARENT_FOLDER`.
 
-## Two-way sync and Download from Amazon
+## Modes: one-way backup or two-way sync
 
-Turn on **Two-way sync** (Settings tab) and every run also downloads photos that are on Amazon but were never in your folder, for example ones from the Amazon Photos phone app. **Download from Amazon** in the header does the same once, whether or not two-way sync is on.
+Pick the mode at the top of the Settings tab. You can switch at any time: photos already synced stay synced, and each mode keeps its own settings for deleted photos, so switching back brings them back unchanged.
 
-- Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. A name that's taken gets ` (amazon <id>)` added; nothing is ever overwritten.
-- Photos and videos follow **What to upload**, and the file filters apply. Each download is checked against Amazon's size and checksum, keeps the photo's date, and is recorded as synced, so it's never uploaded back. Copies of photos you already have (same content) are skipped.
-- Files you deleted locally are not downloaded again. The photos folder must be mapped read/write; with a read-only mapping the run says so once and carries on with the uploads.
+- **One-way backup** (default): your folder is the master. New and changed photos are uploaded to Amazon Photos; nothing is downloaded.
+- **Two-way sync:** uploads work the same, and photos added on Amazon (for example by the Amazon Photos phone app) are also downloaded into your folder. **Download from Amazon** in the header does that once, in either mode.
 
-### Conflicts: deleted on only one side
+In both modes, nothing in your folder is ever deleted or changed unless you choose that on the Conflicts tab.
 
-With two-way sync there is no master, so when a photo is deleted in your folder but still on Amazon, or deleted on Amazon but still in your folder, Folder-Amazon-Sync doesn't guess. The photo is listed on the **Conflicts** tab, left as it is, and everything else keeps syncing. Decide per photo or for a selection:
+### When a photo is deleted on one side only
+
+Each mode has two settings for this, with these choices:
+
+| | One-way backup (default) | Two-way sync (default) |
+|---|---|---|
+| **When you delete a photo in your folder** (still on Amazon) | **Keep it on Amazon**: a backup keeps everything you ever had | **Ask me** |
+| | Delete it on Amazon too · Ask me | Keep it on Amazon (not downloaded again) · Delete it on Amazon too |
+| **When a photo is deleted on Amazon** (still in your folder) | **Ask me** | **Ask me** |
+| | Upload it again · Leave it deleted on Amazon | Upload it again · Leave it deleted on Amazon |
+
+- **Delete it on Amazon too** moves it to the Amazon Photos trash (or only out of its albums, see **How to delete**), within the deletion safety limits below, and the album of a deleted folder goes too.
+- **Ask me** for a photo deleted on Amazon: a photo in the Amazon trash may have been deleted on purpose, so it is listed on the Conflicts tab. A photo deleted for good (emptied from the trash) is uploaded again.
+- **Upload it again** uploads it again whether it is in the Amazon trash or deleted for good, and puts it back into its albums.
+- **Leave it**: nothing happens; the photo stays only in your folder, and runs don't check Amazon for it.
+- Photos only removed from an album on Amazon are always left alone.
+
+Checking for photos deleted on Amazon uses the saved Amazon library (below), so each run asks Amazon only what changed.
+
+**Switching modes:** questions on the Conflicts tab that the new mode doesn't ask about follow its setting from then on. For example, photos deleted in your folder that two-way sync asked about are kept on Amazon in one-way backup, and are asked about again if you switch back. Questions about photos in the Amazon trash stay listed until you decide.
+
+**Upgrading from 0.9.0 or earlier:** your settings are moved over so nothing changes. **When you delete files locally** becomes the folder rule of both modes (two-way sync keeps **Ask me** if it asked before). One-way backup gets **Leave it** for photos deleted on Amazon, or **Ask me** if **Upload again photos deleted on Amazon** was on. The old container variables `SYNC_MODE`, `TWO_WAY_CONFLICTS` and `REUPLOAD_MISSING` are still read when there are no dashboard settings (`DASHBOARD=false`).
+
+### The Conflicts tab
+
+The photos you're asked about are left as they are, and everything else keeps syncing. Decide per photo or for a selection:
 
 | Deleted in your folder, still on Amazon | Deleted on Amazon, still in your folder |
 |-----------------------------------------|------------------------------------------|
@@ -68,28 +92,28 @@ With two-way sync there is no master, so when a photo is deleted in your folder 
 | **Restore into the folder** (downloads it back) | **Delete from the folder** (moved to the hidden `.folder-amazon-sync-trash` folder inside your photos folder; empty it yourself when sure) |
 | **Keep on Amazon only** (and stop asking) | **Keep in the folder only** (never uploaded again, stop asking) |
 
-Saving applies the decisions straight away (or with the next run if one is busy). A conflict also clears itself if the photo comes back on the side where it was missing. Prefer the old rules? Set **When a photo is deleted on only one side** to **The folder wins**: local deletions then follow "When you delete files locally" and nothing is listed; to bring back photos deleted on Amazon, use Re-upload missing (below).
+Saving applies the decisions straight away (or with the next run if one is busy). A question also clears itself if the photo comes back on the side where it was missing, or is deleted on the other side too.
 
-## Re-upload missing: photos deleted on Amazon by mistake
+### Downloads (two-way sync and Download from Amazon)
 
-Normally a photo deleted on Amazon stays deleted there: the sync remembers it as done. **Re-upload missing** in the header checks every photo still in your folder against Amazon, with two-way sync on or off:
+- Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. A name that's taken gets ` (amazon <id>)` added; nothing is ever overwritten.
+- Photos and videos follow **What to upload**, and the file filters apply. Each download is checked against Amazon's size and checksum, keeps the photo's date, and is recorded as synced, so it's never uploaded back. Copies of photos you already have (same content) are skipped.
+- Photos you deleted in your folder are not downloaded again. The photos folder must be mapped read/write; with a read-only mapping the run says so once and carries on with the uploads.
 
-- **Gone from Amazon for good** (deleted from the Amazon trash, or never findable): uploaded again, and put back into its album.
-- **In the Amazon trash:** maybe deleted on purpose, so it is not uploaded. It is listed on the **Conflicts** tab, where you choose **Upload again**, **Delete from the folder** (moved to the hidden `.folder-amazon-sync-trash` folder inside your photos folder) or **Keep in the folder only**. If you restore it in Amazon Photos or delete it in the folder, the entry clears itself; if you empty the Amazon trash, the next check uploads it again.
-- **Only removed from an album:** left as it is.
+### Re-upload missing
 
-The button runs a normal sync that also reads your whole Amazon library. To check on every run, turn on **Upload again photos deleted on Amazon** (`REUPLOAD_MISSING`, Settings tab, off by default); those runs use the saved library, so photos emptied from the Amazon trash are noticed at the next full read (weekly by default).
+**Re-upload missing** in the header checks every photo still in your folder against Amazon once, in either mode, and reads your whole Amazon library to do it (photos emptied from the Amazon trash never show up as changes). It follows the mode's **When a photo is deleted on Amazon** setting, and acts as **Ask me** when that is **Leave it**.
 
 ### The Amazon library index
 
-Two-way sync, Download from Amazon and the conflict check need the list of everything in your Amazon Photos library. The first run reads all of it and remembers it in `/data/amazon_index.json`; later runs ask Amazon only for what changed since the last read, and album contents are read again only when the album changed. Once every **Read the whole Amazon library every (days)** (`AMAZON_FULL_RESCAN_DAYS`, default 7; 0 reads everything every run) the whole library is read again, because a photo deleted from the Amazon trash for good does not show up as a change. **Read everything on the next run** on the Settings tab forces that, and the same place shows how much is remembered and when it was last read. If Amazon refuses the "what changed" question, the run reads everything instead and keeps doing so.
+Two-way sync, Download from Amazon and the check for photos deleted on Amazon need the list of everything in your Amazon Photos library. The first run reads all of it and remembers it in `/data/amazon_index.json`; later runs ask Amazon only for what changed since the last read, and album contents are read again only when the album changed. Once every **Read the whole Amazon library every (days)** (`AMAZON_FULL_RESCAN_DAYS`, default 7; 0 reads everything every run) the whole library is read again, because a photo deleted from the Amazon trash for good does not show up as a change. **Read everything on the next run** on the Settings tab forces that, and the same place shows how much is remembered and when it was last read. If Amazon refuses the "what changed" question, the run reads everything instead and keeps doing so.
 
-## Deleting from Amazon
+## Deletion safety
 
-With the default **When you delete files locally: Keep them on Amazon** (`SYNC_MODE=accumulate`), **nothing is deleted from Amazon**. With **Move them to the Amazon trash** (`SYNC_MODE=mirror`), files you delete locally go to the **Amazon Photos trash** (restorable for a while), and the old version of a changed file goes there too. Because an unmounted share looks like "everything was deleted", mirror mode has safety limits:
+Photos are only deleted on Amazon when the active mode's **When you delete a photo in your folder** is **Delete it on Amazon too**, or when you choose **Delete on Amazon** on the Conflicts tab. They go to the **Amazon Photos trash** (restorable for a while), and the old version of a changed file goes there too. Because an unmounted share looks like "everything was deleted", there are safety limits:
 
-| You deleted | Also needed besides `SYNC_MODE=mirror` |
-|-------------|----------------------------------------|
+| You deleted | Also needed |
+|-------------|-------------|
 | Up to 10 photos, or the last photo of a subfolder (others remain elsewhere) | Nothing |
 | More than 10 photos, such as a whole subfolder | `MAX_DELETE_FRACTION` ≥ the share being deleted (default `0.2` = 20%), and `MAX_DELETE_COUNT` ≥ the number if over 50 |
 | A whole subfolder, with albums per subfolder on | As above for the photos; its **album** is removed as well. Removing more than 10 albums at once (for example after switching between top-level and full-path albums) also needs `MAX_DELETE_FRACTION` ≥ the share of albums |
@@ -144,8 +168,11 @@ Then open `http://<host>:8080`, check the settings and sign in to Amazon. The va
 
 | Section | Settings (variable names) |
 |---------|---------------------------|
+| Mode | One-way backup or two-way sync (`TWO_WAY_SYNC`) |
+| One-way backup: deleted photos | Deleted in your folder; deleted on Amazon (`BACKUP_LOCAL_DELETE` keep/delete/ask, `BACKUP_AMAZON_DELETE` ask/reupload/leave) |
+| Two-way sync: deleted photos | The same for two-way sync (`TWO_WAY_LOCAL_DELETE`, `TWO_WAY_AMAZON_DELETE`) |
 | What and when | Dry run, hours between runs, what to upload (photos / videos), albums per subfolder and prefix, one album for everything, Amazon folder (`DRY_RUN`, `SYNC_INTERVAL_HOURS`, `SYNC_TYPES`, `FOLDER_ALBUMS`, `FOLDER_ALBUM_PREFIX`, `AP_ALBUM_NAME`, `AP_PARENT_FOLDER`) |
-| Deleting from Amazon | Keep or trash local deletions, the three safety limits, upload again photos deleted on Amazon, trash or albums only, clean-up in keep mode (`SYNC_MODE`, `MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `REUPLOAD_MISSING`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS`) |
+| Deletion safety | The three safety limits, trash or albums only, clean-up of photos kept on Amazon (`MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS`; clean-up only applies when the mode keeps deleted photos on Amazon) |
 | Files | Skip RAW, largest file, patterns to skip, wait for new files (`SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS`) |
 | Speed and limits | Parallel uploads, speed limit, upload hours and time zone, video storage limit, retries (`UPLOAD_WORKERS`, `MAX_UPLOAD_KBPS`, `TRANSFER_WINDOW`, `TRANSFER_TIMEZONE`, `VIDEO_USAGE_LIMIT_GB`, `AMAZON_MAX_RETRIES`) |
 | Amazon | Amazon site, full Amazon read interval, browser identification (`AP_TLD`, `AMAZON_FULL_RESCAN_DAYS`, `AP_USER_AGENT`) |

@@ -134,15 +134,14 @@ class TestRepair(RepairCase):
         self.assertEqual(self.state()["synced"]["Trip/a.jpg"], gone)
         self.assertEqual(self.conflicts(), [])
 
-    def test_ask_mode_gone_conflict_becomes_reupload(self):
+    def test_two_way_ask_reuploads_gone_and_asks_trash(self):
         env = {"FOLDER_ALBUMS": "top", "TWO_WAY_SYNC": "true", "TWO_WAY_CONFLICTS": "ask",
                "AMAZON_FULL_RESCAN_DAYS": "0"}  # purged photos only show up in full reads
         self.run_sync(**env)
         self.purge("Trip/a.jpg")
         self.trash("Trip/b.jpg")
         self.run_sync(**env)
-        self.assertEqual(sorted(c["rel"] for c in self.conflicts()), ["Trip/a.jpg", "Trip/b.jpg"])
-        self.run_sync(**env, FORCE_REPAIR="true")
+        # gone for good: uploaded again at once; in the trash: asked
         self.assertEqual([c["rel"] for c in self.conflicts()], ["Trip/b.jpg"])
         self.assertEqual(self.backend.nodes[self.state()["synced"]["Trip/a.jpg"]]["status"], "AVAILABLE")
 

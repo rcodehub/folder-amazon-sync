@@ -63,9 +63,10 @@ class TestRepairEndpoint(DashboardCase):
         self.assertIn(b'id="btn-repair"', page)
         self.assertIn(b"Re-upload missing", page)
 
-    def test_setting_is_on_the_settings_tab(self):
+    def test_rule_is_on_the_settings_tab(self):
         cookie = self.login()
         data = json.loads(self.request("GET", "/api/settings", cookie)[2])
         fields = {f["key"]: f for sec in data["sections"] for f in sec["fields"]}
-        self.assertEqual((fields["REUPLOAD_MISSING"]["type"], fields["REUPLOAD_MISSING"]["default"]), ("bool", "false"))
-        self.assertIn("REUPLOAD_MISSING", folder_sync.SETTING_KEYS)
+        self.assertEqual(fields["BACKUP_AMAZON_DELETE"]["default"], "ask")
+        self.assertEqual([o[0] for o in fields["BACKUP_AMAZON_DELETE"]["options"]], ["ask", "reupload", "leave"])
+        self.assertIn("BACKUP_AMAZON_DELETE", folder_sync.SETTING_KEYS)

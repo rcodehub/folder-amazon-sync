@@ -1,4 +1,4 @@
-"""Two-way sync conflicts: photos deleted on only one side (TWO_WAY_CONFLICTS=ask)."""
+"""Conflicts: photos deleted on only one side ("Ask me"; legacy variables map to the per-mode rules)."""
 
 import json
 import os
@@ -123,9 +123,12 @@ class TestDetection(ConflictCase):
         self.assertTrue((self.src / "a.jpg").is_file())
         self.assertIn("Conflict: a.jpg was deleted on Amazon", self.output)
 
-    def test_deleted_on_amazon_gone(self):
+    def test_deleted_on_amazon_gone_is_uploaded_again(self):
+        # "Ask me" only asks about photos in the Amazon trash; gone for good means upload again
         self.deleted_on_amazon(gone=True)
-        self.assertEqual(self.conflicts()[0]["amazon_status"], "GONE")
+        self.assertEqual(self.conflicts(), [])
+        self.assertEqual(len(self.backend.uploads()), 1)
+        self.assertEqual(self.backend.nodes[self.state()["synced"]["a.jpg"]]["status"], "AVAILABLE")
 
     def test_deleted_on_amazon_mirror_mode(self):
         self.put("a.jpg", DATA)
@@ -199,10 +202,10 @@ class TestDetection(ConflictCase):
         self.sync()
         for node in self.state()["synced"].values():
             self.backend.nodes[node]["status"] = "TRASH"
-        with patch("folder_sync.CONFLICT_CONFIRM_CAP", 1):
+        with patch("folder_sync.REPAIR_CONFIRM_CAP", 1):
             self.sync()
         self.assertEqual(len(self.conflicts()), 1)
-        self.assertIn("more than 1 Amazon lookups", self.output)
+        self.assertIn("more than 1 lookups needed", self.output)
         self.sync()
         self.assertEqual(len(self.conflicts()), 3)
 
@@ -215,23 +218,16 @@ class TestDetection(ConflictCase):
         self.assertEqual(self.conflicts(), [])
         self.assertIn("skipped", self.output)
 
-    def test_gone_nodes_in_album_updates_become_conflicts(self):
-        self.put("a.jpg", DATA)
-        self.put("gone.jpg", b"x")
-        self.sync()
+    def test_gone_nodes_in_album_updates(self):
         state = folder_sync._empty_state()
         state["synced"] = {"a.jpg": "n1", "gone.jpg": "n2", "x#replaced-1": "n3"}
-        state["files"] = {"a.jpg": {"size": 3, "mtime_ns": 1, "md5": "m"}}
-        (self.src / "gone.jpg").unlink()
-        with patch("folder_sync.CONFLICTS_ASK", True), patch("folder_sync.STATE_DIR", self.state_dir), \
-                patch("folder_sync.SOURCE_DIR", self.src):
-            folder_sync._forget_gone_nodes(state, {"n1", "n2", "n3"})
-        self.assertEqual([c["kind"] + c["rel"] + c["amazon_status"] for c in state["conflicts"].values()],
-                         ["deleted_on_amazona.jpgGONE"])
-        self.assertEqual(state["synced"], {"a.jpg": "n1"})
-        with patch("folder_sync.CONFLICTS_ASK", False):
-            folder_sync._forget_gone_nodes(state, {"n1"})
-        self.assertEqual(state["synced"], {})
+        with patch("folder_sync.AMAZON_RULE", "leave"), patch("folder_sync.REPAIR_FORCED", False):
+            kept = folder_sync._forget_gone_nodes(state, {"n1"})
+        self.assertEqual((kept, state["synced"]["a.jpg"]), ({"n1"}, "n1"))  # left as it is
+        with patch("folder_sync.AMAZON_RULE", "ask"):
+            kept = folder_sync._forget_gone_nodes(state, {"n1", "n2", "n3"})
+        self.assertEqual((kept, state["synced"], state["conflicts"]), (set(), {}, {}))  # uploaded again
+        self.assertTrue({"n1", "n2", "n3"} <= set(state["remote_known"]))
 
 
 class TestSelfResolving(ConflictCase):

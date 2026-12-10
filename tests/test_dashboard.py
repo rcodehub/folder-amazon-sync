@@ -402,7 +402,7 @@ class TestStatusAndSecrets(DashboardCase):
         self.assertTrue(data["upload_window"]["configured"])
         self.assertEqual(data["recent_errors"][0]["level"], "error")
         settings = {s["name"]: s["value"] for s in data["settings"]}
-        self.assertEqual(settings["SYNC_MODE"], "accumulate")
+        self.assertEqual((settings["TWO_WAY_SYNC"], settings["BACKUP_LOCAL_DELETE"]), ("false", "keep"))
         self.assertEqual(settings["SOURCE_DIR"], "/photos")
         self.assertEqual(settings["HEALTHCHECK_URL"], "set")
         # the next scheduled run moved to one interval after this run
