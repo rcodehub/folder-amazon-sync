@@ -104,7 +104,8 @@ class AmazonBackend:
         self.signed_requests = []  # (url, headers) of every signed-URL request
         self.redirect_to = None  # override the Location of contentRedirection
         self.serve_inline = False
-        self.extra_hops = []  # further redirects of the download link, e.g. "https://cdn.fake{path}"  # answer contentRedirection with the content itself (200)
+        self.extra_hops = []
+        self.no_changes_filter = False  # answer "modifiedDate:" filters with HTTP 400  # further redirects of the download link, e.g. "https://cdn.fake{path}"  # answer contentRedirection with the content itself (200)
         self.corrupt = set()  # node ids whose served content is altered
 
     def __call__(self, req, timeout=None):
@@ -204,7 +205,7 @@ class AmazonBackend:
         node_id = f"node{self._n}"
         self.nodes[node_id] = {"id": node_id, "name": meta["name"], "kind": "FILE", "status": "AVAILABLE",
                                "parents": meta["parents"],
-                               "createdDate": self.next_date(),
+                               "createdDate": self.next_date(), "modifiedDate": self.now_stamp(),
                                "contentProperties": {"md5": hashlib.md5(content).hexdigest(),
                                                      "size": len(content),
                                                      "contentType": mimetypes.guess_type(meta["name"])[0]
@@ -214,6 +215,21 @@ class AmazonBackend:
 
     def next_date(self):
         return "2026-12-01T00:00:00.000Z"
+
+    _last_stamp = None
+
+    def now_stamp(self):
+        """modifiedDate: the real current time in milliseconds, as Amazon stamps changes
+        (strictly increasing, so two changes in the same millisecond still differ)."""
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc).replace(microsecond=datetime.now(timezone.utc).microsecond // 1000 * 1000)
+        if self._last_stamp is not None and now <= self._last_stamp:
+            now = self._last_stamp + timedelta(milliseconds=1)
+        self._last_stamp = now
+        return now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}Z"
+
+    def touch(self, node_id, stamp=None):
+        self.nodes[node_id]["modifiedDate"] = stamp or self.now_stamp()
 
     def add_remote(self, name, data, *, parent="root", albums=(), created="2025-06-01T12:00:00.000Z",
                    content_date="2025-05-20T08:30:00.000Z", content_type=None, node_id=None, **extra):
@@ -225,15 +241,18 @@ class AmazonBackend:
         if content_date:
             props["contentDate"] = content_date
         self.nodes[node_id] = {"id": node_id, "name": name, "kind": "FILE", "status": "AVAILABLE",
-                               "parents": [parent], "createdDate": created, "contentProperties": props, **extra}
+                               "parents": [parent], "createdDate": created, "modifiedDate": self.now_stamp(),
+                               "contentProperties": props, **extra}
         self.content[node_id] = data
         for album in albums:
             self.album_children[album].add(node_id)
+            self.touch(album)
         return node_id
 
     def add_album(self, name):
         album_id = f"album{len(self.album_children) + 1}"
-        self.nodes[album_id] = {"id": album_id, "name": name, "kind": "VISUAL_COLLECTION", "status": "AVAILABLE"}
+        self.nodes[album_id] = {"id": album_id, "name": name, "kind": "VISUAL_COLLECTION", "status": "AVAILABLE",
+                                "modifiedDate": self.now_stamp()}
         self.album_children[album_id] = set()
         return album_id
 
@@ -297,7 +316,7 @@ class AmazonBackend:
             else:
                 assert body["kind"] == "VISUAL_COLLECTION"
                 node = {"id": f"album{len(self.album_children) + 1}", "name": body["name"],
-                        "kind": "VISUAL_COLLECTION", "status": "AVAILABLE"}
+                        "kind": "VISUAL_COLLECTION", "status": "AVAILABLE", "modifiedDate": self.now_stamp()}
                 self.album_children[node["id"]] = set()
             self.nodes[node["id"]] = node
             return FakeResponse(node)
@@ -307,6 +326,7 @@ class AmazonBackend:
                 children.update(body["value"])
             else:
                 children.difference_update(body["value"])
+            self.touch(path.split("/")[1])
             if self.gzip_children:
                 raw = gzip.compress(json.dumps({"op": body["op"]}).encode())
                 return FakeResponse(raw, {"Content-Length": str(len(raw)), "Content-Encoding": "gzip"})
@@ -322,6 +342,7 @@ class AmazonBackend:
             for n in body["value"]:
                 if n in self.nodes:
                     self.nodes[n]["status"] = "TRASH"
+                    self.touch(n)
             return FakeResponse({})
         if method == "PATCH" and path.startswith("nodes/"):
             node = self.nodes.get(path.split("/")[1])
@@ -329,12 +350,15 @@ class AmazonBackend:
                 raise HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
             if "name" in body:
                 node["name"] = body["name"]
+                node["modifiedDate"] = self.now_stamp()
             return FakeResponse(node)
         raise AssertionError(f"unexpected Amazon call {method} {path}")
 
     def query(self, filters):
         if filters == "isRoot:true":
             return [self.nodes["root"]]
+        if "modifiedDate:" in filters and self.no_changes_filter:
+            raise HTTPError("u", 400, "bad filter", {}, io.BytesIO(b'{"message":"invalid filter"}'))
         if "createdDate:" in filters or "contentType:" in filters or filters.endswith("status:AVAILABLE"):
             return self.generic_query(filters)
         if filters == "kind:VISUAL_COLLECTION":
@@ -354,9 +378,9 @@ class AmazonBackend:
         found = list(self.nodes.values())
         for clause in filters.split(" AND "):
             key, _, value = clause.partition(":")
-            if key == "createdDate":
+            if key in ("createdDate", "modifiedDate"):
                 lo, hi = re.fullmatch(r"\[(\S+) TO (\S+)\]", value).groups()
-                found = [n for n in found if lo <= n.get("createdDate", "") <= hi]
+                found = [n for n in found if lo <= (n.get(key) or n.get("createdDate", "")) <= hi]
                 continue
             value = re.fullmatch(r"\((.*)\*\)", value).group(1) if value.endswith("*)") else value
             if key == "kind":

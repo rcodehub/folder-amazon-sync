@@ -64,7 +64,10 @@ EXIT_MEANINGS = {
     1: ("error", "Finished with errors (config, unreadable folder, or failed uploads). See the log."),
     2: ("blocked", "Synced, but some deletions were held back (see below)."),
     3: ("auth", 'Amazon sign-in missing or no longer accepted. Use "Sign in to Amazon".'),
+    4: ("stopped", "Stopped on the dashboard. Everything done so far is kept; the next run carries on."),
 }
+# a stopped sync finishes at its next safe point; after this long it is ended forcibly
+STOP_RUN_GRACE = 300
 
 # Variables whose values must never leave this process (checked in every response).
 SECRET_VARS = ("HEALTHCHECK_URL", "DASHBOARD_PASSWORD", "WEBHOOK_SECRET")
@@ -247,6 +250,10 @@ SETTINGS_SCHEMA = (
     _s("AP_TLD", "amazon", "Amazon site", "choice", "com",
        "The Amazon site your account belongs to. To change it, sign out of Amazon first, then sign in again.",
        options=[list(c) for c in TLD_CHOICES]),
+    _s("AMAZON_FULL_RESCAN_DAYS", "amazon", "Read the whole Amazon library every (days)", "int", "7",
+       "Two-way sync remembers what is on Amazon and asks only for what changed since the last run. Every "
+       "this many days it reads everything again, which also catches photos deleted for good on Amazon. "
+       "0 = read everything on every run.", min=0, max=365),
     _s("AP_USER_AGENT", "amazon", "Browser identification (User-Agent)", "text", "",
        "Leave empty unless asked to change it.", max=400),
     # Integrations
@@ -797,6 +804,42 @@ class Scheduler:
                 self.next_run = max(self.clock(), self.scheduled_from + self.interval)
                 self.cond.notify_all()
 
+    def control(self, action, grace=STOP_RUN_GRACE):
+        """Pause, resume or stop the running sync. Returns "ok", "cancelled" (a queued run was
+        dropped) or "idle". The sync acts on it at its next safe point (see folder_sync.checkpoint)."""
+        with self.cond:
+            proc, current = self.proc, self.current
+            if current is None or proc is None or proc.poll() is not None:
+                if action == "stop" and self.pending is not None:
+                    self.pending = None
+                    self.cond.notify_all()
+                    return "cancelled"
+                return "idle"
+            if current.get("stopping"):
+                return "ok"
+            if action == "pause":
+                proc.send_signal(signal.SIGUSR1)
+                current["paused"] = True
+            elif action == "resume":
+                proc.send_signal(signal.SIGUSR2)
+                current["paused"] = False
+            elif action == "stop":
+                proc.terminate()
+                current["stopping"], current["paused"] = True, False
+                threading.Thread(target=self._kill_later, args=(proc, grace), daemon=True).start()
+            else:
+                raise ValueError(action)
+        print(f"dashboard: {action} requested for the running sync", flush=True)
+        return "ok"
+
+    @staticmethod
+    def _kill_later(proc, grace):
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            print("dashboard: the sync did not stop in time; ending it", flush=True)
+            proc.kill()
+
     def stop(self, grace=STOP_GRACE):
         """Stop scheduling and terminate a running sync (SIGTERM, then SIGKILL)."""
         with self.cond:
@@ -824,6 +867,27 @@ class Scheduler:
 
 
 # Reading the sync's files
+
+
+INDEX_INFO_FILE = "amazon_index_info.json"
+RESCAN_FLAG = "amazon_rescan"
+
+
+def read_index_info(state_dir):
+    """The sync's summary of its Amazon library index (small file), or None."""
+    try:
+        data = json.loads((Path(state_dir) / INDEX_INFO_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    info = None
+    if isinstance(data, dict):
+        info = {k: data.get(k) for k in ("items", "albums", "full_at", "updated_at", "last_mode", "incremental")
+                if isinstance(data.get(k), (int, str, bool)) and not (k in ("items", "albums")
+                                                                      and isinstance(data.get(k), bool))}
+    rescan = (Path(state_dir) / RESCAN_FLAG).exists()
+    if info is None and not rescan:
+        return None
+    return {**(info or {}), "rescan_requested": rescan}
 
 
 def read_status_file(state_dir):
@@ -1421,9 +1485,14 @@ class Dashboard:
                 "dry_run": current["dry_run"], "download_only": bool(current.get("download_only")),
                 "resolve_only": bool(current.get("resolve_only")),
                 "phase": phase, "progress": _clean_progress(progress),
+                # asked for on the dashboard / reached by the sync at a safe point
+                "pause_requested": bool(current.get("paused")),
+                "paused": bool(current.get("paused")) and bool(file_status.get("paused")),
+                "stopping": bool(current.get("stopping")),
             },
             "last_run": last_run,
             "conflicts_open": len(read_conflicts(self.config.state_dir)[0]),
+            "amazon_index": read_index_info(self.config.state_dir),
             "next_run_at": _iso(snap["next_run"]),
             "pending": None if not pending else {
                 "trigger": pending["reason"], "dry_run": pending["dry_run"],
@@ -1525,10 +1594,16 @@ def _ts(iso_value):
 def _clean_progress(progress):
     if not isinstance(progress, dict):
         return None
-    clean = {k: progress[k] for k in ("done", "total", "uploaded", "downloaded", "skipped", "errors")
-             if isinstance(progress.get(k), int)}
-    if progress.get("kind") in ("upload", "download"):
+    clean = {k: progress[k] for k in ("done", "total", "uploaded", "downloaded", "skipped", "errors",
+                                      "folders", "files")
+             if isinstance(progress.get(k), int) and not isinstance(progress.get(k), bool)}
+    if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking"):
         clean["kind"] = progress["kind"]
+    for key in ("what", "current"):
+        if isinstance(progress.get(key), str):
+            clean[key] = progress[key][:300]
+    if progress.get("finished") is True:
+        clean["finished"] = True
     return clean
 
 
@@ -1754,7 +1829,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/logout") or path.startswith("/api/amazon-login/"):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/amazon-rescan", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -1836,6 +1911,32 @@ class Handler(BaseHTTPRequestHandler):
             body["applied"] = "now" if result == "queued" else "next run"
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, body)
+        if path == "/api/amazon-rescan":
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            flag = self.app.config.state_dir / RESCAN_FLAG
+            try:
+                flag.write_text("asked for on the dashboard\n", encoding="utf-8")
+            except OSError as e:
+                return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"could not save ({e.strerror})")
+            self._log(HTTPStatus.OK)
+            return self._json(HTTPStatus.OK, {"status": "requested"})
+        if path in ("/api/run/pause", "/api/run/resume", "/api/run/stop"):
+            identity = self._require_auth()
+            if identity is None:
+                return
+            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
+                self._log(HTTPStatus.FORBIDDEN)
+                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            result = self.app.scheduler.control(path.rsplit("/", 1)[1])
+            self._log(HTTPStatus.OK if result != "idle" else HTTPStatus.CONFLICT)
+            if result == "idle":
+                return self._json(HTTPStatus.CONFLICT, {"status": "idle", "error": "nothing is running"})
+            return self._json(HTTPStatus.OK, {"status": result})
         if path == "/api/download":
             identity = self._require_auth()
             if identity is None:

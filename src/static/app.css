@@ -419,3 +419,7 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
   .conflict-row { grid-template-columns: auto minmax(0, 1fr); }
   .conflict-choice { grid-column: 1 / -1; }
 }
+
+/* Pause / stop under the progress bar */
+.run-controls { align-items: center; }
+.run-controls #control-note { margin-left: calc(var(--ui-spacing) * 1); }

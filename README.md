@@ -70,6 +70,10 @@ With two-way sync there is no master, so when a photo is deleted in your folder 
 
 Saving applies the decisions straight away (or with the next run if one is busy). A conflict also clears itself if the photo comes back on the side where it was missing. Prefer the old rules? Set **When a photo is deleted on only one side** to **The folder wins**: local deletions then follow "When you delete files locally", and photos deleted on Amazon are uploaded again.
 
+### The Amazon library index
+
+Two-way sync, Download from Amazon and the conflict check need the list of everything in your Amazon Photos library. The first run reads all of it and remembers it in `/data/amazon_index.json`; later runs ask Amazon only for what changed since the last read, and album contents are read again only when the album changed. Once every **Read the whole Amazon library every (days)** (`AMAZON_FULL_RESCAN_DAYS`, default 7; 0 reads everything every run) the whole library is read again, because a photo deleted from the Amazon trash for good does not show up as a change. **Read everything on the next run** on the Settings tab forces that, and the same place shows how much is remembered and when it was last read. If Amazon refuses the "what changed" question, the run reads everything instead and keeps doing so.
+
 ## Deleting from Amazon
 
 With the default **When you delete files locally: Keep them on Amazon** (`SYNC_MODE=accumulate`), **nothing is deleted from Amazon**. With **Move them to the Amazon trash** (`SYNC_MODE=mirror`), files you delete locally go to the **Amazon Photos trash** (restorable for a while), and the old version of a changed file goes there too. Because an unmounted share looks like "everything was deleted", mirror mode has safety limits:
@@ -91,6 +95,7 @@ On port 8080: running version, current and last run, held-back deletions, Amazon
 
 - **Dashboard password:** set, change or remove it at the top of the Settings tab. Without a password the dashboard is **open**: anyone who can reach the port can change settings, start syncs and sign in to Amazon, and a warning banner says so. Changing or removing it asks for the current password and signs out every other browser. It is stored only as a salted hash in `/data/auth.json`. Forgot it? Delete `/data/auth.json` and restart the container: the dashboard is then open (or uses `DASHBOARD_PASSWORD`, if that is still set in the template).
 
+- **Progress, Pause and Stop:** while a run is busy the dashboard shows what it is doing: folders and files scanned so far and the folder it is in, the Amazon library read (done of total, with a bar), albums, uploads and downloads. **Pause** waits after the current step (an upload or download in flight finishes first) and **Resume** carries on. **Stop** ends the run at the next safe point; everything done so far is kept and the next run carries on from there. A run that does not stop within 5 minutes is ended forcibly. Stop also cancels a run that is only queued.
 - **Settings tab:** every setting, grouped and explained, with the setting's variable name beside it. Values are checked by the sync itself before they are saved. Changes apply from the next run; the schedule, webhook, health check and update check change at once.
 - **Appearance tab:** 11 colour themes (each in light and dark), the Classic, Console, Cockpit and Editorial styles, corners, spacing, font, shadows and page width. The look is saved for every browser; light or dark is per browser (also the ☾/☀ button in the header).
 
@@ -132,12 +137,12 @@ Then open `http://<host>:8080`, check the settings and sign in to Amazon. The va
 | Deleting from Amazon | Keep or trash local deletions, the three safety limits, trash or albums only, clean-up in keep mode (`SYNC_MODE`, `MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS`) |
 | Files | Skip RAW, largest file, patterns to skip, wait for new files (`SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS`) |
 | Speed and limits | Parallel uploads, speed limit, upload hours and time zone, video storage limit, retries (`UPLOAD_WORKERS`, `MAX_UPLOAD_KBPS`, `TRANSFER_WINDOW`, `TRANSFER_TIMEZONE`, `VIDEO_USAGE_LIMIT_GB`, `AMAZON_MAX_RETRIES`) |
-| Amazon | Amazon site, browser identification (`AP_TLD`, `AP_USER_AGENT`) |
+| Amazon | Amazon site, full Amazon read interval, browser identification (`AP_TLD`, `AMAZON_FULL_RESCAN_DAYS`, `AP_USER_AGENT`) |
 | Integrations | Webhook secret and delay, health check URL, update check, Prometheus metrics (`WEBHOOK_SECRET`, `WEBHOOK_DEBOUNCE_SECONDS`, `HEALTHCHECK_URL`, `VERSION_CHECK`, `METRICS`) |
 
 **Only as container variables** (rarely needed): `DASHBOARD=false` (no dashboard: plain timer loop, which uses `/data/settings.json` if it exists and the container variables otherwise), `DASHBOARD_PORT`, `RUN_ONCE`, `AP_CONTENT_URL`, `SOURCE_DIR`, `STATE_DIR`. Any variable can also be read from a file with `<NAME>_FILE`.
 
-**Exit codes:** 0 success · 1 errors (configuration, unreadable folder, failed uploads) · 2 deletions held back · 3 not signed in to Amazon.
+**Exit codes:** 0 success · 1 errors (configuration, unreadable folder, failed uploads) · 2 deletions held back · 3 not signed in to Amazon · 4 stopped on the dashboard.
 
 ## Limitations
 

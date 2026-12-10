@@ -57,6 +57,11 @@
       <ui-progress-track><ui-progress-indicator></ui-progress-indicator></ui-progress-track>
     </ui-progress>
     <p class="muted" id="progress-detail"></p>
+    <div class="card-actions run-controls">
+      <ui-button id="btn-pause"><button type="button">Pause</button></ui-button>
+      <ui-button id="btn-stop"><button type="button" data-variant="destructive">Stop</button></ui-button>
+      <span class="muted small" id="control-note" aria-live="polite"></span>
+    </div>
   </section>
 
   <section aria-labelledby="counts-title">
@@ -281,6 +286,15 @@
               </div>
             </ui-dialog-content>
           </ui-dialog>
+        </div>
+      </section>
+      <section class="panel password-panel" aria-labelledby="index-title">
+        <div>
+          <h3 id="index-title">Amazon library (two-way sync)</h3>
+          <p class="muted small" id="index-state">Not read yet. Two-way sync and Download from Amazon read your Amazon Photos library and remember it, so later runs only ask Amazon what changed.</p>
+        </div>
+        <div class="card-actions">
+          <ui-button id="btn-rescan"><button type="button">Read everything on the next run</button></ui-button>
         </div>
       </section>
       <form id="settings-form" class="settings-form" novalidate>

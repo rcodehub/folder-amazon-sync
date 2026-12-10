@@ -10,6 +10,25 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.8.0] - 2026-12-10
+
+### Added
+
+- **Progress for every long step.** The dashboard shows the folder scan (folders and files so
+  far and the folder it is in), the Amazon library read (done of total, with a bar), album
+  reads, the check of photos missing on one side, and uploads and downloads as before. A big
+  library no longer looks frozen.
+- **Pause, Resume and Stop** for every run (sync, dry run, download, conflict decisions).
+  Pause waits after the current step; Stop ends the run at the next safe point, keeps
+  everything done so far (exit code 4, "Stopped on the dashboard") and the next run carries on.
+  A run that has not stopped after 5 minutes is ended forcibly. Stop also cancels a queued run.
+- **Amazon library index.** The Amazon library is remembered in `/data/amazon_index.json`;
+  later runs ask Amazon only for what changed since the last read, and albums are read again
+  only when they changed. A full read happens every `AMAZON_FULL_RESCAN_DAYS` (new setting,
+  default 7, 0 = every run) or after **Read everything on the next run** on the Settings tab,
+  which also shows how much is remembered. If Amazon refuses the "what changed" query, runs
+  read everything as before.
+
 ## [0.7.1] - 2026-12-10
 
 ### Fixed

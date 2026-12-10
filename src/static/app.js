@@ -149,33 +149,14 @@ function render(s) {
 
   // live progress
   const run = s.current_run;
+  lastRun = run;
+  renderIndex(s.amazon_index);
+  lastStatusActions = Boolean(s.actions_enabled);
   $("progress-card").hidden = !run;
   if (run) {
     $("progress-title").textContent = run.download_only ? "Downloading from Amazon"
       : run.resolve_only ? "Applying conflict decisions" : "Sync running";
-    const p = run.progress;
-    const progress = $("progress");
-    if (p && p.total) {
-      progress.setAttribute("max", String(p.total));
-      progress.setAttribute("value", String(p.done));
-      if (p.kind === "download") {
-        $("progress-label").textContent = `Downloading ${num(p.done)} of ${num(p.total)} from Amazon`;
-        $("progress-detail").textContent =
-          `${num(p.downloaded)} downloaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
-      } else {
-        $("progress-label").textContent = `Uploading ${num(p.done)} of ${num(p.total)} new photos`;
-        $("progress-detail").textContent =
-          `${num(p.uploaded)} uploaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
-      }
-    } else if (run.phase === "downloading") {
-      progress.removeAttribute("value");
-      $("progress-label").textContent = "Looking for photos on Amazon that are not in the folder…";
-      $("progress-detail").textContent = "";
-    } else {
-      progress.removeAttribute("value");
-      $("progress-label").textContent = run.phase === "finishing" ? "Finishing…" : "Scanning the folder and checking Amazon…";
-      $("progress-detail").textContent = run.dry_run ? "Dry run: nothing is uploaded or deleted." : "";
-    }
+    renderProgress(run);
   }
 
   // last run
@@ -306,6 +287,128 @@ async function startSync(dryRun) {
   }
   refresh();
 }
+
+// what a running sync is doing right now, with a bar where the total is known
+function renderProgress(run) {
+  const p = run.progress || {};
+  const progress = $("progress");
+  const label = $("progress-label");
+  const detail = $("progress-detail");
+  const bar = (done, total) => {
+    progress.setAttribute("max", String(Math.max(total, 1)));
+    progress.setAttribute("value", String(Math.min(done, total)));
+  };
+  const indeterminate = () => progress.removeAttribute("value");
+  let text = "", more = "";
+  if (p.kind === "scan" && !p.finished) {
+    indeterminate();
+    text = `Scanning your folder: ${num(p.folders)} folder(s), ${num(p.files)} file(s) so far`;
+    more = p.current ? `Now in: ${p.current}` : "";
+  } else if (p.kind === "listing" && p.total) {
+    bar(p.done, p.total);
+    if (String(p.what || "").startsWith("changes")) {
+      text = `Reading what changed on Amazon Photos since the last run: ${num(p.done)} of ${num(p.total)}`;
+    } else {
+      text = `Reading your whole Amazon Photos library: ${num(p.done)} of ${num(p.total)}`;
+      more = "Large libraries take a while. It is remembered, so later runs only read what changed.";
+    }
+  } else if (p.kind === "albums" && p.total) {
+    bar(p.done, p.total);
+    text = `Reading your Amazon albums: ${num(p.done)} of ${num(p.total)}`;
+  } else if (p.kind === "checking") {
+    indeterminate();
+    text = `Checking photos that are missing on one side: ${num(p.done)} looked up`;
+  } else if (p.kind === "download" && p.total) {
+    bar(p.done, p.total);
+    text = `Downloading ${num(p.done)} of ${num(p.total)} from Amazon`;
+    more = `${num(p.downloaded)} downloaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
+  } else if (p.total) {
+    bar(p.done, p.total);
+    text = `Uploading ${num(p.done)} of ${num(p.total)} new photos`;
+    more = `${num(p.uploaded)} uploaded · ${num(p.skipped)} skipped · ${num(p.errors)} errors so far`;
+  } else if (run.phase === "downloading") {
+    indeterminate();
+    text = "Looking for photos on Amazon that are not in the folder…";
+  } else {
+    indeterminate();
+    text = run.phase === "finishing" ? "Finishing…" : run.phase === "scanning" ? "Scanning your folder…" : "Working…";
+  }
+  if (run.dry_run && !more) more = "Dry run: nothing is uploaded, downloaded or deleted.";
+  label.textContent = text;
+  detail.textContent = more;
+
+  // pause / resume / stop
+  const pauseBtn = $("btn-pause").querySelector("button");
+  const stopBtn = $("btn-stop").querySelector("button");
+  pauseBtn.textContent = run.pause_requested ? "Resume" : "Pause";
+  setDisabled($("btn-pause"), run.stopping || !lastStatusActions);
+  setDisabled($("btn-stop"), run.stopping || !lastStatusActions);
+  $("control-note").textContent = run.stopping ? "Stopping at the next safe point…"
+    : run.paused ? "Paused." : run.pause_requested ? "Pausing after the current step…" : "";
+  if (run.paused || run.stopping) label.textContent = `${run.stopping ? "Stopping" : "Paused"} · ${text}`;
+}
+
+let lastStatusActions = false;
+let lastRun = null;
+
+async function control(action) {
+  setDisabled($("btn-pause"), true);
+  setDisabled($("btn-stop"), true);
+  try {
+    const res = await fetch(`/api/run/${action}`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: "{}",
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const text = { pause: ["Pausing", "The run pauses after the current step."],
+                     resume: ["Resumed", "The run carries on."],
+                     stop: ["Stopping", "The run stops at the next safe point. Everything done so far is kept."] }[action];
+      notify(text[0], body.status === "cancelled" ? "The queued run was cancelled." : text[1], "success");
+    } else {
+      notify("Could not " + action, body.error || `HTTP ${res.status}`, "error");
+    }
+  } catch (e) {
+    notify("Could not " + action, "The dashboard server did not answer.", "error");
+  }
+  refresh();
+}
+
+$("btn-pause").querySelector("button").addEventListener("click", () => {
+  control(lastRun && lastRun.pause_requested ? "resume" : "pause");
+});
+$("btn-stop").querySelector("button").addEventListener("click", () => control("stop"));
+
+function renderIndex(info) {
+  const el = $("index-state");
+  if (!info || info.items === undefined) {
+    if (info && info.rescan_requested) el.textContent = "The whole library is read on the next run.";
+    return;
+  }
+  const when = (iso) => (iso ? fmtTime(iso) : "never");
+  const parts = [`${num(info.items)} photos and videos and ${num(info.albums || 0)} albums remembered.`,
+    `Last full read: ${when(info.full_at)}.`,
+    `Last update: ${when(info.updated_at)} (${info.last_mode === "changes" ? "only what changed" : "everything"}).`];
+  if (info.incremental === false) parts.push("Amazon did not answer \"what changed\" questions, so every run reads everything.");
+  if (info.rescan_requested) parts.push("The whole library is read again on the next run.");
+  el.textContent = parts.join(" ");
+}
+
+$("btn-rescan").querySelector("button").addEventListener("click", async () => {
+  setDisabled($("btn-rescan"), true);
+  try {
+    const res = await fetch("/api/amazon-rescan", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: "{}",
+    });
+    if (res.ok) notify("Full read requested", "The next run reads your whole Amazon library again.", "success");
+    else notify("Could not request it", `HTTP ${res.status}`, "error");
+  } catch (e) {
+    notify("Could not request it", "The dashboard server did not answer.", "error");
+  }
+  setDisabled($("btn-rescan"), false);
+  refresh();
+});
 
 async function startDownload() {
   for (const id of ["btn-sync", "btn-dry", "btn-download"]) setDisabled($(id), true);

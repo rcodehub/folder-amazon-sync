@@ -43,6 +43,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import stat
 import zlib
 import sys
@@ -141,6 +142,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_DELETE_BLOCKED = 2
 EXIT_AUTH = 3
+EXIT_STOPPED = 4  # the user stopped the run on the dashboard; what was done is kept
 
 UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -185,7 +187,8 @@ AP_PARENT_FOLDER: str = ""  # upload into this folder under the Amazon root inst
 MAX_UPLOAD_BYTES_PER_SEC: float = 0  # 0 = unlimited
 VIDEO_USAGE_LIMIT_BYTES: int = 0  # 0 = no video budget
 UPLOAD_WORKERS: int = 1
-ALLOW_EMPTY_FOLDER: bool = False  # allow deleting the last file(s): an empty folder is really empty
+ALLOW_EMPTY_FOLDER: bool = False
+AMAZON_FULL_RESCAN_DAYS: int = 7  # two-way sync: read the whole Amazon library again after this long  # allow deleting the last file(s): an empty folder is really empty
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
 DOWNLOAD_ONLY: bool = False  # FORCE_DOWNLOAD_ONLY (dashboard button): this run only downloads
 RESOLVE_ONLY: bool = False  # FORCE_RESOLVE_ONLY (dashboard): this run only applies conflict decisions
@@ -251,7 +254,7 @@ SETTING_KEYS = (
     "SKIP_RAW", "MAX_FILE_MB", "EXCLUDE_PATTERNS", "MIN_FILE_AGE_SECONDS",
     "UPLOAD_WORKERS", "MAX_UPLOAD_KBPS", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE", "VIDEO_USAGE_LIMIT_GB",
     "AMAZON_MAX_RETRIES",
-    "AP_TLD", "AP_USER_AGENT",
+    "AP_TLD", "AP_USER_AGENT", "AMAZON_FULL_RESCAN_DAYS",
     "WEBHOOK_SECRET", "WEBHOOK_DEBOUNCE_SECONDS", "HEALTHCHECK_URL", "METRICS", "VERSION_CHECK",
 )
 _SETTINGS: dict[str, str] | None = None
@@ -400,7 +403,7 @@ def _configure() -> None:
     global MAX_DELETE_FRACTION, MAX_DELETE_COUNT, MAX_FILE_BYTES, SYNC_TYPES
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
-    global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER
+    global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY, TWO_WAY_CONFLICTS, CONFLICTS_ASK
 
     _SECRETS.clear()
@@ -505,6 +508,9 @@ def _configure() -> None:
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
     ALLOW_EMPTY_FOLDER = _env_bool("ALLOW_EMPTY_FOLDER")
+    AMAZON_FULL_RESCAN_DAYS = _env_number("AMAZON_FULL_RESCAN_DAYS", 7, int)
+    if AMAZON_FULL_RESCAN_DAYS > 365:
+        raise ConfigError("AMAZON_FULL_RESCAN_DAYS must be between 0 and 365")
 
     SYNC_TYPES = {t.strip().upper() for t in _env("SYNC_TYPES", "IMAGE").split(",") if t.strip()}
     if not SYNC_TYPES or not SYNC_TYPES <= {"IMAGE", "VIDEO"}:
@@ -713,6 +719,7 @@ class _MultipartStream:
         return self._length
 
     def read(self, size: int = -1) -> bytes:
+        _stop_now()
         out = bytearray()
         while self._parts and (size < 0 or len(out) < size):
             part = self._parts[0]
@@ -854,6 +861,12 @@ def _dict_field(data: dict, key: str) -> dict:
 
 def load_state() -> dict:
     """Load the state file. Raises FatalError if unreadable or from a newer version."""
+    global _ACTIVE_STATE
+    _ACTIVE_STATE = _load_state()
+    return _ACTIVE_STATE
+
+
+def _load_state() -> dict:
     if not STATE_FILE.exists():
         return _empty_state()
     try:
@@ -918,6 +931,75 @@ def save_state(state: dict) -> None:
         raise
 
 
+# Pause / stop (sent by the dashboard as signals)
+#
+# SIGUSR1 pauses, SIGUSR2 resumes, SIGTERM stops. They only set flags; the run looks at
+# them at safe points (`checkpoint()`: between folders, files, Amazon pages, albums and
+# decisions), so a pause never cuts a file in half. A stop also aborts a transfer in
+# progress (its temp file is removed) and the run ends with everything done so far saved.
+
+
+class StopRequested(BaseException):
+    """The user stopped the run. BaseException so `except Exception` handlers let it pass."""
+
+
+_PAUSE = threading.Event()
+_STOP = threading.Event()
+_ACTIVE_STATE: dict | None = None  # the state being worked on, saved when the run is stopped
+
+
+def _on_pause(_sig, _frame) -> None:
+    _PAUSE.set()
+
+
+def _on_resume(_sig, _frame) -> None:
+    _PAUSE.clear()
+
+
+def _on_stop(_sig, _frame) -> None:
+    _STOP.set()
+    _PAUSE.clear()
+
+
+def install_control_signals() -> dict:
+    """Install the pause/resume/stop handlers; returns the previous ones (restore_signals)."""
+    _PAUSE.clear()
+    _STOP.clear()
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    previous = {}
+    for sig, handler in ((signal.SIGUSR1, _on_pause), (signal.SIGUSR2, _on_resume), (signal.SIGTERM, _on_stop)):
+        previous[sig] = signal.signal(sig, handler)
+    return previous
+
+
+def restore_signals(previous: dict) -> None:
+    for sig, handler in previous.items():
+        signal.signal(sig, handler)
+
+
+def checkpoint() -> None:
+    """A safe point: stop here if asked to, or wait here while paused."""
+    if _STOP.is_set():
+        raise StopRequested()
+    if not _PAUSE.is_set():
+        return
+    log.info("Paused (the dashboard's Resume button carries on)")
+    status_update(force=True, paused=True)
+    while _PAUSE.is_set() and not _STOP.is_set():
+        time.sleep(0.5)
+    status_update(force=True, paused=False)
+    if _STOP.is_set():
+        raise StopRequested()
+    log.info("Resumed")
+
+
+def _stop_now() -> None:
+    """Inside a transfer: only stopping is checked (pausing waits for the file to finish)."""
+    if _STOP.is_set():
+        raise StopRequested()
+
+
 # Amazon Drive API
 
 
@@ -972,15 +1054,31 @@ def ap_write(method: str, path: str, body: dict) -> dict:
     return json.loads(raw) if raw.strip() else {}
 
 
+# progress of a long Amazon listing (shown on the dashboard): set up by the caller that
+# knows the total, counted page by page in list_nodes
+_LISTING_PROGRESS: dict = {}
+
+
+def _listing_page(count: int) -> None:
+    p = _LISTING_PROGRESS
+    if not p:
+        return
+    p["done"] = min(p["total"], p["done"] + count) if p["total"] else p["done"] + count
+    status_update(phase="listing", progress={"kind": "listing", "what": p["what"], "done": p["done"],
+                                             "total": p["total"]})
+
+
 def list_nodes(filters: str) -> list[dict]:
     """GET /nodes with an Amazon filter expression, following offset pagination."""
     nodes: list[dict] = []
     offset = 0
     while offset < AMAZON_MAX_OFFSET:
         limit = min(AMAZON_PAGE_SIZE, AMAZON_MAX_OFFSET - offset)
+        checkpoint()
         page = ap_get("nodes", f"filters={quote(filters, safe='')}&limit={limit}&offset={offset}")
         data = page.get("data") or []
         nodes.extend(data)
+        _listing_page(len(data))
         offset += len(data)
         if not data or offset >= int(page.get("count") or 0):
             break
@@ -1118,6 +1216,7 @@ def album_members(album_id: str) -> list[dict]:
     offset = 0
     while offset < AMAZON_MAX_OFFSET:
         limit = min(AMAZON_PAGE_SIZE, AMAZON_MAX_OFFSET - offset)
+        checkpoint()
         page = ap_get(f"nodes/{quote(album_id, safe='')}/children", f"limit={limit}&offset={offset}")
         data = page.get("data") or []
         nodes.extend(data)
@@ -1828,10 +1927,16 @@ def scan_source() -> _Scan:
         scan.errors += 1
 
     root = str(SOURCE_DIR)
+    folders = 0
+    status_update(force=True, phase="scanning", progress={"kind": "scan", "folders": 0, "files": 0, "current": ""})
     for dirpath, dirnames, filenames in os.walk(root, onerror=on_error, followlinks=False):
+        checkpoint()
         dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d))
         rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
         rel_dir = "" if rel_dir == "." else rel_dir
+        folders += 1
+        status_update(phase="scanning", progress={"kind": "scan", "folders": folders, "files": len(scan.present),
+                                                  "current": rel_dir})
         for name in sorted(filenames):
             if name.startswith("."):
                 continue
@@ -1871,6 +1976,8 @@ def scan_source() -> _Scan:
                 scan.excluded[reason] = scan.excluded.get(reason, 0) + 1
     for key in scan.album_members:
         scan.album_complete[key] = scan.complete
+    status_update(force=True, progress={"kind": "scan", "folders": folders, "files": len(scan.present),
+                                        "current": "", "finished": True})
     return scan
 
 
@@ -2343,6 +2450,7 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
 
     if UPLOAD_WORKERS == 1:
         for index, job in enumerate(jobs):
+            checkpoint()
             progress(index)
             if not transfer_window_open():
                 totals["deferred"] += len(jobs) - index
@@ -2359,6 +2467,7 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
             finished = 0
             while True:
                 while not stop and len(running) < UPLOAD_WORKERS:
+                    checkpoint()
                     item = next(queue, None)
                     if item is None:
                         stop = True
@@ -2426,6 +2535,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
     if left and SYNC_MODE != "mirror":
         log.info(f"{len(left)} folder album(s) whose folder is gone are kept on Amazon (SYNC_MODE=accumulate)")
     for album_label, album_key_id in target_albums:
+        checkpoint()
         name = _mirror_album_name(album_label, album_key_id)
         entry = mirrors.get(album_key_id)
         if entry is not None:
@@ -2561,32 +2671,196 @@ _LISTING: dict = {}  # this run's listing of the AVAILABLE photos/videos on Amaz
 _listing_incomplete = False
 
 
+# The Amazon library index (STATE_DIR/amazon_index.json) remembers what the last listing
+# found, so later runs only ask Amazon for what changed since (modifiedDate), and read the
+# whole library again every AMAZON_FULL_RESCAN_DAYS days, when the dashboard asks for it
+# (STATE_DIR/amazon_rescan) or when the "changed since" question is not answered.
+INDEX_FILE_NAME = "amazon_index.json"
+INDEX_INFO_FILE_NAME = "amazon_index_info.json"  # small summary for the dashboard
+RESCAN_FLAG_NAME = "amazon_rescan"
+INDEX_VERSION = 1
+INDEX_SLACK = timedelta(minutes=10)  # overlap between "changed since" windows (clock differences)
+_NODE_FIELDS = ("id", "name", "kind", "status", "parents", "createdDate", "modifiedDate", "contentProperties",
+                "settings")
+
+
+def _slim_node(node: dict) -> dict:
+    slim = {k: node[k] for k in _NODE_FIELDS if k in node}
+    props = slim.get("contentProperties")
+    if isinstance(props, dict):
+        slim["contentProperties"] = {k: props[k] for k in ("md5", "size", "contentType", "contentDate") if k in props}
+    settings = slim.get("settings")
+    if isinstance(settings, dict):
+        slim["settings"] = {"hidden": settings.get("hidden")} if "hidden" in settings else {}
+    return slim
+
+
+def _index_paths() -> tuple[Path, Path, Path]:
+    return STATE_DIR / INDEX_FILE_NAME, STATE_DIR / INDEX_INFO_FILE_NAME, STATE_DIR / RESCAN_FLAG_NAME
+
+
+def load_index() -> dict | None:
+    path = _index_paths()[0]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        log.warning(f"The Amazon library index is unreadable ({e}); reading the whole library again")
+        return None
+    if not isinstance(data, dict) or data.get("version") != INDEX_VERSION or not isinstance(data.get("nodes"), dict):
+        return None
+    return data
+
+
+def save_index(index: dict) -> None:
+    path, info_path, _flag = _index_paths()
+    for target, payload in ((path, index), (info_path, {
+            "version": INDEX_VERSION, "items": len(index["nodes"]), "albums": len(index.get("albums") or {}),
+            "full_at": index.get("full_at"), "updated_at": index.get("updated_at"),
+            "last_mode": index.get("last_mode"), "incremental": index.get("incremental", True),
+            "full_rescan_days": AMAZON_FULL_RESCAN_DAYS})):
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=".index-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, separators=(",", ":"))
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except OSError as e:
+            if tmp:
+                Path(tmp).unlink(missing_ok=True)
+            log.warning(f"Could not save the Amazon library index ({e})")
+            return
+
+
+def _full_due(index: dict | None, types: str) -> str | None:
+    """Why the whole library has to be read this run, or None."""
+    flag = _index_paths()[2]
+    if flag.exists():
+        return "asked for on the dashboard"
+    if index is None:
+        return "first read"
+    if index.get("types") != types:
+        return "What to upload changed"
+    if AMAZON_FULL_RESCAN_DAYS == 0:
+        return "set to read everything every run"
+    if not index.get("incremental", True):
+        return "Amazon does not answer \"changed since\" questions"
+    try:
+        last_full = datetime.fromisoformat(index["full_at"])
+    except (KeyError, TypeError, ValueError):
+        return "first read"
+    if datetime.now(timezone.utc) - last_full >= timedelta(days=AMAZON_FULL_RESCAN_DAYS):
+        return f"{AMAZON_FULL_RESCAN_DAYS} day(s) since the last full read"
+    return None
+
+
 def get_listing() -> dict[str, dict]:
-    """Every AVAILABLE image (and video, with SYNC_TYPES) node on Amazon, listed once per run.
+    """Every AVAILABLE image (and video, with SYNC_TYPES) node on Amazon, once per run, using
+    the library index where possible (see above).
 
     Raises what the first attempt raised (an Amazon login problem is never cached).
     """
-    global _listing_incomplete
     if "error" in _LISTING:
         raise _LISTING["error"]
     if "nodes" in _LISTING:
         return _LISTING["nodes"]
+    types = ",".join(sorted(SYNC_TYPES))
+    index = load_index()
+    reason = _full_due(index, types)
+    started = datetime.now(timezone.utc)
+    if reason is None:
+        try:
+            nodes = _changed_listing(index, types)
+            index["updated_at"] = started.isoformat(timespec="seconds")
+            index["since"] = (started - INDEX_SLACK).isoformat(timespec="seconds")
+            index["last_mode"] = "changes"
+            save_index(index)
+            _LISTING["nodes"] = nodes
+            _LISTING["complete"] = True
+            return nodes
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:
+            log.warning(f"Amazon did not answer the \"changed since\" question ({e}); reading the whole library")
+            index["incremental"] = False if isinstance(e, AmazonError) and e.code == 400 else index.get("incremental", True)
+            reason = "the changes could not be read"
+    log.info(f"Reading the whole Amazon Photos library ({reason})")
+    nodes = _full_listing()
+    complete = _LISTING.get("complete", False)
+    albums = (index or {}).get("albums") if (index or {}).get("types") == types else None
+    new_index = {"version": INDEX_VERSION, "types": types, "nodes": {i: _slim_node(n) for i, n in nodes.items()},
+                 "albums": albums or {}, "full_at": started.isoformat(timespec="seconds") if complete else
+                 (index or {}).get("full_at"),
+                 "updated_at": started.isoformat(timespec="seconds"),
+                 "since": (started - INDEX_SLACK).isoformat(timespec="seconds"), "last_mode": "full",
+                 "incremental": (index or {}).get("incremental", True) if reason != "asked for on the dashboard"
+                 else True}
+    if reason == "asked for on the dashboard":
+        new_index["albums"] = {}  # re-read every album too
+    save_index(new_index)
+    if complete:
+        _index_paths()[2].unlink(missing_ok=True)
+    return nodes
+
+
+def _changed_listing(index: dict, types: str) -> dict[str, dict]:
+    """Bring the index up to date with what changed on Amazon since the last read."""
+    since = datetime.fromisoformat(index["since"])
+    stamp = f"modifiedDate:[{_created_stamp(since)} TO {_created_stamp(datetime.now(timezone.utc) + timedelta(days=2))}]"
+    filters = [f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND {stamp}"
+               for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")) if wanted in SYNC_TYPES]
+    total = sum(_node_count(f) for f in filters)
+    log.info(f"Amazon Photos library: {len(index['nodes'])} item(s) remembered; {total} changed since "
+             f"{since.isoformat(timespec='minutes')}")
+    _LISTING_PROGRESS.update({"what": "changes on Amazon Photos", "done": 0, "total": total})
+    status_update(force=True, phase="listing", progress={
+        "kind": "listing", "what": "changes on Amazon Photos", "done": 0, "total": total})
+    added = removed = 0
+    try:
+        for f in filters:
+            for node in list_nodes_windowed(f):
+                if not isinstance(node, dict) or not node.get("id"):
+                    continue
+                if node.get("status") == "AVAILABLE":
+                    added += node["id"] not in index["nodes"]
+                    index["nodes"][node["id"]] = _slim_node(node)
+                elif index["nodes"].pop(node["id"], None) is not None:
+                    removed += 1
+    finally:
+        _LISTING_PROGRESS.clear()
+    if added or removed:
+        log.info(f"Amazon Photos library: {added} new, {removed} removed since the last read")
+    return {i: dict(n) for i, n in index["nodes"].items()}
+
+
+def _full_listing() -> dict[str, dict]:
+    """Every AVAILABLE image (and video, with SYNC_TYPES) node on Amazon, read in full."""
+    global _listing_incomplete
     _listing_incomplete = False
     nodes: dict[str, dict] = {}
+    filters = [f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND status:(AVAILABLE*)"
+               for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")) if wanted in SYNC_TYPES]
     try:
-        for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")):
-            if wanted not in SYNC_TYPES:
-                continue
-            found = list_nodes_windowed(
-                f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND status:(AVAILABLE*)")
-            for node in found:
+        total = sum(_node_count(f) for f in filters)
+        log.info(f"Reading the Amazon Photos library: {total} item(s)")
+        _LISTING_PROGRESS.update({"what": "Amazon Photos library", "done": 0, "total": total})
+        status_update(force=True, phase="listing", progress={
+            "kind": "listing", "what": "Amazon Photos library", "done": 0, "total": total})
+        for f in filters:
+            for node in list_nodes_windowed(f):
                 if isinstance(node, dict) and node.get("id"):
                     nodes.setdefault(node["id"], node)
     except AmazonAuthError:
         raise
+    except StopRequested:
+        raise
     except Exception as e:
         _LISTING["error"] = e
         raise
+    finally:
+        _LISTING_PROGRESS.clear()
     _LISTING["nodes"] = nodes
     _LISTING["complete"] = not _listing_incomplete
     return nodes
@@ -2633,21 +2907,41 @@ def _album_folder_map(state: dict) -> dict[str, list[tuple[str, str, str | None]
     ours = {e["node_id"]: key for key, e in state["mirror_albums"].items()}
     skip = {state["album_node_id"]} if AP_ALBUM_NAME and state["album_node_id"] else set()
     mapping: dict[str, list[tuple[str, str, str | None]]] = {}
-    for album in list_nodes("kind:VISUAL_COLLECTION AND status:AVAILABLE"):
+    albums = list_nodes("kind:VISUAL_COLLECTION AND status:AVAILABLE")
+    # albums unchanged since the last run (same modifiedDate) come from the library index
+    index = load_index()
+    cache = index.setdefault("albums", {}) if index is not None else {}
+    fresh: dict[str, dict] = {}
+    reread = 0
+    for position, album in enumerate(albums):
+        checkpoint()
+        status_update(phase="listing", progress={"kind": "albums", "what": "albums", "done": position,
+                                                 "total": len(albums)})
         album_id = album.get("id")
         if not album_id or not _available(album, "VISUAL_COLLECTION") or album_id in skip:
             continue
-        try:
-            members = album_members(album_id)
-        except AmazonAuthError:
-            raise
-        except Exception as e:
-            log.warning(f"Could not list album '{album.get('name')}' ({e}); its photos are placed by Drive folder")
-            continue
-        for member in members:
-            if member.get("id"):
-                mapping.setdefault(member["id"], []).append((album_id, str(album.get("name") or ""),
-                                                             ours.get(album_id)))
+        modified = album.get("modifiedDate")
+        cached = cache.get(album_id)
+        if cached and modified and cached.get("modified") == modified:
+            member_ids = list(cached.get("members") or [])
+        else:
+            try:
+                member_ids = [m["id"] for m in album_members(album_id)
+                              if m.get("id") and (m.get("status") or "AVAILABLE") == "AVAILABLE"]
+            except AmazonAuthError:
+                raise
+            except Exception as e:
+                log.warning(f"Could not list album '{album.get('name')}' ({e}); its photos are placed by Drive folder")
+                continue
+            reread += 1
+        fresh[album_id] = {"name": str(album.get("name") or ""), "modified": modified, "members": member_ids}
+        for member_id in member_ids:
+            mapping.setdefault(member_id, []).append((album_id, str(album.get("name") or ""), ours.get(album_id)))
+    if index is not None:
+        index["albums"] = fresh
+        save_index(index)
+        if albums:
+            log.info(f"Amazon albums: {len(fresh)}, {reread} read again (the others had not changed)")
     return mapping
 
 
@@ -2966,6 +3260,7 @@ class _Downloader:
 
         try:
             for index, node in enumerate(todo):
+                checkpoint()
                 progress(index)
                 if not DRY_RUN and not transfer_window_open():
                     left = total - index
@@ -3082,6 +3377,7 @@ def _stream_response(resp, tmp: Path) -> tuple[int, str]:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o664)
     with os.fdopen(fd, "wb") as out:
         while chunk := resp.read(DOWNLOAD_CHUNK):
+            _stop_now()
             out.write(chunk)
             md5.update(chunk)
             size += len(chunk)
@@ -3211,7 +3507,10 @@ class _NodeStatus:
         if self.left <= 0:
             self.capped = True
             return None
+        checkpoint()
         self.left -= 1
+        status_update(phase="checking", progress={"kind": "checking", "what": "photos missing on one side",
+                                                  "done": CONFLICT_CONFIRM_CAP - self.left})
         try:
             node = get_node(node_id)
         except AmazonAuthError:
@@ -3468,6 +3767,7 @@ def apply_decisions(state: dict, scan: _Scan | None) -> tuple[int, int]:
     applied = failed = 0
     done: set[str] = set()
     for cid, action in sorted(decisions.items()):
+        checkpoint()
         c = state["conflicts"].get(cid)
         if c is None:
             log.warning(f"Conflict decision {cid} ignored: that conflict no longer exists")
@@ -3757,6 +4057,7 @@ def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
         return 0, 0, True
     removed = errors = 0
     for key in gone:
+        checkpoint()
         entry = mirrors[key]
         name, album_id = entry.get("name") or key, entry["node_id"]
         if entry.get("owned", True) is False:
@@ -3825,6 +4126,7 @@ def _is_trashed(node_id: str) -> bool:
 
 
 def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
+    checkpoint()
     """Remove assets' nodes from the album (and trash them). Returns (deleted, errors).
 
     Nodes adopted from an existing Amazon file are only removed from the album,
@@ -3948,12 +4250,21 @@ def main(argv: list[str] | tuple = ()) -> int:
         return EXIT_ERROR
 
     _setup_logging()
+    previous_signals = install_control_signals()
     _STATUS.clear()
-    status_update(force=True, state="running", phase="starting", pid=os.getpid(),
+    status_update(force=True, state="running", phase="starting", pid=os.getpid(), paused=False,
                   started_at=_now_iso(), dry_run=DRY_RUN, sync_mode=SYNC_MODE, app_version=__version__)
     code = EXIT_ERROR
     try:
         code = run()
+    except StopRequested:
+        if _ACTIVE_STATE is not None and not DRY_RUN:
+            try:
+                save_state(_ACTIVE_STATE)
+            except Exception as e:  # noqa: BLE001
+                log.error(f"Could not save the state after stopping: {e}")
+        log.warning("Stopped on the dashboard. Everything done so far is kept; the next run carries on.")
+        code = EXIT_STOPPED
     except NotSignedIn:
         log.error(f"{NOT_SIGNED_IN} Nothing was synced.")
         status_update(force=True, summary={"not_signed_in": True})
@@ -3974,9 +4285,10 @@ def main(argv: list[str] | tuple = ()) -> int:
         if code == EXIT_OK and not DRY_RUN:
             ping_healthcheck()
     finally:
-        status_update(force=True, state="finished", phase="done",
+        status_update(force=True, state="finished", phase="done", paused=False,
                       finished_at=_now_iso(), exit_code=code)
         _teardown_logging()
+        restore_signals(previous_signals)
     return code
 
 

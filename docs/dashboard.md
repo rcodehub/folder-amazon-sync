@@ -41,6 +41,10 @@ entrypoint.sh
 | POST | `/api/download` | login + CSRF | Start a one-off download from Amazon now (the "Download from Amazon" button; trigger `download button`). No body needed. `202 {"status":"queued"}`, `409` busy, `403` bad CSRF |
 | GET | `/api/conflicts` | login | Photos deleted on only one side (two-way sync): `{"conflicts":[…, "decision"], "updated_at", "two_way", "mode"}`, read from `STATE_DIR/conflicts.json` |
 | POST | `/api/conflicts` | login + CSRF | `{"decisions": {id: action \| null}}`: validated against `conflicts.json`, merged into `STATE_DIR/conflict_decisions.json` (0600), then a resolve-only run is queued (`FORCE_RESOLVE_ONLY=true`, trigger `conflict decisions`, does not move the schedule). `200 {"status":"saved","applied":"now"\|"next run"}`, `400` with per-id `errors` |
+| POST | `/api/run/pause` | login + CSRF | Pause the running sync (`SIGUSR1`; it waits at its next safe point). `200 {"status":"paused"}`, `409` nothing running |
+| POST | `/api/run/resume` | login + CSRF | Carry on (`SIGUSR2`). `200 {"status":"resumed"}`, `409` nothing running |
+| POST | `/api/run/stop` | login + CSRF | Stop the running sync (`SIGTERM`; it saves its state and exits with code 4 at the next safe point; killed after 5 minutes if it hasn't). With only a queued run it cancels that: `200 {"status":"cancelled"}`. `200 {"status":"stopping"}`, `409` idle |
+| POST | `/api/amazon-rescan` | login + CSRF | Creates `STATE_DIR/amazon_rescan`, so the next run reads the whole Amazon library again. `200 {"status":"requested"}` |
 | POST | `/api/password` | login + CSRF | Set, change or remove the dashboard password (see below) |
 | POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters |
 | GET | `/api/settings` | login | The Settings tab: `sections` (fields with label, help, type, limits), `values` (secrets only as `{"set": bool}`), `saved`, `ignored_variables`, `editable`, `running` |
@@ -62,7 +66,7 @@ records that it was removed on the dashboard (the variable is then ignored too).
 (`new`), changes, or removes it (`new: ""`); with a password set, `current` must be right
 (failures count toward the login lockout). Every session ends; the caller gets a new one.
 
-State-changing requests (`/api/sync`, `/api/download`, `/logout`) need the CSRF token from the page
+State-changing requests (`/api/sync`, `/api/download`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
 (`X-CSRF-Token` header or `csrf` form field, an HMAC of the session) and are refused when
 `Origin` or `Sec-Fetch-Site` says the request came from another site. Five failed
 logins or webhook tokens from one address within 5 minutes block that address for the
@@ -113,13 +117,19 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   "pid": 42,
   "started_at": "2026-12-07T20:14:30.000000+00:00",
   "finished_at": null,           // set when state is "finished"
-  "exit_code": null,             // 0 ok, 1 errors, 2 deletions held back, 3 not signed in / sign-in removed
+  "exit_code": null,             // 0 ok, 1 errors, 2 deletions held back, 3 not signed in / sign-in removed, 4 stopped
+  "paused": false,               // true while paused from the dashboard
   "app_version": "0.3.0",
   "dry_run": false,
   "sync_mode": "accumulate",
   "progress": {"done": 12, "total": 340, "uploaded": 11, "skipped": 0, "errors": 1},
   // while downloading: "phase": "downloading" and
   // "progress": {"kind": "download", "done": 5, "total": 40, "downloaded": 4, "skipped": 1, "errors": 0}
+  // other kinds, by phase:
+  //   "scanning": {"kind": "scan", "folders": 120, "files": 9400, "current": "2024/Trip", "finished": false}
+  //   "listing":  {"kind": "listing", "what": "Amazon Photos library" | "changes on Amazon Photos", "done": 4200, "total": 18750}
+  //               {"kind": "albums", "what": "albums", "done": 3, "total": 42}
+  //   "checking": {"kind": "checking", "what": "photos missing on one side", "done": 17}
   "summary": {                   // present once the run reached its end
     "uploaded": 39, "deleted": 2, "skipped": 1, "deferred": 3, "errors": 1,
     "downloaded": 0, "download_bytes": 0, "download_skipped": 0, "download_errors": 0,  // two-way sync
@@ -133,6 +143,20 @@ in dry-run mode. Progress updates are throttled to one write every 2 seconds.
   }
 }
 ```
+
+The sync reacts to signals from the dashboard: `SIGUSR1` pauses and `SIGUSR2` resumes at the
+next safe point (between pages of a listing, folders of the scan, uploads, downloads and
+decisions; a transfer in flight finishes first), and `SIGTERM` stops there, saving
+`state.json` and exiting with code 4.
+
+`STATE_DIR/amazon_index.json` (0600) is the sync's copy of the Amazon library: the nodes it
+needs, album members with each album's `modifiedDate`, when it was last read in full and
+last updated. Runs read only nodes whose `modifiedDate` is newer than the last update (minus
+10 minutes); a full read happens on the first run, after `AMAZON_FULL_RESCAN_DAYS`, when
+**What to upload** changes, when `STATE_DIR/amazon_rescan` exists, and every run once Amazon
+answered such a query with HTTP 400. `amazon_index_info.json` is the small summary the
+dashboard shows (`items`, `albums`, `full_at`, `updated_at`, `last_mode`, `incremental`); in
+`/api/status` it is `amazon_index`, plus `rescan_requested`.
 
 Fields can be missing: a run that stops early (album not found, Amazon sign-in expired)
 has no `summary`, and a run killed by `SIGKILL` stays `"running"`; the dashboard then
