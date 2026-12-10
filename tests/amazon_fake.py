@@ -87,6 +87,7 @@ class AmazonBackend:
         self.content = {}  # node id -> bytes
         self.album_children = {}  # album node id -> set(node ids)
         self.trashed = set()
+        self.trash_bodies = []
         self.calls = []  # (method, url, body)
         self.fail_next = []  # (predicate(method, url), status, headers)
         self.amazon_status = None  # every Amazon call fails with this code
@@ -202,6 +203,12 @@ class AmazonBackend:
             filters = unquote(parse_qs(parts.query)["filters"][0])
             found = self.query(filters)
             return FakeResponse({"count": len(found), "data": found})
+        if method == "GET" and path.startswith("nodes/") and path.endswith("/children"):
+            album = path.split("/")[1]
+            if album not in self.album_children:
+                raise HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
+            members = [self.nodes[n] for n in sorted(self.album_children[album]) if n in self.nodes]
+            return FakeResponse({"count": len(members), "data": members})
         if method == "GET" and path.startswith("nodes/"):
             node = self.nodes.get(path.split("/")[1])
             if not node:
@@ -230,6 +237,11 @@ class AmazonBackend:
             return FakeResponse({})
         if method == "PATCH" and path == "trash":
             assert body["op"] == "add"
+            self.trash_bodies.append(body)
+            for n in list(body["value"]):
+                if n in self.album_children and body.get("recurse") == "true":
+                    # pessimistic: a recursive trash of an album takes its photos with it
+                    self.trashed.update(self.album_children[n])
             self.trashed.update(body["value"])
             for n in body["value"]:
                 if n in self.nodes:

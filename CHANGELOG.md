@@ -10,6 +10,19 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.6.0] - 2026-12-09
+
+### Added
+
+- **Albums of deleted folders are removed in mirror mode.** With albums per subfolder on, when
+  a folder is gone its album is moved to the Amazon Photos trash too (a renamed folder: the
+  photos move to the new album and the old album goes). Only albums Folder-Amazon-Sync
+  created; an album that also holds photos added in Amazon Photos by hand is kept. The
+  album's remaining photos are taken out first and the album is trashed without recursion,
+  so this step never trashes a photo. Nothing happens in keep mode, in a dry run (it logs
+  what it would do), or while deletions are held back. More than 10 albums at once count
+  against `MAX_DELETE_COUNT` / `MAX_DELETE_FRACTION` like files.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

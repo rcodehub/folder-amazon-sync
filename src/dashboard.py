@@ -189,7 +189,8 @@ SETTINGS_SCHEMA = (
        max=200),
     # Deleting
     _s("SYNC_MODE", "delete", "When you delete files locally", "choice", "accumulate",
-       "Keep: nothing is ever deleted from Amazon. Mirror: deleted files go to the Amazon Photos trash.",
+       "Keep: nothing is ever deleted from Amazon. Mirror: deleted files go to the Amazon Photos trash, "
+       "and so does the album of a deleted folder.",
        options=[["accumulate", "Keep them on Amazon"], ["mirror", "Move them to the Amazon trash (mirror)"]]),
     _s("MAX_DELETE_COUNT", "delete", "Most deletions per run", "int", "50",
        "More than this in one run and nothing is deleted. Raise it for one run to delete a big folder.",

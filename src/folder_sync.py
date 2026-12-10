@@ -1059,6 +1059,34 @@ def album_children(album_id: str, op: str, node_ids: list[str]) -> None:
     ap_write("PATCH", f"nodes/{quote(album_id, safe='')}/children", {"op": op, "value": node_ids})
 
 
+def album_members(album_id: str) -> list[dict]:
+    """Every node in an album (GET nodes/{id}/children, following offset pagination)."""
+    nodes: list[dict] = []
+    offset = 0
+    while offset < AMAZON_MAX_OFFSET:
+        limit = min(AMAZON_PAGE_SIZE, AMAZON_MAX_OFFSET - offset)
+        page = ap_get(f"nodes/{quote(album_id, safe='')}/children", f"limit={limit}&offset={offset}")
+        data = page.get("data") or []
+        nodes.extend(data)
+        offset += len(data)
+        if not data or offset >= int(page.get("count") or 0):
+            break
+    else:
+        raise AmazonError(200, "album too large to list completely")
+    return nodes
+
+
+def trash_album(album_id: str) -> None:
+    """Move an (already emptied) album to the trash. recurse=false: never its photos."""
+    ap_write("PATCH", "trash", {
+        "recurse": "false",
+        "op": "add",
+        "filters": "",
+        "conflictResolution": "RENAME",
+        "value": [album_id],
+    })
+
+
 def trash_nodes(node_ids: list[str]) -> None:
     ap_write("PATCH", "trash", {
         "recurse": "true",
@@ -2339,8 +2367,8 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
     mirrors = state["mirror_albums"]
     current = {aid for _, aid in target_albums}
     left = [aid for aid in mirrors if aid not in current]
-    if left:
-        log.info(f"{len(left)} folder album(s) are not in this run's sources - left unchanged on Amazon")
+    if left and SYNC_MODE != "mirror":
+        log.info(f"{len(left)} folder album(s) whose folder is gone are kept on Amazon (SYNC_MODE=accumulate)")
     for album_label, album_key_id in target_albums:
         name = _mirror_album_name(album_label, album_key_id)
         entry = mirrors.get(album_key_id)
@@ -2501,6 +2529,7 @@ def run() -> int:
     save_state(state)
 
     delete_blocked = False
+    targets = []
     if FOLDER_ALBUMS != "off":
         targets = [(key, key) for key in sorted(scan.album_members)]
         mirror_errors, delete_blocked = sync_mirror_albums(state, targets, scan)
@@ -2547,16 +2576,25 @@ def run() -> int:
             errors += delete_errors
             synced = state["synced"]
 
+    albums_removed = 0
+    if (SYNC_MODE == "mirror" and FOLDER_ALBUMS != "off" and scan.complete
+            and not delete_blocked and not empty_folder_held):
+        albums_removed, album_errors, held = remove_gone_albums(state, {key for key, _ in targets})
+        errors += album_errors
+        delete_blocked = delete_blocked or held
+
     log_storage_usage()
     status_update(force=True, phase="finishing", summary={
         "uploaded": totals["uploaded"], "deleted": total_deleted, "skipped": totals["skipped"],
         "deferred": totals["deferred"], "errors": errors, "tracked": len(synced),
         "delete_blocked": delete_blocked, "source_complete": scan.complete,
         "delete_hints": DELETE_HINTS[:5],
-        "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0})
+        "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0,
+        "albums_removed": albums_removed})
     log.info(
         f"Done. Uploaded: {totals['uploaded']}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
         + (f"Moved: {moves}, " if moves else "")
+        + (f"Albums removed: {albums_removed}, " if albums_removed else "")
         + (f"Deferred: {totals['deferred']}, " if totals["deferred"] else "")
         + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")
     )
@@ -2565,6 +2603,78 @@ def run() -> int:
     if errors or not scan.complete:
         return EXIT_ERROR
     return EXIT_OK
+
+
+def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
+    """Mirror mode: remove the folder albums whose folder is gone. Returns (removed, errors, held).
+
+    Only albums this tool created. An album that holds photos added on Amazon by hand is
+    kept (only our photos leave it). Our remaining photos are taken out first and the empty
+    album is trashed without recursion, so no photo is ever trashed by this step.
+    """
+    mirrors = state["mirror_albums"]
+    gone = sorted(key for key in mirrors if key not in current_keys)
+    if not gone:
+        return 0, 0, False
+    # many albums vanishing at once (e.g. FOLDER_ALBUMS switched from top to full) is braked
+    # like file deletions; removing the last albums needs no extra setting (photos stay)
+    if len(gone) > MAX_DELETE_COUNT or (len(gone) > DELETE_FRACTION_MIN_COUNT
+                                        and len(gone) / len(mirrors) > MAX_DELETE_FRACTION):
+        hint = deletion_brake(len(gone), len(mirrors), "folder albums") or (
+            f"{len(gone)} folder albums would be removed (limits: MAX_DELETE_COUNT={MAX_DELETE_COUNT}, "
+            f"MAX_DELETE_FRACTION={MAX_DELETE_FRACTION:g}).")
+        _hold_back(hint)
+        return 0, 0, True
+    removed = errors = 0
+    for key in gone:
+        entry = mirrors[key]
+        name, album_id = entry.get("name") or key, entry["node_id"]
+        if not _available(get_node(album_id), "VISUAL_COLLECTION"):
+            log.info(f"Folder album '{name}' is already gone on Amazon")
+            if not DRY_RUN:
+                del mirrors[key]
+                save_state(state)
+            continue
+        try:
+            members = [m for m in album_members(album_id) if (m.get("status") or "AVAILABLE") == "AVAILABLE"]
+        except AmazonAuthError:
+            raise
+        except Exception as e:
+            log.warning(f"Folder album '{name}': its folder is gone, but its photos could not be listed "
+                        f"({e}); keeping it this run")
+            errors += 1
+            continue
+        ours = set(entry.get("members") or [])
+        member_ids = {m.get("id") for m in members if m.get("id")}
+        foreign = member_ids - ours
+        if foreign:
+            log.info(f"Folder album '{name}': its folder is gone, but it holds {len(foreign)} photo(s) added "
+                     "on Amazon, so the album is kept")
+            continue
+        if DRY_RUN:
+            log.info(f"[dry-run] Would remove folder album '{name}' (its folder is gone)")
+            continue
+        leftover = sorted(member_ids & ours)
+        if leftover:
+            done, gone_nodes, failed = _apply_in_batches(
+                lambda ids: album_children(album_id, "remove", ids), leftover, f"Empty album '{name}'")
+            if failed:
+                errors += len(failed)
+                log.error(f"Folder album '{name}': {len(failed)} photo(s) could not be taken out; keeping the album")
+                continue
+        try:
+            trash_album(album_id)
+        except AmazonAuthError:
+            raise
+        except Exception as e:
+            log.error(f"Folder album '{name}' could not be removed: {e}")
+            errors += 1
+            continue
+        del mirrors[key]
+        save_state(state)
+        removed += 1
+        log.info(f"Removed folder album '{name}' (its folder is gone; the album is in the Amazon trash)")
+    return removed, errors, False
 
 
 def _is_trashed(node_id: str) -> bool:

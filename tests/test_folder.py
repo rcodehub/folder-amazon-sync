@@ -281,15 +281,16 @@ class TestDeletionSafety(FolderTestCase):
 
     def test_last_photo_of_a_subfolder_is_deleted(self):
         # the folder still has other photos, so one deletion passes with the defaults,
-        # and its folder album is simply left alone
+        # and the subfolder's album goes too
         self.put("Trip/only.jpg")
         self.run_sync(SYNC_MODE="mirror", FOLDER_ALBUMS="top")
         node = self.state()["synced"]["Trip/only.jpg"]
+        album = self.state()["mirror_albums"]["Trip"]["node_id"]
         (self.src / "Trip" / "only.jpg").unlink()
         (self.src / "Trip").rmdir()
         code = self.run_sync(SYNC_MODE="mirror", FOLDER_ALBUMS="top")
         self.assertEqual(code, folder_sync.EXIT_OK, self.output)
-        self.assertEqual(self.backend.trashed, {node})
+        self.assertEqual(self.backend.trashed, {node, album})
 
     def test_deleting_a_whole_subfolder_names_the_setting(self):
         for i in range(30):
@@ -399,6 +400,87 @@ class TestFolderAlbums(FolderTestCase):
         self.assertEqual(self.run_sync(FOLDER_ALBUMS="full", SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
         self.assertNotIn(node, self.backend.album_children[self.album_names()["2024 / Beach"]])
         self.assertIn(node, self.backend.trashed)
+
+
+class TestGoneFolderAlbums(FolderTestCase):
+    """Mirror mode: a folder album goes when its folder is gone (photos never by this step)."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ("Keep/k1.jpg", "Keep/k2.jpg", "Trip/t1.jpg", "Trip/t2.jpg"):
+            self.put(name)
+
+    def sync(self, **env):
+        return self.run_sync(SYNC_MODE="mirror", FOLDER_ALBUMS="top", **env)
+
+    def album(self, key):
+        return self.state()["mirror_albums"][key]["node_id"]
+
+    def delete_trip(self):
+        for p in (self.src / "Trip").iterdir():
+            p.unlink()
+        (self.src / "Trip").rmdir()
+
+    def test_album_of_a_deleted_folder_is_removed(self):
+        self.sync()
+        album, keep = self.album("Trip"), self.album("Keep")
+        trip_nodes = {self.state()["synced"][f"Trip/t{i}.jpg"] for i in (1, 2)}
+        self.delete_trip()
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.trashed, trip_nodes | {album})
+        self.assertNotIn("Trip", self.state()["mirror_albums"])
+        self.assertIn(keep, self.state()["mirror_albums"]["Keep"]["node_id"])
+        self.assertIn("Removed folder album 'Trip'", self.output)
+        album_trash = [b for b in self.backend.trash_bodies if album in b["value"]]
+        self.assertEqual([b["recurse"] for b in album_trash], ["false"])
+
+    def test_album_with_photos_added_on_amazon_is_kept(self):
+        self.sync()
+        album = self.album("Trip")
+        self.backend.nodes["phone1"] = {"id": "phone1", "name": "IMG_1.jpg", "kind": "FILE", "status": "AVAILABLE",
+                                        "parents": ["root"]}
+        self.backend.album_children[album].add("phone1")
+        self.delete_trip()
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertNotIn(album, self.backend.trashed)
+        self.assertNotIn("phone1", self.backend.trashed)
+        self.assertIn("holds 1 photo(s) added on Amazon", self.output)
+
+    def test_renamed_folder_moves_photos_and_drops_the_old_album(self):
+        self.sync()
+        old = self.album("Trip")
+        (self.src / "Trip").rename(self.src / "Holiday")
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        new = self.album("Holiday")
+        self.assertIn(old, self.backend.trashed)
+        moved = {self.state()["synced"][f"Holiday/t{i}.jpg"] for i in (1, 2)}
+        self.assertEqual(self.backend.album_children[new], moved)
+        self.assertFalse(moved & self.backend.trashed)  # the photos themselves stay
+
+    def test_keep_mode_and_dry_run_leave_albums(self):
+        self.sync()
+        album = self.album("Trip")
+        self.delete_trip()
+        self.run_sync(FOLDER_ALBUMS="top")  # accumulate
+        self.assertNotIn(album, self.backend.trashed)
+        self.assertEqual(self.sync(DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
+        self.assertNotIn(album, self.backend.trashed)
+        self.assertIn("Would remove folder album 'Trip'", self.output)
+
+    def test_many_albums_at_once_are_braked(self):
+        for i in range(12):
+            self.put(f"F{i}/p.jpg")
+        self.sync()
+        for i in range(12):
+            (self.src / f"F{i}" / "p.jpg").unlink()
+            (self.src / f"F{i}").rmdir()
+        # files: 12 of 16 (75%) pass a 0.8 limit; albums: 12 of 14 (86%) do not
+        self.assertEqual(self.sync(MAX_DELETE_FRACTION="0.8"), folder_sync.EXIT_DELETE_BLOCKED, self.output)
+        self.assertIn("folder albums", self.output)
+        self.assertIn("set MAX_DELETE_FRACTION to 0.86 or more", self.output)
+        self.assertEqual(len(self.state()["mirror_albums"]), 14)
+        self.assertEqual(self.sync(MAX_DELETE_FRACTION="0.86"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(set(self.state()["mirror_albums"]), {"Keep", "Trip"})
 
 
 class TestLimits(FolderTestCase):

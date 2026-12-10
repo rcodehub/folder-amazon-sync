@@ -48,7 +48,7 @@ The device shows up in your Amazon account as "<first name>'s Audible for iPhone
 - File types: common photo formats (`.jpg`, `.png`, `.heic`, `.webp`, `.tif`, `.avif`, `.jxl` and more) plus about 30 camera RAW formats; videos (`.mp4`, `.mov`, `.mkv`, `.avi` and more) with `SYNC_TYPES=IMAGE,VIDEO`.
 - Never writes to the photos folder. State is kept in `/data/state.json`, the log in `/data/folder-sync.log`.
 
-**Albums:** `FOLDER_ALBUMS=top` makes one album per first-level subfolder (`2024/Beach/a.jpg` → `2024`), `full` one per folder path (`2024 / Beach`). Only albums Folder-Amazon-Sync created are changed. A renamed folder gets a new album; an emptied folder keeps its album. `AP_ALBUM_NAME` adds every upload to one extra album. Files are stored in the Amazon root, or in `AP_PARENT_FOLDER`.
+**Albums:** `FOLDER_ALBUMS=top` makes one album per first-level subfolder (`2024/Beach/a.jpg` → `2024`), `full` one per folder path (`2024 / Beach`). Only albums Folder-Amazon-Sync created are changed. When a folder is deleted or renamed in mirror mode, its album is removed from Amazon Photos too (it goes to the trash; a renamed folder gets a new album with the same photos). An album that also holds photos you added in Amazon Photos yourself is kept. In keep mode albums are never removed. `AP_ALBUM_NAME` adds every upload to one extra album. Files are stored in the Amazon root, or in `AP_PARENT_FOLDER`.
 
 ## Deleting from Amazon
 
@@ -58,6 +58,7 @@ With the default **When you delete files locally: Keep them on Amazon** (`SYNC_M
 |-------------|----------------------------------------|
 | Up to 10 photos, or the last photo of a subfolder (others remain elsewhere) | Nothing |
 | More than 10 photos, such as a whole subfolder | `MAX_DELETE_FRACTION` ≥ the share being deleted (default `0.2` = 20%), and `MAX_DELETE_COUNT` ≥ the number if over 50 |
+| A whole subfolder, with albums per subfolder on | As above for the photos; its **album** is removed as well. Removing more than 10 albums at once (for example after switching between top-level and full-path albums) also needs `MAX_DELETE_FRACTION` ≥ the share of albums |
 | Everything (the folder is empty, or every synced photo is gone) | `ALLOW_EMPTY_FOLDER=true`, and `MAX_DELETE_COUNT` ≥ the number if over 50 |
 
 You don't need to calculate this. When deletions are held back, the run still uploads, ends with exit code 2, and the dashboard shows **"Deletions were held back"** with the exact setting and value, for example *"set MAX_DELETE_FRACTION to 0.75 or more for one run"*. Change it on the Settings tab, run once (**Sync now**), then set it back. No restart is needed. A **Dry run now** first shows what would go.
