@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import io
+import mimetypes
 import json
 import os
 import re
@@ -83,7 +84,8 @@ class AmazonBackend:
         self.deregistered = []
         self.headers = []  # (url, headers) of every request
         self.exchanges = 0
-        self.nodes = {"root": {"id": "root", "kind": "FOLDER", "isRoot": True, "status": "AVAILABLE"}}
+        self.nodes = {"root": {"id": "root", "kind": "FOLDER", "isRoot": True, "status": "AVAILABLE",
+                               "ownerId": "owner-1"}}
         self.content = {}  # node id -> bytes
         self.album_children = {}  # album node id -> set(node ids)
         self.trashed = set()
@@ -97,6 +99,12 @@ class AmazonBackend:
                       "video": {"billable": {"bytes": 0}, "total": {"bytes": 0, "count": 0}},
                       "other": {"total": {"bytes": 0, "count": 0}}}
         self._n = 0
+        self.redirections = []  # (node id, query string) of every contentRedirection call
+        self.signed = {}  # signed URL -> node id (downloads)
+        self.signed_requests = []  # (url, headers) of every signed-URL request
+        self.redirect_to = None  # override the Location of contentRedirection
+        self.serve_inline = False  # answer contentRedirection with the content itself (200)
+        self.corrupt = set()  # node ids whose served content is altered
 
     def __call__(self, req, timeout=None):
         with self._lock:
@@ -166,6 +174,8 @@ class AmazonBackend:
                 raise HTTPError(url, status, "scripted", headers or {}, io.BytesIO(b"{}"))
         if self.amazon_status:
             raise HTTPError(url, self.amazon_status, "err", {}, io.BytesIO(b'{"message":"denied"}'))
+        if url.startswith("https://download.fake/"):
+            return self.signed_download(req, url)
         if url.startswith(CONTENT):
             return self.upload(req, data)
         if url.startswith(DRIVE):
@@ -186,10 +196,61 @@ class AmazonBackend:
         node_id = f"node{self._n}"
         self.nodes[node_id] = {"id": node_id, "name": meta["name"], "kind": "FILE", "status": "AVAILABLE",
                                "parents": meta["parents"],
+                               "createdDate": self.next_date(),
                                "contentProperties": {"md5": hashlib.md5(content).hexdigest(),
-                                                     "size": len(content)}}
+                                                     "size": len(content),
+                                                     "contentType": mimetypes.guess_type(meta["name"])[0]
+                                                     or "application/octet-stream"}}
         self.content[node_id] = content
         return FakeResponse({"id": node_id})
+
+    def next_date(self):
+        return "2026-12-01T00:00:00.000Z"
+
+    def add_remote(self, name, data, *, parent="root", albums=(), created="2025-06-01T12:00:00.000Z",
+                   content_date="2025-05-20T08:30:00.000Z", content_type=None, node_id=None, **extra):
+        """A photo that exists on Amazon only (e.g. uploaded from a phone). `albums` are album ids."""
+        self._n += 1
+        node_id = node_id or f"remote{self._n}"
+        props = {"md5": hashlib.md5(data).hexdigest(), "size": len(data),
+                 "contentType": content_type or mimetypes.guess_type(name)[0] or "application/octet-stream"}
+        if content_date:
+            props["contentDate"] = content_date
+        self.nodes[node_id] = {"id": node_id, "name": name, "kind": "FILE", "status": "AVAILABLE",
+                               "parents": [parent], "createdDate": created, "contentProperties": props, **extra}
+        self.content[node_id] = data
+        for album in albums:
+            self.album_children[album].add(node_id)
+        return node_id
+
+    def add_album(self, name):
+        album_id = f"album{len(self.album_children) + 1}"
+        self.nodes[album_id] = {"id": album_id, "name": name, "kind": "VISUAL_COLLECTION", "status": "AVAILABLE"}
+        self.album_children[album_id] = set()
+        return album_id
+
+    def add_folder(self, name, parent="root"):
+        folder_id = f"folder{len(self.nodes)}"
+        self.nodes[folder_id] = {"id": folder_id, "name": name, "kind": "FOLDER", "status": "AVAILABLE",
+                                 "parents": [parent]}
+        return folder_id
+
+    def content_redirection(self, node_id, query):
+        if node_id not in self.content:
+            raise HTTPError("u", 404, "nf", {}, io.BytesIO(b"{}"))
+        self.redirections.append((node_id, query))
+        data = self.content[node_id]
+        if node_id in self.corrupt:
+            data = data[:-1] + bytes([data[-1] ^ 1])
+        if self.serve_inline:
+            return FakeResponse(data)
+        location = self.redirect_to or f"https://download.fake/{node_id}?sig=abc123"
+        self.signed[location] = data
+        raise HTTPError("u", 302, "Found", {"Location": location}, io.BytesIO(b""))
+
+    def signed_download(self, req, url):
+        self.signed_requests.append((url, dict(req.header_items())))
+        return FakeResponse(self.signed[url])
 
     # drive API
 
@@ -200,9 +261,16 @@ class AmazonBackend:
         if method == "GET" and path == "account/usage":
             return FakeResponse(self.usage)
         if method == "GET" and path == "nodes":
-            filters = unquote(parse_qs(parts.query)["filters"][0])
+            params = parse_qs(parts.query)
+            filters = unquote(params["filters"][0])
             found = self.query(filters)
-            return FakeResponse({"count": len(found), "data": found})
+            limit = int(params.get("limit", ["200"])[0])
+            offset = int(params.get("offset", ["0"])[0])
+            if offset + limit > 9999:
+                raise HTTPError(url, 400, "bad", {}, io.BytesIO(b'{"message":"offset + limit > 9999"}'))
+            return FakeResponse({"count": len(found), "data": found[offset:offset + limit]})
+        if method == "GET" and path.startswith("nodes/") and path.endswith("/contentRedirection"):
+            return self.content_redirection(path.split("/")[1], parts.query)
         if method == "GET" and path.startswith("nodes/") and path.endswith("/children"):
             album = path.split("/")[1]
             if album not in self.album_children:
@@ -259,6 +327,8 @@ class AmazonBackend:
     def query(self, filters):
         if filters == "isRoot:true":
             return [self.nodes["root"]]
+        if "createdDate:" in filters or "contentType:" in filters or filters.endswith("status:AVAILABLE"):
+            return self.generic_query(filters)
         if filters == "kind:VISUAL_COLLECTION":
             return [n for n in self.nodes.values() if n["kind"] == "VISUAL_COLLECTION"]
         m = re.fullmatch(r"kind:FILE AND contentProperties\.md5:(\w+)", filters)
@@ -271,6 +341,25 @@ class AmazonBackend:
             return [n for n in self.nodes.values() if n["kind"] == kind
                     and parent in n.get("parents", []) and n.get("name") == name]
         return []
+
+    def generic_query(self, filters):
+        found = list(self.nodes.values())
+        for clause in filters.split(" AND "):
+            key, _, value = clause.partition(":")
+            if key == "createdDate":
+                lo, hi = re.fullmatch(r"\[(\S+) TO (\S+)\]", value).groups()
+                found = [n for n in found if lo <= n.get("createdDate", "") <= hi]
+                continue
+            value = re.fullmatch(r"\((.*)\*\)", value).group(1) if value.endswith("*)") else value
+            if key == "kind":
+                found = [n for n in found if n["kind"] == value]
+            elif key == "status":
+                found = [n for n in found if n.get("status") == value]
+            elif key == "contentProperties.contentType":
+                found = [n for n in found if n.get("contentProperties", {}).get("contentType", "").startswith(value)]
+            else:
+                raise AssertionError(f"unsupported filter clause {clause}")
+        return found
 
     # helpers
 

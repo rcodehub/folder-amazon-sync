@@ -30,6 +30,7 @@ Features:
 """
 
 import base64
+import errno
 import fnmatch
 import getpass
 import gzip
@@ -41,6 +42,7 @@ import math
 import mimetypes
 import os
 import re
+import shutil
 import stat
 import zlib
 import sys
@@ -52,7 +54,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.request import HTTPRedirectHandler, Request, build_opener, install_opener, urlopen
 
@@ -98,6 +100,13 @@ AMAZON_MAX_OFFSET = 9999  # Amazon refuses offset + limit > 9999
 # HTTP 400 and forces a slow one-by-one fallback, so stay at the real limit.
 AMAZON_BATCH_SIZE = 25  # nodes per album/trash PATCH (Amazon hard cap is 25)
 DOWNLOAD_CHUNK = 1024 * 1024
+DOWNLOAD_MIN_FREE_BYTES = 1024 ** 3  # two-way sync keeps at least this much free, plus the file itself
+DOWNLOAD_WINDOW_MAX = 9000  # a createdDate window with more nodes than this is split in two
+DOWNLOAD_MAX_FOLDER_DEPTH = 10
+DOWNLOAD_COMPONENT_MAX = 120
+DOWNLOAD_SAVE_EVERY = 25  # files between state saves while downloading
+READ_ONLY_MESSAGE = ("The photos folder is mounted read-only. In Unraid, edit the Folder-Amazon-Sync container "
+                     "and set the Photos folder's Access Mode to Read/Write, or turn off two-way sync.")
 STATE_VERSION = 1
 
 SYNC_MODES = ("mirror", "accumulate")
@@ -177,6 +186,8 @@ MAX_UPLOAD_BYTES_PER_SEC: float = 0  # 0 = unlimited
 VIDEO_USAGE_LIMIT_BYTES: int = 0  # 0 = no video budget
 UPLOAD_WORKERS: int = 1
 ALLOW_EMPTY_FOLDER: bool = False  # allow deleting the last file(s): an empty folder is really empty
+TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
+DOWNLOAD_ONLY: bool = False  # FORCE_DOWNLOAD_ONLY (dashboard button): this run only downloads
 DELETE_HINTS: list[str] = []  # this run: what to change to let held-back deletions through
 
 # Values that must never show up in logs (see _RedactingFormatter)
@@ -379,7 +390,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER
-    global _UPLOAD_LIMITER
+    global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY
 
     _SECRETS.clear()
 
@@ -470,6 +481,10 @@ def _configure() -> None:
 
     # FORCE_DRY_RUN: set by the dashboard's "Dry run now" button; wins over the saved setting
     DRY_RUN = _env_bool("DRY_RUN") or (os.getenv("FORCE_DRY_RUN") or "").lower() in ("1", "true", "yes", "on")
+    # FORCE_DOWNLOAD_ONLY: set by the dashboard's one-off "Download now" button. Read from
+    # the environment on purpose: settings.json overrides setting keys and this is not one.
+    TWO_WAY_SYNC = _env_bool("TWO_WAY_SYNC")
+    DOWNLOAD_ONLY = (os.getenv("FORCE_DOWNLOAD_ONLY") or "").lower() in ("1", "true", "yes", "on")
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
     MAX_DELETE_COUNT = _env_number("MAX_DELETE_COUNT", 50, int)
     MAX_FILE_BYTES = int(_env_number("MAX_FILE_MB", 2048) * 1024 * 1024)
@@ -790,7 +805,12 @@ def _parse_iso(value) -> datetime | None:
 #  "last_seen": {"<key>": "<iso8601 utc>", ...},
 #  "parent_folder": {"name": "<AP_PARENT_FOLDER>", "id": "<folder node id>"} | null,
 #  "mirror_albums": {"<album key>": {"node_id": "<amazon album id>",
-#                    "name": "<name this tool gave it>", "members": ["<node id>", ...]}}}
+#                    "name": "<name this tool gave it>", "members": ["<node id>", ...],
+#                    "owned": false  (only when adopted: an album of the user's that two-way
+#                    sync downloaded from; never trashed)}},
+#  "remote_known": ["<amazon node id>", ...],  (nodes two-way sync never downloads again:
+#                    downloaded before, deleted locally, or duplicates of local files)
+#  "album_sources": {"<folder key>": "<user's album node id>"}}
 #
 # Keys of `synced` are paths relative to SOURCE_DIR with "/" separators. When a
 # file's content changes, its old Amazon copy is kept under the key
@@ -804,7 +824,7 @@ def _empty_state() -> dict:
     return {"version": STATE_VERSION, "album_node_id": None, "synced": {}, "files": {},
             "pending_album_add": [], "adopted_nodes": [],
             "first_added": {}, "last_seen": {},
-            "parent_folder": None, "mirror_albums": {}}
+            "parent_folder": None, "mirror_albums": {}, "remote_known": [], "album_sources": {}}
 
 
 def _dict_field(data: dict, key: str) -> dict:
@@ -848,6 +868,10 @@ def load_state() -> dict:
                 "name": str(entry.get("name") or ""),
                 "members": [n for n in entry.get("members") or [] if isinstance(n, str)],
             }
+            if entry.get("owned") is False:
+                state["mirror_albums"][key]["owned"] = False
+    state["remote_known"] = [n for n in data.get("remote_known") or [] if isinstance(n, str)]
+    state["album_sources"] = {k: v for k, v in _dict_field(data, "album_sources").items() if isinstance(v, str)}
     return state
 
 
@@ -942,9 +966,12 @@ def _escape_filter(value: str) -> str:
     return "".join("\\" + ch if ch in '+-&|!(){}[]^"~*?:\\/\' ' else ch for ch in value)
 
 
+def get_root_node() -> dict:
+    return ap_get("nodes", "filters=isRoot%3Atrue")["data"][0]
+
+
 def get_root_id() -> str:
-    data = ap_get("nodes", "filters=isRoot%3Atrue")
-    return data["data"][0]["id"]
+    return get_root_node()["id"]
 
 
 def find_or_create_album(name: str, known_id: str | None, exclude: set | frozenset = frozenset()) -> str | None:
@@ -2378,6 +2405,8 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
             if not _available(node, "VISUAL_COLLECTION"):
                 log.warning(f"Folder album '{entry['name']}' ({entry['node_id']}) is gone on Amazon - recreating it")
                 entry = None
+            elif entry.get("owned", True) is False:
+                pass  # the user's own album (two-way sync): never renamed
             elif entry["name"] != name:
                 if node.get("name") != entry["name"]:
                     log.info(f"Folder album {entry['node_id']} was renamed on Amazon to "
@@ -2399,6 +2428,19 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
                         log.info(f"Renamed folder album '{entry['name']}' → '{name}'")
                         entry["name"] = name
                         save_state(state)
+        if entry is None:
+            source_id = state["album_sources"].get(album_key_id)
+            source = get_node(source_id) if source_id else None
+            if _available(source, "VISUAL_COLLECTION"):
+                # photos of this folder were downloaded from the user's own album of that
+                # name: use it instead of creating a duplicate (and never trash it)
+                entry = {"node_id": source_id, "name": source.get("name") or name, "members": [], "owned": False}
+                if DRY_RUN:
+                    log.info(f"[dry-run] Would use your Amazon album '{entry['name']}' for folder '{album_key_id}'")
+                else:
+                    log.info(f"Using your Amazon album '{entry['name']}' ({source_id}) for folder '{album_key_id}'")
+                    mirrors[album_key_id] = entry
+                    save_state(state)
         if entry is None:
             if DRY_RUN:
                 log.info(f"[dry-run] Would create folder album '{name}'")
@@ -2456,8 +2498,551 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
     return errors, blocked
 
 
+# Two-way sync: download photos that are on Amazon but were never in the folder
+
+
+def _safe_component(raw, *, keep_extension: bool = False) -> str:
+    """One path component made safe for the photos folder (see TWO_WAY_SYNC)."""
+    text = "".join("_" if (ch in '/\\<>:"|?*' or ord(ch) < 32 or ord(ch) == 127) else ch
+                   for ch in str(raw or "")).strip()
+    text = re.sub(r"^\.+", lambda m: "_" * len(m.group(0)), text)  # no leading dot: never hidden
+    if len(text) > DOWNLOAD_COMPONENT_MAX:
+        suffix = PurePosixPath(text).suffix if keep_extension else ""
+        if len(suffix) > 20:
+            suffix = ""
+        text = text[:DOWNLOAD_COMPONENT_MAX - len(suffix)].rstrip() + suffix
+    if not text:
+        return "Amazon"
+    if text in SKIPPED_DIRS:
+        text += "_"
+    return text
+
+
+def _created_stamp(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
+def _node_count(filters: str) -> int:
+    page = ap_get("nodes", f"filters={quote(filters, safe='')}&limit=1&offset=0")
+    return int(page.get("count") or 0)
+
+
+def list_nodes_windowed(filters: str) -> list[dict]:
+    """Every node matching `filters`, even beyond Amazon's offset limit (9999).
+
+    A result that is too large is split into createdDate windows, halving a window
+    until each holds at most DOWNLOAD_WINDOW_MAX nodes. Windows overlap at their
+    edges (so no node falls between two); nodes are de-duplicated by ID.
+    """
+    if _node_count(filters) <= DOWNLOAD_WINDOW_MAX:
+        return list_nodes(filters)
+    found: dict[str, dict] = {}
+    start = datetime(1990, 1, 1, tzinfo=timezone.utc)
+    end = datetime.now(timezone.utc) + timedelta(days=2)
+
+    def window(lo: datetime, hi: datetime) -> None:
+        clause = f"{filters} AND createdDate:[{_created_stamp(lo)} TO {_created_stamp(hi)}]"
+        count = _node_count(clause)
+        if count == 0:
+            return
+        if count <= DOWNLOAD_WINDOW_MAX or (hi - lo) <= timedelta(seconds=1):
+            if count > AMAZON_MAX_OFFSET:
+                log.warning(f"{count} Amazon nodes were created within one second; only {AMAZON_MAX_OFFSET} "
+                            "can be listed")
+            for node in list_nodes(clause):
+                if isinstance(node, dict) and node.get("id"):
+                    found[node["id"]] = node
+            return
+        mid = lo + (hi - lo) / 2
+        window(lo, mid)
+        window(mid, hi)
+
+    window(start, end)
+    return list(found.values())
+
+
+def _album_folder_map(state: dict) -> dict[str, list[tuple[str, str, str | None]]]:
+    """node id -> [(album id, album name, folder key when it is one of our folder albums)]."""
+    ours = {e["node_id"]: key for key, e in state["mirror_albums"].items()}
+    skip = {state["album_node_id"]} if AP_ALBUM_NAME and state["album_node_id"] else set()
+    mapping: dict[str, list[tuple[str, str, str | None]]] = {}
+    for album in list_nodes("kind:VISUAL_COLLECTION AND status:AVAILABLE"):
+        album_id = album.get("id")
+        if not album_id or not _available(album, "VISUAL_COLLECTION") or album_id in skip:
+            continue
+        try:
+            members = album_members(album_id)
+        except AmazonAuthError:
+            raise
+        except Exception as e:
+            log.warning(f"Could not list album '{album.get('name')}' ({e}); its photos are placed by Drive folder")
+            continue
+        for member in members:
+            if member.get("id"):
+                mapping.setdefault(member["id"], []).append((album_id, str(album.get("name") or ""),
+                                                             ours.get(album_id)))
+    return mapping
+
+
+class _LocalIndex:
+    """What is already in the photos folder, for duplicate detection (hashes are made lazily)."""
+
+    def __init__(self, state: dict, scan: _Scan):
+        self.tracked = {rec["md5"] for rec in state["files"].values() if rec.get("md5")}
+        self.by_size: dict[int, list[str]] = {}
+        for rel, info in scan.present.items():
+            self.by_size.setdefault(info["size"], []).append(rel)
+        self.md5s: dict[str, str | None] = {}
+
+    def md5_of(self, rel: str) -> str | None:
+        if rel not in self.md5s:
+            try:
+                self.md5s[rel] = file_md5(SOURCE_DIR / rel)
+            except OSError:
+                self.md5s[rel] = None
+        return self.md5s[rel]
+
+    def has_content(self, md5: str, size: int) -> bool:
+        if md5 in self.tracked:
+            return True
+        return any(self.md5_of(rel) == md5 for rel in self.by_size.get(size, ()))
+
+    def add(self, rel: str, size: int, md5: str) -> None:
+        self.tracked.add(md5)
+        self.by_size.setdefault(size, []).append(rel)
+        self.md5s[rel] = md5
+
+
+class _ReadOnly(Exception):
+    """The photos folder cannot be written to."""
+
+
+class _OutOfSpace(Exception):
+    """Not enough free disk space to keep downloading."""
+
+
+def _content_time(props: dict, node: dict) -> float | None:
+    for value in (props.get("contentDate"), node.get("createdDate")):
+        moment = _parse_iso(value)
+        if moment is not None:
+            try:
+                ts = moment.timestamp()
+            except (OverflowError, OSError, ValueError):
+                continue
+            if 0 < ts < time.time() + 86400:
+                return ts
+    return None
+
+
+def _node_size(props: dict) -> int | None:
+    size = props.get("size")
+    return size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else None
+
+
+def _drive_folder_names(node: dict, root_id: str, state: dict, cache: dict) -> list[str]:
+    """Names of the Amazon Drive folders above `node` (outermost first); our upload folder and the root end the walk."""
+    own = (state.get("parent_folder") or {}).get("id")
+    names: list[str] = []
+    parents = node.get("parents") or []
+    pid = parents[0] if parents else None
+    for _ in range(DOWNLOAD_MAX_FOLDER_DEPTH):
+        if not pid or pid == root_id or pid == own:
+            break
+        if pid not in cache:
+            cache[pid] = get_node(pid)
+        folder = cache[pid]
+        if not folder or folder.get("isRoot") or not _available(folder, "FOLDER"):
+            break
+        names.append(str(folder.get("name") or ""))
+        ups = folder.get("parents") or []
+        pid = ups[0] if ups else None
+    names.reverse()
+    return names
+
+
+class _Downloader:
+    """One run of the download step (two-way sync). All state changes happen on this object."""
+
+    def __init__(self, state: dict, scan: _Scan):
+        self.state, self.scan = state, scan
+        self.index = _LocalIndex(state, scan)
+        self.totals = {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 0}
+        self.album_map: dict | None = None
+        self.node_cache: dict = {}
+        self.root: dict | None = None
+        self.unsaved = 0
+        self.known = set(state["synced"].values()) | set(state["adopted_nodes"]) | set(state["remote_known"])
+
+    # what to download
+
+    def candidates(self) -> list[dict]:
+        nodes: dict[str, dict] = {}
+        for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")):
+            if wanted not in SYNC_TYPES:
+                continue
+            found = list_nodes_windowed(
+                f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND status:(AVAILABLE*)")
+            for node in found:
+                if isinstance(node, dict) and node.get("id"):
+                    nodes.setdefault(node["id"], node)
+        todo = []
+        for node in nodes.values():
+            props = node.get("contentProperties") or {}
+            ctype = str(props.get("contentType") or "").lower()
+            if node["id"] in self.known or not _available(node, "FILE"):
+                continue
+            if (node.get("settings") or {}).get("hidden"):
+                continue
+            kind = "IMAGE" if ctype.startswith("image/") else "VIDEO" if ctype.startswith("video/") else None
+            if kind not in SYNC_TYPES or not node.get("name"):
+                continue
+            size = _node_size(props)
+            if size == 0:
+                continue
+            if size is not None and size > MAX_FILE_BYTES:
+                self.skip(node, "larger than MAX_FILE_MB")
+                continue
+            if SKIP_RAW and PurePosixPath(str(node["name"])).suffix.lower() in RAW_EXTENSIONS:
+                self.skip(node, "RAW file (SKIP_RAW)")
+                continue
+            todo.append(node)
+        todo.sort(key=lambda n: (str(n.get("createdDate") or ""), n["id"]))
+        return todo
+
+    def skip(self, node: dict, why: str) -> None:
+        log.debug(f"  Not downloading {node.get('name')}: {why}")
+        self.totals["skipped"] += 1
+
+    def remember(self, node_id: str) -> None:
+        self.known.add(node_id)
+        self.state["remote_known"] = sorted(set(self.state["remote_known"]) | {node_id})
+        self.unsaved += 1
+
+    # where it goes
+
+    def folder_for(self, node: dict) -> list[str]:
+        if self.album_map is None:
+            self.album_map = _album_folder_map(self.state)
+        memberships = self.album_map.get(node["id"], [])
+        mine = sorted(m for m in memberships if m[2])
+        if mine:
+            return [_safe_component(part) for part in mine[0][2].split("/") if part] or ["Amazon"]
+        others = sorted(memberships, key=lambda m: (m[1].lower(), m[0]))
+        if others:
+            album_id, name, _ = others[0]
+            folder = _safe_component(name)
+            self.state["album_sources"][folder] = album_id
+            return [folder]
+        return [_safe_component(n) for n in _drive_folder_names(node, self.root_id(), self.state, self.node_cache)]
+
+    def root_node(self) -> dict:
+        if self.root is None:
+            self.root = get_root_node()
+        return self.root
+
+    def root_id(self) -> str:
+        return self.root_node()["id"]
+
+    # steps
+
+    def check_space(self, size: int) -> None:
+        try:
+            free = shutil.disk_usage(SOURCE_DIR).free
+        except OSError:
+            return
+        if free < DOWNLOAD_MIN_FREE_BYTES + size:
+            raise _OutOfSpace(f"Not enough free space in {SOURCE_DIR} ({_fmt_bytes(free)} free; two-way sync "
+                              f"keeps at least {_fmt_bytes(DOWNLOAD_MIN_FREE_BYTES)} free plus the file). "
+                              "Downloading stopped for this run.")
+
+    def make_folder(self, parts: list[str]) -> Path:
+        path = SOURCE_DIR
+        for part in parts:
+            path = path / part
+            if path.is_dir():
+                continue
+            try:
+                os.mkdir(path, 0o775)
+                os.chmod(path, 0o775)  # the umask would have taken the group bits away
+            except FileExistsError:
+                pass
+            except OSError as e:
+                if e.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+                    raise _ReadOnly() from None
+                raise
+        return path
+
+    def fetch(self, node: dict, tmp: Path) -> tuple[int, str]:
+        """Download the node's content into `tmp`. Returns (size, md5)."""
+        root = self.root_node()
+        url = (f"{AMAZON_DRIVE_URL}/nodes/{quote(node['id'], safe='')}/contentRedirection"
+               "?querySuffix=%3Fdownload%3Dtrue")
+        if root.get("ownerId"):
+            url += f"&ownerId={quote(str(root['ownerId']), safe='')}"
+        resp = None
+        try:
+            resp = _open_content_url(url)
+            return _stream_response(resp, tmp)
+        finally:
+            if resp is not None:
+                resp.close()
+
+    def download_one(self, node: dict, parts: list[str]) -> str:
+        """Download one node. Returns "downloaded", "duplicate" or "skipped". Raises on errors."""
+        state = self.state
+        props = node.get("contentProperties") or {}
+        want_md5 = str(props.get("md5") or "").lower() or None
+        want_size = _node_size(props)
+        name = _safe_component(node["name"], keep_extension=True)
+        rel = "/".join([*parts, name])
+        if any(fnmatch.fnmatchcase(rel, p) or fnmatch.fnmatchcase(name, p) for p in EXCLUDE_PATTERNS):
+            self.skip(node, "matches EXCLUDE_PATTERNS")
+            return "skipped"
+
+        target = SOURCE_DIR / rel
+        if os.path.lexists(target):
+            local_md5 = self.index.md5_of(rel) if rel in self.scan.present else _hash_or_none(target)
+            if want_md5 and local_md5 == want_md5:
+                if rel in state["synced"]:
+                    self.remember(node["id"])
+                    log.info(f"  Already have {rel}; ignoring the Amazon copy {node['id']}")
+                    return "duplicate"
+                if DRY_RUN:
+                    log.info(f"  [dry-run] {rel} is already in the folder; would link it to {node['id']}")
+                else:
+                    self.record(rel, node["id"], target, local_md5)
+                    log.info(f"  Linked existing {rel} to Amazon node {node['id']}")
+                return "duplicate"
+            stem = PurePosixPath(name).stem
+            suffix = PurePosixPath(name).suffix
+            name = _safe_component(f"{stem} (amazon {node['id'][:8]}){suffix}", keep_extension=True)
+            rel = "/".join([*parts, name])
+            target = SOURCE_DIR / rel
+            if os.path.lexists(target):
+                self.skip(node, "name taken")
+                log.warning(f"  Not downloading {name}: that name is taken")
+                return "skipped"
+
+        if want_md5 and want_size is not None and self.index.has_content(want_md5, want_size):
+            self.remember(node["id"])
+            log.info(f"  Duplicate of a file in the folder, not downloading: {node['name']} ({node['id']})")
+            return "duplicate"
+
+        if DRY_RUN:
+            log.info(f"  [dry-run] Would download {node['name']} → {rel}")
+            self.totals["downloaded"] += 1
+            return "downloaded"
+
+        self.check_space(want_size or 0)
+        folder = self.make_folder(parts)
+        tmp = folder / f".{name}.fas-download"
+        try:
+            size, md5 = self.fetch(node, tmp)
+            if want_size is not None and size != want_size:
+                raise AmazonError(200, f"size mismatch ({size} bytes, expected {want_size})")
+            if want_md5 and md5 != want_md5:
+                raise AmazonError(200, "MD5 mismatch (the download is damaged)")
+            if not want_md5 and self.index.has_content(md5, size):
+                self.remember(node["id"])
+                log.info(f"  Duplicate of a file in the folder, not keeping: {node['name']} ({node['id']})")
+                return "duplicate"
+            ts = _content_time(props, node)
+            if ts is not None:
+                os.utime(tmp, (ts, ts))
+            os.chmod(tmp, 0o664)
+            if os.path.lexists(target):
+                raise AmazonError(200, "the target appeared while downloading; not overwriting it")
+            os.replace(tmp, target)
+        except OSError as e:
+            if e.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise _ReadOnly() from None
+            raise
+        finally:
+            tmp.unlink(missing_ok=True)
+        self.record(rel, node["id"], target, md5)
+        self.totals["downloaded"] += 1
+        self.totals["bytes"] += size
+        log.info(f"  Downloaded: {node['name']} → {rel} ({_fmt_bytes(size)})")
+        return "downloaded"
+
+    def record(self, rel: str, node_id: str, path: Path, md5: str) -> None:
+        state = self.state
+        st = os.stat(path)
+        state["synced"][rel] = node_id
+        state["files"][rel] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "md5": md5}
+        stamp = _now_iso()
+        state["first_added"].setdefault(rel, stamp)
+        state["last_seen"][rel] = stamp
+        self.known.add(node_id)
+        self.index.add(rel, st.st_size, md5)
+        self.unsaved += 1
+
+    def save(self, force: bool = False) -> None:
+        if self.unsaved and (force or self.unsaved >= DOWNLOAD_SAVE_EVERY):
+            save_state(self.state)
+            self.unsaved = 0
+
+    def run(self) -> dict:
+        todo = self.candidates()
+        total = len(todo)
+        if not total:
+            log.info("Two-way sync: nothing new to download from Amazon Photos")
+            return self.totals
+        log.info(f"Two-way sync: {total} photo(s) on Amazon are not in the folder"
+                 + (" [DRY RUN]" if DRY_RUN else ""))
+        totals = self.totals
+
+        def progress(done: int) -> None:
+            status_update(phase="downloading", progress={
+                "kind": "download", "done": done, "total": total, "downloaded": totals["downloaded"],
+                "skipped": totals["skipped"], "errors": totals["errors"]})
+
+        try:
+            for index, node in enumerate(todo):
+                progress(index)
+                if not DRY_RUN and not transfer_window_open():
+                    left = total - index
+                    totals["skipped"] += left
+                    log.info(f"Transfer window closed: {left} download(s) deferred to a later run")
+                    break
+                try:
+                    outcome = self.download_one(node, self.folder_for(node))
+                except AmazonAuthError:
+                    raise
+                except _ReadOnly:
+                    log.error(READ_ONLY_MESSAGE)
+                    totals["errors"] += 1
+                    break
+                except _OutOfSpace as e:
+                    log.error(str(e))
+                    totals["errors"] += 1
+                    break
+                except Exception as e:
+                    log.error(f"  Download of {node.get('name')} failed: {e}")
+                    totals["errors"] += 1
+                    continue
+                if outcome == "duplicate":
+                    totals["skipped"] += 1
+                self.save()
+            progress(total)
+        finally:
+            self.save(force=True)
+        return totals
+
+
+def _hash_or_none(path: Path) -> str | None:
+    try:
+        return file_md5(path)
+    except OSError:
+        return None
+
+
+def _open_content_url(url: str):
+    """Open `contentRedirection` with the Amazon session. Redirects are never followed:
+    the signed link in the Location header is fetched by a second, cookie-less request."""
+    attempt = 0
+    while True:
+        try:
+            resp = urlopen(Request(url, headers=dict(AP_HEADERS)), timeout=60)
+        except HTTPError as e:
+            location = e.headers.get("Location") if e.headers else None
+            if e.code in (301, 302, 303, 307, 308) and location:
+                target = urljoin(url, location)
+                parts = urlsplit(target)
+                if parts.scheme != "https" or not parts.netloc:
+                    raise AmazonError(e.code, "Amazon sent the download to a non-https address; refused") from None
+                if "/signin" in parts.path or parts.path.startswith("/ap/"):
+                    raise AmazonAuthError(e.code, "redirected to the Amazon sign-in page") from None
+                return _open_signed_url(target)
+            body = _error_body(e)
+            if e.code in (401, 403) or 300 <= e.code < 400:
+                raise AmazonAuthError(e.code, body) from None
+            if e.code in RETRY_STATUSES and attempt < AMAZON_MAX_RETRIES:
+                delay = _retry_after(e)
+                delay = min(RETRY_MAX_DELAY, delay if delay is not None else 2.0 ** attempt)
+                attempt += 1
+                log.warning(f"Amazon answered HTTP {e.code}; retry {attempt}/{AMAZON_MAX_RETRIES} in {delay:g}s")
+                time.sleep(delay)
+                continue
+            raise AmazonError(e.code, body) from None
+        return resp  # 200: the content itself
+
+
+def _open_signed_url(url: str):
+    """The signed download link: no cookies, no authorization, only a User-Agent."""
+    headers = {"User-Agent": AP_HEADERS.get("User-Agent") or DEFAULT_USER_AGENT}
+    try:
+        return urlopen(Request(url, headers=headers), timeout=60)
+    except HTTPError as e:
+        raise AmazonError(e.code, f"download link answered HTTP {e.code}") from None
+
+
+def _stream_response(resp, tmp: Path) -> tuple[int, str]:
+    md5 = hashlib.md5(usedforsecurity=False)
+    size = 0
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o664)
+    with os.fdopen(fd, "wb") as out:
+        while chunk := resp.read(DOWNLOAD_CHUNK):
+            out.write(chunk)
+            md5.update(chunk)
+            size += len(chunk)
+    return size, md5.hexdigest()
+
+
+def download_step(state: dict, scan: _Scan) -> dict:
+    """Two-way sync: download what is on Amazon but never was in the folder.
+
+    Returns {"downloaded", "bytes", "skipped", "errors"}. Never raises except for a
+    rejected Amazon login. A read-only folder is one clear error, not one per file.
+    """
+    if not DRY_RUN and not os.access(SOURCE_DIR, os.W_OK):
+        log.error(READ_ONLY_MESSAGE)
+        return {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 1}
+    try:
+        return _Downloader(state, scan).run()
+    except AmazonAuthError:
+        raise
+    except Exception as e:
+        log.error(f"Two-way sync failed: {type(e).__name__}: {e}")
+        return {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 1}
+
+
+def _download_summary(dl: dict) -> dict:
+    return {"downloaded": dl["downloaded"], "download_bytes": dl["bytes"],
+            "download_skipped": dl["skipped"], "download_errors": dl["errors"]}
+
+
+def _download_done_text(dl: dict) -> str:
+    return ((f"Downloaded: {dl['downloaded']}, " if dl["downloaded"] else "")
+            + (f"Download skipped: {dl['skipped']}, " if dl["skipped"] else "")
+            + (f"Download errors: {dl['errors']}, " if dl["errors"] else ""))
+
+
+def run_download_only(state: dict, scan: _Scan) -> int:
+    """FORCE_DOWNLOAD_ONLY: scan, download, summary. No uploads, album changes or deletions."""
+    if AUTH_MODE != "device":
+        raise NotSignedIn()
+    refresh_device_session()
+    dl = download_step(state, scan)
+    synced = state["synced"]
+    errors = dl["errors"] + scan.errors
+    status_update(force=True, phase="finishing", summary={
+        "uploaded": 0, "deleted": 0, "skipped": 0, "deferred": 0, "errors": errors, "tracked": len(synced),
+        "delete_blocked": False, "source_complete": scan.complete, "delete_hints": [],
+        "kept_on_amazon": 0, "albums_removed": 0, **_download_summary(dl)})
+    log.info("Done. Uploaded: 0, Deleted: 0, Skipped: 0, " + _download_done_text(dl)
+             + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else ""))
+    return EXIT_ERROR if errors or not scan.complete else EXIT_OK
+
+
 def run() -> int:
-    log.info(f"{APP_NAME} {__version__}: syncing {SOURCE_DIR} to Amazon Photos" + (" [DRY RUN]" if DRY_RUN else ""))
+    if DOWNLOAD_ONLY:
+        log.info(f"{APP_NAME} {__version__}: downloading new photos from Amazon Photos into {SOURCE_DIR} "
+                 "(download only)" + (" [DRY RUN]" if DRY_RUN else ""))
+    else:
+        log.info(f"{APP_NAME} {__version__}: syncing {SOURCE_DIR} to Amazon Photos"
+                 + (" [DRY RUN]" if DRY_RUN else "")
+                 + (" (two-way)" if TWO_WAY_SYNC else ""))
     state = load_state()
     if TRANSFER_WINDOW is not None:
         start, end = TRANSFER_WINDOW
@@ -2467,6 +3052,9 @@ def run() -> int:
     # Scan first: a missing share must stop the run before anything touches Amazon
     scan = scan_source()
     DELETE_HINTS.clear()
+    if DOWNLOAD_ONLY:
+        log.info(f"{SOURCE_DIR}: {len(scan.present)} files")
+        return run_download_only(state, scan)
     empty_folder_held = False
     if state["synced"] and not scan.present:
         if _allows_everything():
@@ -2584,6 +3172,13 @@ def run() -> int:
         errors += album_errors
         delete_blocked = delete_blocked or held
 
+    dl = {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 0}
+    if TWO_WAY_SYNC:
+        # last on purpose: this run's deletion logic never sees the new files as "removed"
+        dl = download_step(state, scan)
+        errors += dl["errors"]
+        synced = state["synced"]
+
     log_storage_usage()
     status_update(force=True, phase="finishing", summary={
         "uploaded": totals["uploaded"], "deleted": total_deleted, "skipped": totals["skipped"],
@@ -2591,12 +3186,13 @@ def run() -> int:
         "delete_blocked": delete_blocked, "source_complete": scan.complete,
         "delete_hints": DELETE_HINTS[:5],
         "kept_on_amazon": len(removed) if SYNC_MODE == "accumulate" else 0,
-        "albums_removed": albums_removed})
+        "albums_removed": albums_removed, **_download_summary(dl)})
     log.info(
         f"Done. Uploaded: {totals['uploaded']}, Deleted: {total_deleted}, Skipped: {totals['skipped']}, "
         + (f"Moved: {moves}, " if moves else "")
         + (f"Albums removed: {albums_removed}, " if albums_removed else "")
         + (f"Deferred: {totals['deferred']}, " if totals["deferred"] else "")
+        + _download_done_text(dl)
         + f"Errors: {errors}, Tracked: {len(synced)}" + (" [DRY RUN - nothing written]" if DRY_RUN else "")
     )
     if delete_blocked:
@@ -2630,6 +3226,14 @@ def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
     for key in gone:
         entry = mirrors[key]
         name, album_id = entry.get("name") or key, entry["node_id"]
+        if entry.get("owned", True) is False:
+            # the user's own album, adopted by two-way sync: forget it, never trash it
+            log.info(f"Folder album '{name}' is your own Amazon album; its folder is gone, so it is no "
+                     "longer linked to a folder (the album stays)")
+            if not DRY_RUN:
+                del mirrors[key]
+                save_state(state)
+            continue
         if not _available(get_node(album_id), "VISUAL_COLLECTION"):
             log.info(f"Folder album '{name}' is already gone on Amazon")
             if not DRY_RUN:
@@ -2755,6 +3359,9 @@ def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
                 state["first_added"].pop(asset_id, None)
                 state["last_seen"].pop(asset_id, None)
                 log.info(f"  {action}: {asset_id} ({node_id})")
+        # two-way sync must never download a node again once it was removed from the folder
+        known = set(state["remote_known"])
+        state["remote_known"] = sorted(known | finished)
         state["pending_album_add"] = [n for n in state["pending_album_add"] if n not in finished]
         state["adopted_nodes"] = [n for n in state["adopted_nodes"] if n not in finished]
         save_state(state)
