@@ -3363,11 +3363,10 @@ def _apply_one_decision(state: dict, scan: _Scan | None, c: dict, action: str) -
     if synced.get(rel) != node_id:
         return  # situation changed: nothing left to decide
     if action == "delete_on_amazon":
-        if node_id in state["adopted_nodes"]:
-            log.info(f"  {rel}: its Amazon copy was not uploaded by this tool; it is kept, only forgotten")
-        else:
-            trash_nodes([node_id])
-            log.info(f"  Trashed on Amazon: {rel} ({node_id})")
+        # the user's explicit choice, so this also trashes copies that were already on Amazon
+        # before this tool (adopted ones), which automatic deletions never touch
+        trash_nodes([node_id])
+        log.info(f"  Trashed on Amazon: {rel} ({node_id})")
         state["adopted_nodes"] = [n for n in state["adopted_nodes"] if n != node_id]
         _forget_tracking(state, rel)
         _remember_node(state, node_id)

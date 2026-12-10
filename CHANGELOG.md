@@ -10,6 +10,39 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [0.7.0] - 2026-12-09
+
+### Added
+
+- **Two-way sync** (`TWO_WAY_SYNC`, Settings tab): every run also downloads photos and videos
+  that are on Amazon but were never in the folder, straight into the photos folder with their
+  Amazon names, in a folder named after their album (else their Amazon Drive folder, else the
+  top). Downloads are checked against Amazon's size and MD5, keep the photo's date, get
+  share-friendly permissions (0664/0775), never overwrite (a taken name gets
+  ` (amazon <id>)`), skip content the folder already has, respect What to upload and the file
+  filters, the upload hours and free disk space (1 GiB kept), and are recorded as synced so they
+  are never uploaded back. Files deleted locally are not downloaded again. The signed download
+  link is fetched without the Amazon session cookies. Large libraries are listed in
+  date windows past Amazon's 9,999-item paging limit.
+- **Download from Amazon** button: a one-off download run (`FORCE_DOWNLOAD_ONLY`), whether or not
+  two-way sync is on, with its own progress ("Downloading 12 of 40 from Amazon") and a
+  Downloaded count in the stats row.
+- **Conflicts tab.** With two-way sync, a photo deleted on only one side is not acted on: it is
+  listed with the choices Delete on Amazon / Restore into the folder / Keep on Amazon only, or
+  Upload again / Delete from the folder (moved to `.folder-amazon-sync-trash`) / Keep in the
+  folder only, per photo or for a selection. The sync carries on meanwhile; a notice shows how
+  many are open. Saved decisions are applied right away by a short run (`FORCE_RESOLVE_ONLY`) or
+  by the next run. Setting **When a photo is deleted on only one side**
+  (`TWO_WAY_CONFLICTS`): Ask me (default) or The folder wins (the previous rules).
+- When a downloaded folder comes from one of your own Amazon albums, albums per subfolder use
+  that album instead of creating a second one with the same name (it is never renamed or
+  trashed by Folder-Amazon-Sync).
+
+### Changed
+
+- The Unraid template maps the photos folder **read/write** (needed for two-way sync and
+  downloads). Existing containers keep their mapping until you change the Access Mode.
+
 ## [0.6.1] - 2026-12-09
 
 ### Fixed
