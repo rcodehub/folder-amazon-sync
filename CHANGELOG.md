@@ -10,6 +10,40 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.0.0] - 2026-12-10
+
+First stable release, prepared for Unraid Community Applications.
+
+### Added
+
+- **Backup and restore** (Settings tab): **Download backup** saves one zip with the sync state,
+  the Amazon library index, settings, conflicts and decisions and the look; the Amazon sign-in
+  only when **Include the Amazon sign-in** is on, never the dashboard password or the log.
+  **Restore from a backup** checks the file first, is refused while a run is busy, keeps the
+  current files in `/data/backups/before-restore-<time>.zip` (newest 3) and applies the settings
+  at once, so a new container carries on without a long first run. A new container's sign-in
+  card suggests restoring before signing in.
+- An open dashboard (no password) only answers to an IP address or a local name (`tower`,
+  `*.local`, `*.lan`, ...), which blocks DNS-rebinding attacks from web pages.
+  `DASHBOARD_ALLOWED_HOSTS` adds names such as a reverse proxy's; with a password any name works.
+- The Unraid template of each release is picked up by the Community Applications repository
+  (rcodehub/Unraid-CA-Apps), which pulls it from the release by itself: no tokens needed.
+
+### Changed
+
+- README shortened to an overview with a clear "never expose it to the internet" warning; the
+  details moved to `docs/guide.md`.
+- The Amazon site defaults to amazon.com everywhere (some code paths still fell back to .de).
+- The Unraid template has a new description, the publish date, minimum Unraid version, license
+  and search terms.
+
+### Removed
+
+- The settings from before 0.9.1 (`SYNC_MODE`, `TWO_WAY_CONFLICTS`, `REUPLOAD_MISSING`) are no
+  longer read or converted; use `BACKUP_*`/`TWO_WAY_*_DELETE`. Saved settings were converted
+  by 0.9.1 already, so nothing changes for existing installs.
+- Unused code: the old settings list in `/api/status` (`settings`), and leftover helpers.
+
 ## [0.9.7] - 2026-12-10
 
 ### Added

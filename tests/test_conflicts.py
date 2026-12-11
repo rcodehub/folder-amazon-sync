@@ -167,7 +167,7 @@ class TestDetection(ConflictCase):
                 self.assertEqual(self.backend.uploads(), [])
 
     def test_invalid_setting(self):
-        self.assertEqual(self.sync(TWO_WAY_CONFLICTS="maybe"), folder_sync.EXIT_ERROR)
+        self.assertEqual(self.sync(TWO_WAY_LOCAL_DELETE="maybe"), folder_sync.EXIT_ERROR)
 
     def test_incomplete_scan_creates_none(self):
         self.put("a.jpg", DATA)

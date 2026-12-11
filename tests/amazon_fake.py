@@ -405,6 +405,26 @@ class AmazonBackend:
         return {n["name"]: n for n in self.nodes.values() if n["kind"] == "FILE"}
 
 
+RULE_KEYS = ("BACKUP_LOCAL_DELETE", "BACKUP_AMAZON_DELETE", "TWO_WAY_LOCAL_DELETE", "TWO_WAY_AMAZON_DELETE")
+
+
+def rules_env(env):
+    """Tests written with short names for the deletion rules: SYNC_MODE=mirror (delete on Amazon
+    what the folder lost), TWO_WAY_CONFLICTS=folder (two-way never asks), REUPLOAD_MISSING=true
+    (one-way checks Amazon). Turned into the four real rules; without them one-way leaves photos
+    deleted on Amazon alone. Ignored when a test sets a real rule itself."""
+    short = {k: env.pop(k) for k in ("SYNC_MODE", "TWO_WAY_CONFLICTS", "REUPLOAD_MISSING") if k in env}
+    if any(k in env for k in RULE_KEYS):
+        return env
+    local = "delete" if short.get("SYNC_MODE") == "mirror" else "keep"
+    reupload = short.get("REUPLOAD_MISSING", "").lower() in ("1", "true", "yes", "on")
+    ask = short.get("TWO_WAY_CONFLICTS", "ask") != "folder"
+    env.update({"BACKUP_LOCAL_DELETE": local, "BACKUP_AMAZON_DELETE": "ask" if reupload else "leave",
+                "TWO_WAY_LOCAL_DELETE": "ask" if ask else local,
+                "TWO_WAY_AMAZON_DELETE": "ask" if ask or reupload else "leave"})
+    return env
+
+
 class FolderTestCase(unittest.TestCase):
     """Temp SOURCE_DIR + STATE_DIR and a fresh AmazonBackend per test."""
 
@@ -418,7 +438,7 @@ class FolderTestCase(unittest.TestCase):
         self.state_dir.mkdir()
         self.backend = AmazonBackend()
         self.sleeps = []
-        self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir)}
+        self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir), "AP_TLD": "de"}
         self.device_file = self.state_dir / folder_sync.DEVICE_FILE_NAME
         self.write_device()
 
@@ -438,7 +458,8 @@ class FolderTestCase(unittest.TestCase):
         return path
 
     def run_sync(self, **env):
-        with patch.dict(os.environ, {**self.env, **env}, clear=True), \
+        env = rules_env({**self.env, **env})
+        with patch.dict(os.environ, env, clear=True), \
                 patch("folder_sync.urlopen", self.backend), \
                 patch("folder_sync.time.sleep", self.sleeps.append), \
                 patch("sys.stdout", new_callable=io.StringIO) as out, \

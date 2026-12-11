@@ -51,6 +51,8 @@ entrypoint.sh
 | POST | `/api/run/stop` | login + CSRF | Stop the running sync (`SIGTERM`; it saves its state and exits with code 4 at the next safe point; killed after 5 minutes if it hasn't). With only a queued run it cancels that: `200 {"status":"cancelled"}`. `200 {"status":"stopping"}`, `409` idle |
 | POST | `/api/amazon-rescan` | login + CSRF | Creates `STATE_DIR/amazon_rescan`, so the next run reads the whole Amazon library again. `200 {"status":"requested"}` |
 | POST | `/api/password` | login + CSRF | Set, change or remove the dashboard password (see below) |
+| GET | `/api/backup?signin=0\|1` | login | Backup and restore: a zip (`folder-amazon-sync-backup-<date>.zip`, `Cache-Control: no-store`) with `manifest.json` (`app`, `format` 1, `version`, `created`, `files`, `signin`, `photos`) and whichever of `settings.json`, `state.json`, `amazon_index.json`, `amazon_index_info.json`, `conflicts.json`, `conflict_decisions.json`, `ui.json`, `errors_cleared.json` exist; `amazon_device.json` only with `signin=1`. Never `auth.json`, the log or `previews/` |
+| POST | `/api/restore?signin=0\|1` | login + CSRF (header) | Body: the zip itself (`Content-Length` required, ≤ 1 GiB, streamed to a temp file in `STATE_DIR`). Checked before anything changes: a zip with a Folder-Amazon-Sync manifest of format 1, only the names above, each a JSON object ≤ 512 MiB, a `state.json` of the current state version and usable settings. Then runs are held (`Scheduler.hold`; refused with `400` while one is busy), the current files are saved to `STATE_DIR/backups/before-restore-<time>.zip` (newest 3 kept), the files are replaced (0600; listed ones missing from the backup are deleted), the sign-in only with `signin=1` and when the backup has it, `previews/` is emptied and the settings apply at once. `200 {"status":"restored", "created", "version", "photos", "signin", "signin_in_backup", "kept"}`, `400 {"error"}` |
 | POST, PUT | `/api/trigger` | `Authorization: Bearer <WEBHOOK_SECRET>` | Webhook. Any body up to 256 KiB, ignored except for logging a `trigger` name and asset ID when the sender includes them. `202 {"status":"accepted","run_at":…}`, `401` bad token, `503` when `WEBHOOK_SECRET` is unset or shorter than 32 characters. Since 0.9.2 the secret is a container variable only (not on the Settings tab) |
 | GET | `/api/settings` | login | The Settings tab: `sections` (fields with label, help, type, limits), `values` (secrets only as `{"set": bool}`), `saved`, `ignored_variables`, `editable`, `running` |
 | POST | `/api/settings` | login + CSRF | `{"values": {"KEY": "value"}}` (only changed keys; a secret as `null` keeps it, `""` removes it). Field checks, then the dashboard's own config, then `folder_sync.py check-config`; `200 {"status", "changed", "now", "next_run"}` or `400 {"error", "errors": {"KEY": "reason"}}`. Writes `settings.json` atomically (0600) and applies it in place |
@@ -71,11 +73,17 @@ records that it was removed on the dashboard (the variable is then ignored too).
 (`new`), changes, or removes it (`new: ""`); with a password set, `current` must be right
 (failures count toward the login lockout). Every session ends; the caller gets a new one.
 
-State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/verify`, `/api/log/clear`, `/api/errors/clear`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
+State-changing requests (`/api/sync`, `/api/download`, `/api/repair`, `/api/verify`, `/api/restore`, `/api/log/clear`, `/api/errors/clear`, `/api/run/*`, `/api/amazon-rescan`, `/logout`) need the CSRF token from the page
 (`X-CSRF-Token` header or `csrf` form field, an HMAC of the session) and are refused when
 `Origin` or `Sec-Fetch-Site` says the request came from another site. Five failed
 logins or webhook tokens from one address within 5 minutes block that address for the
-rest of the 5 minutes. Request bodies are capped (64 KiB, 256 KiB for the webhook).
+rest of the 5 minutes. Request bodies are capped (64 KiB, 256 KiB for the webhook, 1 GiB for a restore).
+
+Without a password, the dashboard only answers to names a LAN uses, against DNS rebinding (a web
+page on the internet pointing its own name at this server): an IP address, a one-word name
+(`tower`), names ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain`
+or `.localhost`, and the names in `DASHBOARD_ALLOWED_HOSTS` (comma separated, `*.example.com`
+allowed). Other names get `403`. `/healthz` and the webhook are exempt; with a password any name works.
 Responses carry a strict Content-Security-Policy (`script-src 'self'`, no inline
 script), `X-Frame-Options: DENY`, `nosniff` and `Cache-Control: no-store`.
 
@@ -89,10 +97,8 @@ Mode and deletion rules (0.9.1): `TWO_WAY_SYNC` picks the mode; each mode has it
 `BACKUP_LOCAL_DELETE` / `TWO_WAY_LOCAL_DELETE` (`keep` | `delete` | `ask`) and `BACKUP_AMAZON_DELETE` /
 `TWO_WAY_AMAZON_DELETE` (`ask` | `reupload` | `leave`); only the active mode's pair is used. In the schema
 the mode field has `"display": "cards"` and, like the rules, an `option_help` list (one explanation per
-option). Sections `backup` and `two_way` are shown only for their mode. A settings file without the rules
-(before 0.9.1) is rewritten at start-up from `SYNC_MODE`, `TWO_WAY_CONFLICTS` and `REUPLOAD_MISSING`
-(`legacy_delete_rules`, the same in the dashboard and the sync); without a settings file the sync maps
-those container variables the same way. `PRUNE_*` only applies under `keep` and is ignored (not an error)
+option). Sections `backup` and `two_way` are shown only for their mode. The variables before 0.9.1
+(`SYNC_MODE`, `TWO_WAY_CONFLICTS`, `REUPLOAD_MISSING`) are no longer read (since 1.0.0). `PRUNE_*` only applies under `keep` and is ignored (not an error)
 otherwise, so switching modes never makes the saved settings invalid.
 
 `STATE_DIR/settings.json` = `{"version": 1, "values": {"KEY": "value", ...}}`. The dashboard
@@ -101,7 +107,7 @@ on it is the only source for the keys in `folder_sync.SETTING_KEYS` (the same se
 `SETTINGS_SCHEMA` in `dashboard.py`; a test keeps them equal): the sync reads it at the start
 of every run and the dashboard re-applies it after every save (`Config.reload`), so no restart
 is needed. `SYNC_INTERVAL_HOURS` moves the next run at once (counted from the end of the last
-real run). Container-only variables: `DASHBOARD_PASSWORD` (starting value only), `DASHBOARD`, `DASHBOARD_PORT`,
+real run). Container-only variables: `DASHBOARD_PASSWORD` (starting value only), `DASHBOARD_ALLOWED_HOSTS`, `DASHBOARD`, `DASHBOARD_PORT`,
 `DASHBOARD_BIND`, `RUN_ONCE`, `SOURCE_DIR`, `STATE_DIR`, `AP_CONTENT_URL`, `TZ`.
 
 "Dry run now" starts the sync with `FORCE_DRY_RUN=true` in its environment; the sync treats
@@ -192,13 +198,13 @@ the dashboard shows the `Error:` line from the sync's output instead.
                "result_text", "trigger", "dry_run", "download_only", "summary"},
   "next_run_at": "…", "interval_hours": 6,
   "pending": null,           // {"trigger", "dry_run", "download_only", "run_at"}
-  "upload_window": {"configured": true, "open": false, "window": "23:00-06:00", "timezone": "Europe/Berlin"},
+  "upload_window": {"configured": true, "open": false, "window": "23:00-06:00", "timezone": "America/New_York"},
   "storage": {"photo": {"count": 18342, "bytes": 61234567890, "size": "57.0 GB"}},
-  "settings": [{"name": "TWO_WAY_SYNC", "value": "false"}, …],
   "auth": "password",        // or "none"
   "actions_enabled": true,
   "webhook": {"enabled": true, "problem": null, "debounce_seconds": 90},
   "mode": "backup",              // or "two_way" (TWO_WAY_SYNC)
+  "first_run": false,            // true while STATE_DIR has no state.json (the sign-in card suggests a restore)
   "metrics_enabled": false,
   "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}],
   "amazon_login": {"active": true, "valid": true, "device_name": "…", "registered_at": "…", "marketplace": "amazon.com", "pending": false},

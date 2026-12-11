@@ -389,6 +389,46 @@
           <ui-button id="btn-rescan"><button type="button">Read everything on the next run</button></ui-button>
         </div>
       </section>
+      <section class="panel backup-panel" aria-labelledby="backup-title">
+        <div>
+          <h3 id="backup-title">Backup and restore</h3>
+          <p class="muted small">
+            One file with everything Folder-Amazon-Sync has learned: which photo is which Amazon file, the Amazon
+            library, your settings, conflict decisions and the look. Restore it into a new container (or after
+            losing the Data folder) to carry on where you left off instead of a long first run that reads and
+            matches everything again. The dashboard password and the log are not included.
+          </p>
+          <label class="backup-option">
+            <ui-switch id="backup-signin"><ui-switch-thumb></ui-switch-thumb></ui-switch>
+            <span>Include the Amazon sign-in <span class="muted small">(the file then opens your Amazon account: keep it private)</span></span>
+          </label>
+          <p class="muted small" id="restore-state" aria-live="polite"></p>
+        </div>
+        <div class="card-actions">
+          <ui-button id="backup-download"><button type="button">Download backup</button></ui-button>
+          <ui-file-input id="restore-file" accept=".zip,application/zip">
+            <ui-file-input-trigger><button type="button">Restore from a backup…</button></ui-file-input-trigger>
+          </ui-file-input>
+          <ui-alert-dialog id="restore-dialog">
+            <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+            <ui-alert-dialog-content hidden>
+              <ui-alert-dialog-title>Restore this backup?</ui-alert-dialog-title>
+              <ui-alert-dialog-description id="restore-text">
+                Replaces the sync state, the Amazon library, settings, conflict decisions and the look.
+              </ui-alert-dialog-description>
+              <p class="muted small">
+                The current files are saved first in <code>backups/</code> in the Data folder. Your photos and
+                Amazon Photos are not touched. The backup's Amazon sign-in is used only if
+                <strong>Include the Amazon sign-in</strong> is on.
+              </p>
+              <div class="dialog-buttons">
+                <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
+                <ui-alert-dialog-close id="restore-confirm" value="confirm" action><button type="button" data-variant="destructive">Restore</button></ui-alert-dialog-close>
+              </div>
+            </ui-alert-dialog-content>
+          </ui-alert-dialog>
+        </div>
+      </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="appearance">
       <div class="look-grid" id="look-form">

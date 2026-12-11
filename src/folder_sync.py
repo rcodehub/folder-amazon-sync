@@ -110,7 +110,6 @@ READ_ONLY_MESSAGE = ("The photos folder is mounted read-only. In Unraid, edit th
                      "and set the Photos folder's Access Mode to Read/Write, or turn off two-way sync.")
 STATE_VERSION = 1
 
-SYNC_MODES = ("mirror", "accumulate")
 # What happens when a photo is deleted on one side only; one pair per mode, so switching
 # between one-way backup and two-way sync never loses either mode's choices.
 LOCAL_DELETE_RULES = ("keep", "delete", "ask")  # deleted in the folder, still on Amazon
@@ -118,8 +117,6 @@ AMAZON_DELETE_RULES = ("ask", "reupload", "leave")  # deleted on Amazon, still i
 DELETE_RULE_KEYS = ("BACKUP_LOCAL_DELETE", "BACKUP_AMAZON_DELETE", "TWO_WAY_LOCAL_DELETE", "TWO_WAY_AMAZON_DELETE")
 DELETE_RULE_DEFAULTS = {"BACKUP_LOCAL_DELETE": "keep", "BACKUP_AMAZON_DELETE": "ask",
                         "TWO_WAY_LOCAL_DELETE": "ask", "TWO_WAY_AMAZON_DELETE": "ask"}
-# settings before 0.9.1, replaced by the four above (see legacy_delete_rules)
-LEGACY_DELETE_KEYS = ("SYNC_MODE", "TWO_WAY_CONFLICTS", "REUPLOAD_MISSING")
 FOLDER_ALBUM_MODES = ("off", "top", "full")
 MAX_UPLOAD_WORKERS = 8
 
@@ -152,10 +149,6 @@ EXIT_ERROR = 1
 EXIT_DELETE_BLOCKED = 2
 EXIT_AUTH = 3
 EXIT_STOPPED = 4  # the user stopped the run on the dashboard; what was done is kept
-
-UUID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
 
 # Runtime config (populated by _configure())
 
@@ -285,39 +278,6 @@ SETTING_KEYS = (
 _SETTINGS: dict[str, str] | None = None
 
 
-def legacy_delete_rules(get) -> dict[str, str]:
-    """The four deletion rules from the settings before 0.9.1, so nothing changes on upgrade.
-
-    SYNC_MODE (accumulate | mirror) was the local rule of both modes; TWO_WAY_CONFLICTS=ask
-    asked about both sides in two-way sync; REUPLOAD_MISSING checked Amazon in one-way mode
-    (without it, photos deleted on Amazon were left alone). `get(name)` returns the old value.
-    """
-    truthy = ("1", "true", "yes", "on")
-    if str(get("SYNC_MODE") or "accumulate").lower() not in SYNC_MODES:
-        raise ConfigError("SYNC_MODE must be 'accumulate' or 'mirror'")
-    if str(get("TWO_WAY_CONFLICTS") or "ask").lower() not in ("ask", "folder"):
-        raise ConfigError("TWO_WAY_CONFLICTS must be 'ask' or 'folder'")
-    local = "delete" if str(get("SYNC_MODE") or "").lower() == "mirror" else "keep"
-    reupload = str(get("REUPLOAD_MISSING") or "").lower() in truthy
-    ask = str(get("TWO_WAY_CONFLICTS") or "ask").lower() != "folder"
-    return {"BACKUP_LOCAL_DELETE": local, "BACKUP_AMAZON_DELETE": "ask" if reupload else "leave",
-            "TWO_WAY_LOCAL_DELETE": "ask" if ask else local,
-            "TWO_WAY_AMAZON_DELETE": "ask" if ask or reupload else "leave"}
-
-
-def migrate_settings(values: dict) -> dict | None:
-    """Saved settings from before 0.9.1 (no deletion rules yet): the rules derived from the old
-    keys, which are dropped. None when there is nothing to migrate."""
-    if any(k in values for k in DELETE_RULE_KEYS):
-        return None
-    new = {k: v for k, v in values.items() if k not in LEGACY_DELETE_KEYS}
-    try:
-        new.update(legacy_delete_rules(values.get))
-    except ConfigError:
-        new.update(DELETE_RULE_DEFAULTS)
-    return new
-
-
 def load_settings(state_dir: Path) -> dict[str, str] | None:
     """The dashboard's saved settings, or None when there are none (container variables apply)."""
     path = Path(state_dir) / SETTINGS_FILE_NAME
@@ -330,7 +290,6 @@ def load_settings(state_dir: Path) -> dict[str, str] | None:
     values = data.get("values") if isinstance(data, dict) else None
     if not isinstance(values, dict):
         raise ConfigError(f"{path} is not a settings file; fix or delete it")
-    values = migrate_settings(values) or values  # the dashboard rewrites the file at its next start
     return {k: str(v) for k, v in values.items() if k in SETTING_KEYS and isinstance(v, (str, int, float, bool))}
 
 
@@ -348,14 +307,6 @@ def _env(name: str, default: str | None = None) -> str | None:
             raise ConfigError(f"cannot read {name}_FILE: {e.strerror}") from None
     value = os.getenv(name)
     return value if value else default
-
-
-def _require_env(name: str) -> str:
-    """Get a required setting or raise with a clear message."""
-    value = _env(name)
-    if not value:
-        raise ConfigError(f"required environment variable {name} (or {name}_FILE) is not set")
-    return value
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -481,7 +432,7 @@ def _configure() -> None:
     if not FOLDER_ALBUM_PREFIX.isprintable():
         raise ConfigError("FOLDER_ALBUM_PREFIX contains control characters")
 
-    region = region_settings(_env("AP_TLD", "de"))
+    region = region_settings(_env("AP_TLD", "com"))
     AMAZON_TLD = region["tld"]
     _device_marketplace(AMAZON_TLD)  # only marketplaces the Amazon sign-in supports
     AMAZON_DRIVE_URL = region["drive_url"]
@@ -537,9 +488,6 @@ def _configure() -> None:
     # Mode and what happens when a photo is deleted on one side only
     TWO_WAY_SYNC = _env_bool("TWO_WAY_SYNC")
     rules = {k: _env(k) for k in DELETE_RULE_KEYS}
-    if _SETTINGS is None and not any(rules.values()):
-        # container variables only (no dashboard settings): the pre-0.9.1 variables decide
-        rules = legacy_delete_rules(os.getenv)
     for key in DELETE_RULE_KEYS:
         value = (rules.get(key) or DELETE_RULE_DEFAULTS[key]).lower()
         allowed = LOCAL_DELETE_RULES if "LOCAL" in key else AMAZON_DELETE_RULES
@@ -724,18 +672,6 @@ def _decode_body(raw: bytes, encoding: str = "") -> bytes:
                 if encoding:
                     raise
     return raw
-
-
-def _json_request(
-    url: str,
-    *,
-    headers: dict | None = None,
-    data=None,
-    method: str | None = None,
-    timeout: int = 30,
-) -> dict:
-    body = _request(url, headers=headers, data=data, method=method, timeout=timeout)
-    return json.loads(body) if body.strip() else {}
 
 
 def _error_body(e: HTTPError, limit: int = 4096) -> str:
@@ -1886,7 +1822,7 @@ def device_login_status(device_file: Path) -> dict:
 def amazon_login() -> int:
     """Interactive: sign in once in a browser, register the device, save the refresh token."""
     try:
-        pending = start_device_login(_env("AP_TLD", "de"))
+        pending = start_device_login(_env("AP_TLD", "com"))
         device_file = Path(_env("STATE_DIR", "/data")) / DEVICE_FILE_NAME
         user_agent = _env("AP_USER_AGENT", DEFAULT_USER_AGENT)
     except (ConfigError, DeviceLoginError) as e:
@@ -4768,7 +4704,7 @@ def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
             continue
         leftover = sorted(member_ids & ours)
         if leftover:
-            done, gone_nodes, failed = _apply_in_batches(
+            _done, _gone, failed = _apply_in_batches(
                 lambda ids: album_children(album_id, "remove", ids), leftover, f"Empty album '{name}'")
             if failed:
                 errors += len(failed)

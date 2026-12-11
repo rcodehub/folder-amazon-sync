@@ -12,6 +12,7 @@ import binascii
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import importlib
 import json
 import os
@@ -25,6 +26,7 @@ import tempfile
 import sys
 import threading
 import time
+import zipfile
 from collections import deque
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -41,7 +43,7 @@ UI_SDK_VERSION = "0.1.0-beta.23"
 UI_SDK_PATH = f"/static/ui-sdk-web-{UI_SDK_VERSION}"
 
 MAX_BODY = 64 * 1024  # bytes accepted in a request body
-MAX_TRIGGER_BODY = 256 * 1024  # webhook senders (e.g. Immich workflows) may send large bodies
+MAX_TRIGGER_BODY = 256 * 1024  # webhook senders may send large bodies
 WEBHOOK_MAX_DELAY = 600  # a burst of triggers starts a sync at most this long after its first call
 MIN_WEBHOOK_SECRET = 32
 SESSION_TTL = 12 * 3600
@@ -76,20 +78,6 @@ SECRET_VARS = ("HEALTHCHECK_URL", "DASHBOARD_PASSWORD", "WEBHOOK_SECRET")
 DEVICE_FILE_NAME = "amazon_device.json"  # the Amazon sign-in; its token and cookies are masked too
 # Removed from the environment of the sync subprocess (it does not need them).
 DASHBOARD_ONLY_VARS = ("DASHBOARD_PASSWORD", "DASHBOARD_PASSWORD_FILE", "WEBHOOK_SECRET", "WEBHOOK_SECRET_FILE")
-
-# Shown on the Settings tab: (variable, default shown when unset). Nothing secret here.
-SHOWN_SETTINGS = (
-    ("SOURCE_DIR", "/photos"), ("TWO_WAY_SYNC", "false"), ("BACKUP_LOCAL_DELETE", "keep"),
-    ("BACKUP_AMAZON_DELETE", "ask"), ("TWO_WAY_LOCAL_DELETE", "ask"), ("TWO_WAY_AMAZON_DELETE", "ask"), ("DRY_RUN", "false"), ("AP_TLD", "de"),
-    ("AP_ALBUM_NAME", ""), ("FOLDER_ALBUMS", "off"), ("FOLDER_ALBUM_PREFIX", ""),
-    ("AP_PARENT_FOLDER", ""), ("AP_DELETE_MODE", "trash"), ("PRUNE_MODE", "none"),
-    ("PRUNE_MAX_COUNT", ""), ("PRUNE_KEEP_RECENT_DAYS", ""), ("SYNC_TYPES", "IMAGE"),
-    ("MAX_FILE_MB", "2048"), ("SKIP_RAW", "false"), ("EXCLUDE_PATTERNS", ""),
-    ("MIN_FILE_AGE_SECONDS", "120"), ("UPLOAD_WORKERS", "1"), ("MAX_UPLOAD_KBPS", ""),
-    ("VIDEO_USAGE_LIMIT_GB", ""), ("TRANSFER_WINDOW", ""),
-    ("TRANSFER_TIMEZONE", ""), ("MAX_DELETE_COUNT", "50"), ("MAX_DELETE_FRACTION", "0.2"), ("ALLOW_EMPTY_FOLDER", "false"),
-    ("AMAZON_MAX_RETRIES", "3"), ("SYNC_INTERVAL_HOURS", "6"),
-)
 
 _REDACT_PATTERNS = (
     re.compile(r"(?i)(x-api-key\s*[:=]\s*)\S+"),
@@ -397,20 +385,6 @@ def validate_setting(field, value):
     return None, "Unknown setting."
 
 
-DELETE_RULE_KEYS = ("BACKUP_LOCAL_DELETE", "BACKUP_AMAZON_DELETE", "TWO_WAY_LOCAL_DELETE", "TWO_WAY_AMAZON_DELETE")
-LEGACY_DELETE_KEYS = ("SYNC_MODE", "TWO_WAY_CONFLICTS", "REUPLOAD_MISSING")  # before 0.9.1
-
-
-def legacy_delete_rules(get):
-    """The four deletion rules from the settings before 0.9.1 (same as folder_sync's)."""
-    local = "delete" if str(get("SYNC_MODE") or "").strip().lower() == "mirror" else "keep"
-    reupload = _bool_text(get("REUPLOAD_MISSING") or "") == "true"
-    ask = str(get("TWO_WAY_CONFLICTS") or "ask").strip().lower() != "folder"
-    return {"BACKUP_LOCAL_DELETE": local, "BACKUP_AMAZON_DELETE": "ask" if reupload else "leave",
-            "TWO_WAY_LOCAL_DELETE": "ask" if ask else local,
-            "TWO_WAY_AMAZON_DELETE": "ask" if ask or reupload else "leave"}
-
-
 class SettingsStore:
     """STATE_DIR/settings.json: {"version": 1, "values": {"KEY": "value"}} (mode 0600)."""
 
@@ -432,17 +406,7 @@ class SettingsStore:
         values = data.get("values") if isinstance(data, dict) else None
         if not isinstance(values, dict):
             raise ConfigError(f"{self.path} is not a settings file; fix or delete it")
-        if not any(k in values for k in DELETE_RULE_KEYS):  # saved before 0.9.1
-            values = {**values, **legacy_delete_rules(values.get)}
         return {k: str(v) for k, v in values.items() if k in SETTINGS_BY_KEY}
-
-    def needs_migration(self):
-        """The file predates 0.9.1's deletion rules (ensure_settings rewrites it)."""
-        try:
-            values = json.loads(self.path.read_text(encoding="utf-8")).get("values")
-        except (OSError, ValueError, AttributeError):
-            return False
-        return isinstance(values, dict) and not any(k in values for k in DELETE_RULE_KEYS)
 
     def save(self, values):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -555,9 +519,6 @@ def initial_settings(environ, state_dir):
                 continue
             print(f"dashboard: ignoring container variable {key} ({problem})", file=sys.stderr, flush=True)
         values[key] = field["default"]
-    if not any(_env(k, None, environ) for k in DELETE_RULE_KEYS) and any(
-            _env(k, None, environ) for k in LEGACY_DELETE_KEYS):
-        values.update(legacy_delete_rules(lambda k: _env(k, None, environ)))
     if _env("DRY_RUN", None, environ) is None and not (state_dir / "state.json").exists():
         values["DRY_RUN"] = "true"
     if _env("AP_TLD", None, environ) is None:
@@ -572,7 +533,7 @@ def initial_settings(environ, state_dir):
 
 def ignored_variables(environ, saved):
     """Container variables that a saved setting overrides (shown so nobody wonders)."""
-    out = [k for k in LEGACY_DELETE_KEYS if _env(k, None, environ) is not None]  # replaced in 0.9.1
+    out = []
     for key, field in SETTINGS_BY_KEY.items():
         raw = _env(key, None, environ)
         if raw is None:
@@ -581,6 +542,41 @@ def ignored_variables(environ, saved):
         if value != saved.get(key, field["default"]):
             out.append(key)
     return out
+
+
+# Without a password the dashboard is open to the LAN. A web page on the internet could still
+# reach it through DNS rebinding (its own name pointed at this server's address), so an open
+# dashboard only answers to names a LAN uses: an IP address, a one-word name such as "tower",
+# a local suffix, or a name listed in DASHBOARD_ALLOWED_HOSTS (e.g. a reverse proxy's name).
+LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".localhost")
+
+
+def parse_allowed_hosts(text):
+    """'photos.example.com, *.home.example.com' -> lower-case names (no ports)."""
+    return tuple(h.strip().lower().rstrip(".") for h in re.split(r"[,\s]+", text) if h.strip())
+
+
+def local_host(host_header, allowed=()):
+    """True when the Host header names this server the way a LAN does (see above)."""
+    host = (host_header or "").strip().lower()
+    if not host:
+        return True  # not a browser (browsers always send Host)
+    if host.startswith("["):
+        host = host[1:host.find("]")] if "]" in host else host[1:]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    host = host.rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if "." not in host or host.endswith(LOCAL_SUFFIXES):
+        return True
+    for name in allowed:
+        if host == name or (name.startswith("*.") and host.endswith(name[1:])):
+            return True
+    return False
 
 
 class Config:
@@ -632,6 +628,7 @@ class Config:
         self.port = int(port)
         self.bind = self._get("DASHBOARD_BIND", "0.0.0.0")
         self.password = self._get("DASHBOARD_PASSWORD") or ""
+        self.allowed_hosts = parse_allowed_hosts(self._get("DASHBOARD_ALLOWED_HOSTS") or "")
         self.webhook_secret = self._get("WEBHOOK_SECRET") or ""
         self.webhook_problem = None
         if self.webhook_secret and len(self.webhook_secret) < MIN_WEBHOOK_SECRET:
@@ -644,31 +641,11 @@ class Config:
         self.metrics = self._bool("METRICS", False)
         self.version_check = self._bool("VERSION_CHECK", True)
         self.state_dir = Path(self._get("STATE_DIR", "/data"))
-        self.tld = (self._get("AP_TLD", "de") or "de").strip()
+        self.tld = (self._get("AP_TLD", "com") or "com").strip()
         self.user_agent = self._get("AP_USER_AGENT") or None
         self.secrets = {v for v in (self._get(n) for n in SECRET_VARS) if v and len(v) >= 4}
-        self.settings = []
-        for name, default in SHOWN_SETTINGS:
-            value = (self._get(name) or default or "").strip()
-            self.settings.append((name, value or "-"))
-        self.settings.append(("HEALTHCHECK_URL", "set" if self._get("HEALTHCHECK_URL") else "-"))
         self.window_spec = self._get("TRANSFER_WINDOW") or ""
         self.window_tz = self._get("TRANSFER_TIMEZONE") or self._get("TZ") or "UTC"
-
-
-def _safe_url(value):
-    """Scheme://host[:port] only - drops user info, path and query."""
-    parts = urlsplit(value or "")
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return "-"
-    host = parts.hostname
-    if ":" in host:
-        host = f"[{host}]"
-    try:
-        port = f":{parts.port}" if parts.port else ""
-    except ValueError:
-        port = ""
-    return f"{parts.scheme}://{host}{port}"
 
 
 def upload_window_state(spec, tz_name, now=None):
@@ -765,6 +742,20 @@ class Scheduler:
         self.stopping = False
         self.output = deque(maxlen=200)  # last lines printed by the current/last run
         self.runs_started = 0
+        self.held = False  # a restore is replacing the sync's files: no run may start
+
+    def hold(self):
+        """Keep runs from starting (restore). False when a run is busy or stopping."""
+        with self.cond:
+            if self.current is not None or self.stopping or self.held:
+                return False
+            self.held = True
+            return True
+
+    def release(self):
+        with self.cond:
+            self.held = False
+            self.cond.notify_all()
 
     # requests (called from HTTP threads)
 
@@ -823,6 +814,9 @@ class Scheduler:
                 while True:
                     if self.stopping:
                         return
+                    if self.held:
+                        self.cond.wait(timeout=1)
+                        continue
                     now = self.clock()
                     if self.pending is not None and now >= self.pending["not_before"]:
                         job, self.pending = self.pending, None
@@ -854,6 +848,10 @@ class Scheduler:
         started = self.clock()
         with self.cond:
             if self.stopping:
+                return
+            if self.held:  # a restore began after this job was picked: run it afterwards
+                if job["reason"] != "schedule" and self.pending is None:
+                    self.pending = job
                 return
             self.output.clear()
             try:
@@ -995,6 +993,122 @@ def read_index_info(state_dir):
     if info is None and not rescan:
         return None
     return {**(info or {}), "rescan_requested": rescan}
+
+
+# Backup and restore -------------------------------------------------------------------
+#
+# One zip file with everything the sync has learned (which photo is which Amazon file, the
+# Amazon library index, settings, conflict decisions, the look), so a new container or lost
+# appdata carries on where the old one stopped instead of reading and matching everything
+# again. The Amazon sign-in is only included when asked for (it opens the Amazon account);
+# the dashboard password, the log and the preview cache never are.
+
+BACKUP_FORMAT = 1
+PREVIEW_DIR = "previews"  # preview cache in STATE_DIR (never backed up)
+BACKUP_FILES = ("settings.json", "state.json", "amazon_index.json", "amazon_index_info.json",
+                "conflicts.json", "conflict_decisions.json", "ui.json", "errors_cleared.json")
+BACKUP_DIR = "backups"  # in STATE_DIR: the copy of the current files saved before each restore
+BACKUP_KEEP = 3  # copies kept there
+MAX_BACKUP_UPLOAD = 1024 * 1024 * 1024  # bytes accepted for a restore
+MAX_BACKUP_MEMBER = 512 * 1024 * 1024  # one file inside the zip, unpacked
+
+
+class BackupError(Exception):
+    """A backup that can't be restored (the message is shown on the dashboard)."""
+
+
+def backup_name(now=None):
+    stamp = (now or datetime.now()).strftime("%Y-%m-%d-%H%M")
+    return f"folder-amazon-sync-backup-{stamp}.zip"
+
+
+def write_backup(state_dir, out, include_signin, version):
+    """Write a backup zip of STATE_DIR to the path `out`. Returns its manifest."""
+    state_dir = Path(state_dir)
+    names = [n for n in BACKUP_FILES if (state_dir / n).is_file()]
+    if include_signin and (state_dir / DEVICE_FILE_NAME).is_file():
+        names.append(DEVICE_FILE_NAME)
+    try:
+        synced = json.loads((state_dir / "state.json").read_text(encoding="utf-8")).get("synced")
+        photos = len(synced) if isinstance(synced, dict) else 0
+    except (OSError, ValueError, AttributeError):
+        photos = 0
+    manifest = {"app": APP_NAME, "format": BACKUP_FORMAT, "version": version,
+                "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "files": names, "signin": DEVICE_FILE_NAME in names, "photos": photos}
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        z.writestr("manifest.json", json.dumps(manifest, indent=2))
+        for name in names:
+            z.write(state_dir / name, name)
+    return manifest
+
+
+def _member_json(z, info):
+    if info.file_size > MAX_BACKUP_MEMBER:
+        raise BackupError(f"{info.filename} in the backup is too large.")
+    with z.open(info) as f:
+        data = f.read(MAX_BACKUP_MEMBER + 1)
+    if len(data) > MAX_BACKUP_MEMBER:
+        raise BackupError(f"{info.filename} in the backup is too large.")
+    try:
+        parsed = json.loads(data)
+    except ValueError:
+        raise BackupError(f"{info.filename} in the backup is damaged.") from None
+    if not isinstance(parsed, dict):
+        raise BackupError(f"{info.filename} in the backup is damaged.")
+    return data, parsed
+
+
+def read_backup(path, state_version):
+    """Check a backup zip. Returns (manifest, {file name: bytes}); raises BackupError."""
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError):
+        raise BackupError("This is not a Folder-Amazon-Sync backup (not a zip file).") from None
+    allowed = set(BACKUP_FILES) | {DEVICE_FILE_NAME}
+    files, parsed = {}, {}
+    with z:
+        infos = {i.filename: i for i in z.infolist() if not i.is_dir()}
+        if "manifest.json" not in infos:
+            raise BackupError("This is not a Folder-Amazon-Sync backup (no manifest.json).")
+        try:
+            _, manifest = _member_json(z, infos.pop("manifest.json"))
+        except BackupError:
+            raise BackupError("This is not a Folder-Amazon-Sync backup (damaged manifest.json).") from None
+        if manifest.get("app") != APP_NAME:
+            raise BackupError("This is not a Folder-Amazon-Sync backup.")
+        if manifest.get("format") != BACKUP_FORMAT:
+            raise BackupError("This backup was made by a newer version of Folder-Amazon-Sync; update first.")
+        for name, info in infos.items():
+            if name not in allowed:
+                raise BackupError(f"The backup holds a file it shouldn't: {name[:80]}")
+            try:
+                files[name], parsed[name] = _member_json(z, info)
+            except zipfile.BadZipFile:
+                raise BackupError(f"{name} in the backup is damaged.") from None
+    if "state.json" not in files:
+        raise BackupError("The backup has no sync state (state.json).")
+    if parsed["state.json"].get("version") != state_version:
+        raise BackupError("The sync state in this backup is from a different version of Folder-Amazon-Sync.")
+    if "settings.json" in parsed and not isinstance(parsed["settings.json"].get("values"), dict):
+        raise BackupError("settings.json in the backup is damaged.")
+    return manifest, files
+
+
+def _write_private(path, data):
+    """Write bytes atomically with mode 0600."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def read_status_file(state_dir):
@@ -1474,7 +1588,7 @@ class Previews:
         return found
 
     def _cache(self):
-        return Path(self.config.state_dir) / "previews"
+        return Path(self.config.state_dir) / PREVIEW_DIR
 
     def _write_cached(self, name, kind, data):
         tmp = self._cache() / f".{name}.tmp"
@@ -1776,6 +1890,75 @@ class Dashboard:
         os.replace(tmp, self.look_path)
         return look
 
+    # backup and restore
+
+    def make_backup(self, include_signin, out=None):
+        """Write a backup zip (a temp file in STATE_DIR unless `out` is given). Returns (path, manifest)."""
+        if out is None:
+            fd, name = tempfile.mkstemp(dir=self.config.state_dir, prefix=".backup-", suffix=".zip")
+            os.close(fd)
+            out = Path(name)
+        try:
+            manifest = write_backup(self.config.state_dir, out, include_signin, read_version())
+        except BaseException:
+            Path(out).unlink(missing_ok=True)
+            raise
+        return Path(out), manifest
+
+    def _keep_current_files(self):
+        """Save the current files to STATE_DIR/backups before a restore; keeps the newest few."""
+        folder = self.config.state_dir / BACKUP_DIR
+        folder.mkdir(mode=0o700, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+        path, _ = self.make_backup(True, folder / f"before-restore-{stamp}.zip")
+        os.chmod(path, 0o600)
+        for old in sorted(folder.glob("before-restore-*.zip"))[:-BACKUP_KEEP]:
+            old.unlink(missing_ok=True)
+        return path
+
+    def restore_backup(self, path, include_signin):
+        """Replace the sync's files with a checked backup. Returns a summary; raises BackupError."""
+        manifest, files = read_backup(path, self.amazon_login.module().STATE_VERSION)
+        settings = None
+        if "settings.json" in files:
+            values = json.loads(files["settings.json"])["values"]
+            settings = {k: str(v) for k, v in values.items() if k in SETTINGS_BY_KEY}
+            try:
+                Config(self.config.environ, settings)
+            except ConfigError as e:
+                raise BackupError(f"The settings in the backup can't be used: {e}") from None
+        if not self.scheduler.hold():
+            raise BackupError("A run is busy. Stop it or wait until it ends, then restore.")
+        try:
+            state_dir = self.config.state_dir
+            kept = self._keep_current_files()
+            signin = include_signin and DEVICE_FILE_NAME in files
+            with self.store.lock, self.conflict_lock:
+                for name in BACKUP_FILES:
+                    if name in files:
+                        _write_private(state_dir / name, files[name])
+                    else:
+                        (state_dir / name).unlink(missing_ok=True)
+                if signin:
+                    _write_private(state_dir / DEVICE_FILE_NAME, files[DEVICE_FILE_NAME])
+                shutil.rmtree(state_dir / PREVIEW_DIR, ignore_errors=True)  # its ids may mean other photos now
+                old_interval, old_check = self.config.interval_hours, self.config.version_check
+                self.config.reload(self.store.load())
+            if self.config.interval_hours != old_interval:
+                self.scheduler.interval_changed()
+            if self.config.version_check != old_check:
+                self.version.set_enabled(self.config.version_check)
+        finally:
+            self.scheduler.release()
+        print(f"dashboard: restored a backup from {manifest.get('created', '?')} ({len(files)} file(s)"
+              f"{', with the Amazon sign-in' if signin else ''}); the files before it are in {kept}", flush=True)
+        photos = manifest.get("photos")
+        return {"status": "restored", "created": manifest.get("created"),
+                "version": manifest.get("version"),
+                "photos": photos if isinstance(photos, int) and not isinstance(photos, bool) else None,
+                "signin": signin, "signin_in_backup": DEVICE_FILE_NAME in files,
+                "kept": f"{BACKUP_DIR}/{kept.name}"}
+
     @staticmethod
     def _index_static():
         """Exact map of URL path -> file. Requests are looked up here, never joined to a path."""
@@ -1898,13 +2081,13 @@ class Dashboard:
             "interval_hours": self.config.interval_hours,
             "upload_window": upload_window_state(self.config.window_spec, self.config.window_tz),
             "storage": storage,
-            "settings": [{"name": n, "value": v} for n, v in self.config.settings],
             "auth": "password" if self.auth_enabled else "none",
             "actions_enabled": True,
             "webhook": {"enabled": bool(self.config.webhook_secret), "problem": self.config.webhook_problem,
                         "debounce_seconds": self.config.debounce},
             "metrics_enabled": self.config.metrics,
             "mode": "two_way" if self.config._bool("TWO_WAY_SYNC", False) else "backup",
+            "first_run": not (self.config.state_dir / "state.json").exists(),  # nothing synced here yet
             "amazon_login": self.amazon_login.status(),
             "version": self.version.status(),
             "recent_errors": errors,
@@ -2179,15 +2362,106 @@ class Handler(BaseHTTPRequestHandler):
         expected = self.app.csrf_token(identity)
         return bool(token) and hmac.compare_digest(str(token), expected) and self._same_origin()
 
+    def _authorized(self, form=None):
+        """Identity for a request that changes something: signed in, with the CSRF token, from this
+        page. None after an error response."""
+        identity = self._require_auth()
+        if identity is None:
+            return None
+        token = self.headers.get("X-CSRF-Token") or (form or {}).get("csrf")
+        if not self._check_csrf(identity, token):
+            self._log(HTTPStatus.FORBIDDEN)
+            self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
+            return None
+        return identity
+
+    # backup and restore
+
+    def _backup(self):
+        if self._require_auth() is None:
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        signin = query.get("signin", ["0"])[0] == "1"
+        try:
+            path, _ = self.app.make_backup(signin)
+        except OSError as e:
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"could not make the backup ({e.strerror})")
+        try:
+            size = path.stat().st_size
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f'attachment; filename="{backup_name()}"')
+            self.send_header("Cache-Control", "no-store")
+            for name, value in SECURITY_HEADERS.items():
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                with open(path, "rb") as f:
+                    shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+        finally:
+            path.unlink(missing_ok=True)
+        print(f"dashboard: backup downloaded{' (with the Amazon sign-in)' if signin else ''}", flush=True)
+
+    def _restore(self):
+        if self._authorized() is None:
+            self.close_connection = True
+            return
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            self.close_connection = True
+            return self._error(HTTPStatus.LENGTH_REQUIRED, "Content-Length required")
+        raw = self.headers.get("Content-Length", "") or ""
+        if not raw.isdigit() or int(raw) == 0:
+            self.close_connection = True
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": "No backup file was sent."})
+        length = int(raw)
+        if length > MAX_BACKUP_UPLOAD:
+            self.close_connection = True
+            return self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "The file is too large for a backup."})
+        signin = parse_qs(urlsplit(self.path).query).get("signin", ["0"])[0] == "1"
+        fd, name = tempfile.mkstemp(dir=self.app.config.state_dir, prefix=".restore-", suffix=".zip")
+        upload = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                left = length
+                while left:
+                    chunk = self.rfile.read(min(left, 1024 * 1024))
+                    if not chunk:
+                        self.close_connection = True
+                        return self._json(HTTPStatus.BAD_REQUEST, {"error": "The upload was cut off."})
+                    f.write(chunk)
+                    left -= len(chunk)
+            try:
+                result = self.app.restore_backup(upload, signin)
+            except BackupError as e:
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
+            except (OSError, ConfigError) as e:
+                return self._json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                                  {"error": f"The backup could not be restored ({getattr(e, 'strerror', None) or e})."})
+            return self._json(HTTPStatus.OK, result)
+        finally:
+            upload.unlink(missing_ok=True)
+
     # routing
 
     def do_HEAD(self):
         self.do_GET()
 
+    def _host_refused(self):
+        """An open dashboard (no password) refuses names a LAN doesn't use (DNS rebinding)."""
+        if self.app.auth_enabled or local_host(self.headers.get("Host"), self.app.config.allowed_hosts):
+            return False
+        self.close_connection = True
+        self._error(HTTPStatus.FORBIDDEN, "This dashboard has no password, so it only answers to its IP address "
+                    "or a local name. Set a password, or add this name to DASHBOARD_ALLOWED_HOSTS.")
+        return True
+
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/healthz":
             return self._send(HTTPStatus.OK, "ok\n")
+        if self._host_refused():
+            return
         if path.startswith("/static/"):
             return self._static(path)
         if path == "/favicon.ico":
@@ -2222,6 +2496,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.command != "HEAD":
                 self.wfile.write(data)
             return
+        if path == "/api/backup":
+            return self._backup()
         if path == "/api/status":
             if self._require_auth() is None:
                 return
@@ -2250,18 +2526,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/verify", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/verify", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/api/restore", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
     def do_POST(self):
         path = urlsplit(self.path).path
         if path == "/api/trigger":
-            return self._trigger()
+            return self._trigger()  # needs the webhook secret, whatever the name
+        if self._host_refused():
+            return
         return self._post(path)
 
     def do_PUT(self):
-        # Immich workflow webhooks can be configured to use PUT
+        # some webhook senders can only use PUT
         if urlsplit(self.path).path == "/api/trigger":
             return self._trigger()
         self._error(HTTPStatus.METHOD_NOT_ALLOWED, "method not allowed")
@@ -2274,6 +2552,8 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path):
         if path.startswith("/api/amazon-login/"):
             return self._amazon_login(path.rsplit("/", 1)[1])
+        if path == "/api/restore":
+            return self._restore()
         body = self._read_body()
         if body is None:
             return
@@ -2290,12 +2570,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/password":
             return self._password(form)
         if path in ("/api/settings", "/api/ui/look"):
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             if path == "/api/ui/look":
                 try:
                     return self._json(HTTPStatus.OK, {"status": "saved", "look": self.app.save_look(form)})
@@ -2305,12 +2582,9 @@ class Handler(BaseHTTPRequestHandler):
             self._log(status)
             return self._json(status, self._scrub(result))
         if path == "/api/sync":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             dry_run = str(form.get("dry_run", "")).lower() in ("1", "true", "yes", "on")
             result = self.app.scheduler.request_now(dry_run, "dry run button" if dry_run else "sync button")
             self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
@@ -2318,12 +2592,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "dry_run": dry_run})
             return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         if path == "/api/conflicts":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             status, body = self.app.save_conflict_decisions(form.get("decisions"))
             if status != HTTPStatus.OK:
                 self._log(status)
@@ -2333,12 +2604,9 @@ class Handler(BaseHTTPRequestHandler):
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, body)
         if path == "/api/amazon-rescan":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             flag = self.app.config.state_dir / RESCAN_FLAG
             try:
                 flag.write_text("asked for on the dashboard\n", encoding="utf-8")
@@ -2347,24 +2615,18 @@ class Handler(BaseHTTPRequestHandler):
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, {"status": "requested"})
         if path in ("/api/run/pause", "/api/run/resume", "/api/run/stop"):
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             result = self.app.scheduler.control(path.rsplit("/", 1)[1])
             self._log(HTTPStatus.OK if result != "idle" else HTTPStatus.CONFLICT)
             if result == "idle":
                 return self._json(HTTPStatus.CONFLICT, {"status": "idle", "error": "nothing is running"})
             return self._json(HTTPStatus.OK, {"status": result})
         if path == "/api/errors/clear":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             times = [m.group(1) for m in map(_LOG_LINE.match, read_log_tail(self.app.config.state_dir, lines=1000)) if m]
             if times:
                 path_ = self.app.config.state_dir / ERRORS_CLEARED_FILE
@@ -2373,12 +2635,9 @@ class Handler(BaseHTTPRequestHandler):
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, {"status": "cleared"})
         if path == "/api/log/clear":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             try:
                 clear_log(self.app.config.state_dir)
             except OSError as e:
@@ -2387,36 +2646,27 @@ class Handler(BaseHTTPRequestHandler):
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, {"status": "cleared"})
         if path == "/api/verify":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             result = self.app.scheduler.request_now(False, "verify button", verify=True)
             self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
             if result == "queued":
                 return self._json(HTTPStatus.ACCEPTED, {"status": "queued"})
             return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         if path == "/api/repair":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             result = self.app.scheduler.request_now(False, "re-upload missing button", repair=True)
             self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
             if result == "queued":
                 return self._json(HTTPStatus.ACCEPTED, {"status": "queued"})
             return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         if path == "/api/download":
-            identity = self._require_auth()
+            identity = self._authorized(form)
             if identity is None:
                 return
-            if not self._check_csrf(identity, self.headers.get("X-CSRF-Token") or form.get("csrf")):
-                self._log(HTTPStatus.FORBIDDEN)
-                return self._error(HTTPStatus.FORBIDDEN, "invalid CSRF token")
             result = self.app.scheduler.request_now(False, "download button", download_only=True)
             self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
             if result == "queued":
@@ -2607,7 +2857,7 @@ _SAFE_ID = re.compile(r"[0-9a-fA-F-]{8,64}")
 
 
 def _describe_trigger(body):
-    """' (<event>, asset <id>)' from a JSON webhook payload (e.g. Immich), else ''.
+    """' (<event>, asset <id>)' from a JSON webhook payload, else ''.
 
     The body is never validated or rejected; only these two fields are read, and only
     when they look like an event name and an ID (never file names or paths).
@@ -2664,12 +2914,6 @@ def ensure_settings(environ=None):
                   "remove it on the Settings tab. DASHBOARD_PASSWORD is no longer read", flush=True)
     store = SettingsStore(state_dir)
     if store.exists():
-        if store.needs_migration():
-            values = store.load()
-            store.save(values)
-            print("dashboard: settings moved to the 0.9.1 layout: one-way backup and two-way sync each have "
-                  "their own rules for deleted photos, set from your earlier settings ("
-                  + ", ".join(f"{k}={values[k]}" for k in DELETE_RULE_KEYS) + ")", flush=True)
         return False
     store.save(initial_settings(environ, state_dir))
     print(f"dashboard: settings are now kept in {store.path} and changed on the dashboard's Settings tab; "

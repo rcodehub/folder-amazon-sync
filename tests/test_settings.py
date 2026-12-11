@@ -33,48 +33,30 @@ class TestSchema(DashboardCase):
 
 class TestSeeding(DashboardCase):
     def test_first_start_copies_container_variables(self):
-        env = {"STATE_DIR": str(self.state), "SYNC_MODE": "mirror", "MAX_DELETE_COUNT": "75",
+        env = {"STATE_DIR": str(self.state), "BACKUP_LOCAL_DELETE": "delete", "MAX_DELETE_COUNT": "75",
                "UPLOAD_WORKERS": "99"}  # out of range: ignored, default used
         self.assertTrue(dashboard.ensure_settings(env))
         values = json.loads((self.state / "settings.json").read_text())["values"]
-        # the old SYNC_MODE variable becomes the per-mode rules (0.9.1)
         self.assertEqual((values["BACKUP_LOCAL_DELETE"], values["BACKUP_AMAZON_DELETE"],
                           values["TWO_WAY_LOCAL_DELETE"], values["TWO_WAY_AMAZON_DELETE"]),
-                         ("delete", "leave", "ask", "ask"))
-        self.assertNotIn("SYNC_MODE", values)
+                         ("delete", "ask", "ask", "ask"))
         self.assertEqual(values["MAX_DELETE_COUNT"], "75")
         self.assertEqual(values["UPLOAD_WORKERS"], "1")
         self.assertEqual(values["DRY_RUN"], "true")  # new install: starts with a dry run
         self.assertEqual(values["AP_TLD"], "de")  # from the existing Amazon sign-in
         self.assertEqual(oct((self.state / "settings.json").stat().st_mode & 0o777), "0o600")
         # never overwritten afterwards
-        self.assertFalse(dashboard.ensure_settings({"STATE_DIR": str(self.state), "SYNC_MODE": "accumulate"}))
+        self.assertFalse(dashboard.ensure_settings({"STATE_DIR": str(self.state), "BACKUP_LOCAL_DELETE": "keep"}))
         self.assertEqual(json.loads((self.state / "settings.json").read_text())["values"]["BACKUP_LOCAL_DELETE"],
                          "delete")
 
     def test_new_install_defaults(self):
         dashboard.ensure_settings({"STATE_DIR": str(self.state)})
         values = json.loads((self.state / "settings.json").read_text())["values"]
-        self.assertEqual({k: values[k] for k in dashboard.DELETE_RULE_KEYS},
+        self.assertEqual({k: values[k] for k in folder_sync.DELETE_RULE_KEYS},
                          {"BACKUP_LOCAL_DELETE": "keep", "BACKUP_AMAZON_DELETE": "ask",
                           "TWO_WAY_LOCAL_DELETE": "ask", "TWO_WAY_AMAZON_DELETE": "ask"})
         self.assertEqual(values["TWO_WAY_SYNC"], "false")
-
-    def test_saved_settings_from_0_9_0_are_moved_over(self):
-        write_settings(self.state, SYNC_MODE="mirror", TWO_WAY_CONFLICTS="folder", REUPLOAD_MISSING="true",
-                       TWO_WAY_SYNC="true", MAX_DELETE_COUNT="9")
-        self.assertFalse(dashboard.ensure_settings({"STATE_DIR": str(self.state)}))
-        values = json.loads((self.state / "settings.json").read_text())["values"]
-        self.assertEqual({k: values[k] for k in dashboard.DELETE_RULE_KEYS},
-                         {"BACKUP_LOCAL_DELETE": "delete", "BACKUP_AMAZON_DELETE": "ask",
-                          "TWO_WAY_LOCAL_DELETE": "delete", "TWO_WAY_AMAZON_DELETE": "ask"})
-        self.assertEqual((values["TWO_WAY_SYNC"], values["MAX_DELETE_COUNT"]), ("true", "9"))
-        for old in dashboard.LEGACY_DELETE_KEYS:
-            self.assertNotIn(old, values)
-        # the dashboard and the sync agree on the old rules
-        for old in ({}, {"SYNC_MODE": "mirror"}, {"TWO_WAY_CONFLICTS": "folder"}, {"REUPLOAD_MISSING": "on"},
-                    {"SYNC_MODE": "mirror", "TWO_WAY_CONFLICTS": "folder", "REUPLOAD_MISSING": "true"}):
-            self.assertEqual(dashboard.legacy_delete_rules(old.get), folder_sync.legacy_delete_rules(old.get), old)
 
     def test_existing_install_keeps_its_dry_run(self):
         (self.state / "state.json").write_text("{}")
@@ -83,7 +65,7 @@ class TestSeeding(DashboardCase):
 
 
 class SettingsCase(DashboardCase):
-    extra_env = {"SYNC_MODE": "mirror"}
+    extra_env = {"BACKUP_LOCAL_DELETE": "delete"}
 
     def setUp(self):
         super().setUp()
@@ -109,7 +91,7 @@ class TestSettingsApi(SettingsCase):
         view = self.get_view()
         self.assertTrue(view["editable"])
         self.assertFalse(view["saved"])
-        self.assertEqual(view["values"]["BACKUP_LOCAL_DELETE"], "delete")  # from SYNC_MODE=mirror
+        self.assertEqual(view["values"]["BACKUP_LOCAL_DELETE"], "delete")  # from the container variable
         self.assertEqual([s["id"] for s in view["sections"]][:3], ["mode", "backup", "two_way"])
         mode = view["sections"][0]["fields"][0]
         self.assertEqual((mode["key"], mode["display"], len(mode["option_help"])), ("TWO_WAY_SYNC", "cards", 2))
@@ -180,7 +162,9 @@ class TestSettingsApi(SettingsCase):
 
     def test_ignored_variables_are_listed(self):
         self.save({"DRY_RUN": "true"})
-        self.assertEqual(self.get_view()["ignored_variables"], ["SYNC_MODE"])  # replaced by the rules in 0.9.1
+        self.assertEqual(self.get_view()["ignored_variables"], [])  # the variable was copied in
+        self.save({"BACKUP_LOCAL_DELETE": "keep"})
+        self.assertEqual(self.get_view()["ignored_variables"], ["BACKUP_LOCAL_DELETE"])
 
     def test_prune_in_a_mode_that_deletes_is_not_an_error(self):
         # switching modes must never make saved settings invalid
@@ -231,7 +215,7 @@ class TestSyncUsesSettingsFile(FolderTestCase):
     def test_settings_file_wins_over_container_variables(self):
         for i in range(3):
             self.put(f"f{i}.jpg")
-        write_settings(self.state_dir, SYNC_MODE="mirror", AP_TLD="de")
+        write_settings(self.state_dir, BACKUP_LOCAL_DELETE="delete", AP_TLD="de")
         self.run_sync(SYNC_MODE="accumulate")
         node = self.state()["synced"]["f0.jpg"]
         (self.src / "f0.jpg").unlink()

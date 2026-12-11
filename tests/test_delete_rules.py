@@ -145,29 +145,6 @@ class TestSwitchingModes(RulesCase):
 
 
 class TestMigration(FolderTestCase):
-    def test_legacy_rules(self):
-        cases = [
-            ({}, ("keep", "leave", "ask", "ask")),
-            ({"SYNC_MODE": "mirror"}, ("delete", "leave", "ask", "ask")),
-            ({"REUPLOAD_MISSING": "true"}, ("keep", "ask", "ask", "ask")),
-            ({"SYNC_MODE": "mirror", "TWO_WAY_CONFLICTS": "folder"}, ("delete", "leave", "delete", "leave")),
-            ({"TWO_WAY_CONFLICTS": "folder", "REUPLOAD_MISSING": "true"}, ("keep", "ask", "keep", "ask")),
-        ]
-        for old, expected in cases:
-            with self.subTest(old=old):
-                rules = folder_sync.legacy_delete_rules(old.get)
-                self.assertEqual(tuple(rules[k] for k in folder_sync.DELETE_RULE_KEYS), expected)
-
-    def test_saved_settings_from_0_9_0(self):
-        (self.state_dir / "settings.json").write_text(json.dumps({"version": 1, "values": {
-            "SYNC_MODE": "mirror", "TWO_WAY_CONFLICTS": "ask", "REUPLOAD_MISSING": "false", "DRY_RUN": "false"}}))
-        values = folder_sync.load_settings(self.state_dir)
-        self.assertEqual({k: values[k] for k in folder_sync.DELETE_RULE_KEYS},
-                         {"BACKUP_LOCAL_DELETE": "delete", "BACKUP_AMAZON_DELETE": "leave",
-                          "TWO_WAY_LOCAL_DELETE": "ask", "TWO_WAY_AMAZON_DELETE": "ask"})
-        self.assertNotIn("SYNC_MODE", values)
-        self.assertIsNone(folder_sync.migrate_settings({"BACKUP_LOCAL_DELETE": "keep"}))
-
     def test_container_variables_only(self):
         # no dashboard settings and only the old variables: they still decide
         self.put("a.jpg")

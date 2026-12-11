@@ -10,75 +10,41 @@
   <ReadMe>https://github.com/rcodehub/folder-amazon-sync#readme</ReadMe>
   <TemplateURL>https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/my-Folder-Amazon-Sync.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/rcodehub/folder-amazon-sync/main/unraid/icon.png</Icon>
-  <Overview>Folder-Amazon-Sync backs up a photo folder or share to Amazon Photos. It uploads new and changed photos (and videos if you want) on a schedule, recognises moved and renamed files, and can make one Amazon album per subfolder. Everything is set up in the web dashboard: sign in to Amazon, all settings (changes apply without restarting the container), themes, live progress, the log, Sync now and update notices.[br][br]
-Setup: set the photos folder, start the container, open the WebUI and click "Sign in to Amazon". New installs start with a dry run: check the log, then turn Dry run off on the Settings tab.[br][br]
-Deleting: by default nothing is ever deleted from Amazon. Choose "Move them to the Amazon trash" on the Settings tab to mirror local deletions; the dashboard tells you which limit to raise for a whole folder or the last photos.[br][br]
-Amazon Photos has no public API. This uses the endpoints of Amazon's own apps and may stop working if Amazon changes them.</Overview>
+  <Overview>Folder-Amazon-Sync backs up a photo folder or share to Amazon Photos, as a one-way backup or a two-way sync that also downloads photos added on Amazon (for example by the phone app). Everything is set up in its web dashboard: Amazon sign-in, settings with explanations, live progress with pause and stop, the log, themes and update notices.[br][br]
+[b]Features[/b][br]
+- Uploads only new and changed photos (videos optional); moved and renamed files keep their Amazon copy[br]
+- Optional album per subfolder; in two-way sync, photos moved to another album on Amazon move to its folder[br]
+- Photos deleted on one side only, or that differ, wait on the Conflicts tab with previews (HEIC and RAW too); nothing in your folder is deleted without your choice[br]
+- Verify contents by checksum, re-upload missing photos, dry run, deletion safety limits[br]
+- Backup and restore of everything the app has learned, so a new container skips the long first run[br][br]
+[b]Setup[/b][br]
+Create the Data folder with owner 99:100, set the Photos folder, start the container, open the WebUI, set a password and click "Sign in to Amazon". New installs start with a dry run.[br][br]
+[b]Security[/b][br]
+Do NOT expose the dashboard to the internet (no port forwarding, reverse proxy or tunnel); use a VPN for remote access. It holds your Amazon sign-in and can delete photos on Amazon.[br][br]
+In active development: updates can come often. Amazon Photos has no public API; this uses the endpoints of Amazon's own apps and may stop working if Amazon changes them. Keep another backup.</Overview>
   <Changes>
+### 1.0.0 (2026-12-10)
+- First stable release.
+- Backup and restore on the Settings tab: one file with everything the app has learned, so a new container skips the long first run. The Amazon sign-in is only included if you choose.
+- A dashboard without a password only answers to its IP address or a local name (protection against malicious web pages). DASHBOARD_ALLOWED_HOSTS adds names such as a reverse proxy's.
+- Shorter README with a clear warning: never expose the dashboard to the internet.
+- The settings from before 0.9.1 (SYNC_MODE, TWO_WAY_CONFLICTS, REUPLOAD_MISSING) are no longer read; saved settings were converted long ago.
 ### 0.9.7 (2026-12-10)
 - Two-way sync: a photo moved to another album on Amazon (or sorted into an album later, e.g. from the phone) moves to that album's folder. Photos put into several albums are asked about on the Conflicts tab.
 - New settings: albums that never decide a folder (e.g. Favorites), and an optional wait before downloading photos that aren't in an album yet.
-### 0.9.6 (2026-12-10)
-- Easier-to-read log with highlighted warnings and errors and a divider where each run starts.
-- Appearance: choose from about 20 common fonts (Arial, Verdana, Segoe UI, Georgia ...); the font list no longer hides under the Shadows setting.
-### 0.9.5 (2026-12-10)
-- Fixed: choosing a decision for a whole folder on the Conflicts tab sometimes opened the folder.
-### 0.9.4 (2026-12-10)
-- Photos are compared by content: a photo deleted on Amazon that still has an identical copy there is linked to it instead of being asked about.
-- Verify contents button: compares every photo with its Amazon copy; differences are listed under Conflicts to decide which version to keep.
-- Picture previews on the Conflicts tab, with both versions side by side for differences; HEIC and camera RAW photos are shown in every browser.
-### 0.9.3 (2026-12-10)
-- Conflicts tab handles hundreds or thousands of photos: grouped by folder (album), one decision for a whole folder or group, whole deleted folders marked, search, and group by top-level folder.
-### 0.9.2 (2026-12-10)
-- New look: larger text, the mode and run status in the header, and a Run now panel explaining each action.
-- Settings are saved automatically as you change them.
-- Ten more colour themes on the Appearance tab (21 in all).
-- Clear list button on the Recent errors tab.
-- Webhook settings removed from the Settings tab (still available as the WEBHOOK_SECRET container variable).
-### 0.9.1 (2026-12-10)
-- Settings tab: choose One-way backup or Two-way sync, each clearly explained, with its own settings for photos deleted in your folder and photos deleted on Amazon (keep, delete, upload again, or ask on the Conflicts tab). Your current settings are moved over unchanged, and switching modes keeps each mode's choices.
-- Clear log button on the Log tab.
-- The log now follows new lines automatically (unless you scroll up to read), with a Newest button to jump back.
-### 0.9.0 (2026-12-10)
-- Re-upload missing button, and a setting to do it every run: photos still in your folder that are gone from Amazon are uploaded again and put back into their albums. Photos in the Amazon trash are listed on the Conflicts tab so you can confirm (upload again or delete from the folder).
-### 0.8.0 (2026-12-10)
-- Progress on the dashboard for every long step: folders and files scanned, the Amazon library read with a bar, albums, uploads and downloads.
-- Pause, Resume and Stop buttons for every run. Stop keeps everything done so far; the next run carries on.
-- The Amazon library is remembered, so later runs only ask Amazon what changed. A full read happens once a week (Settings tab: Read the whole Amazon library every (days)) or with the new Read everything button.
-### 0.7.1 (2026-12-10)
-- Fixed: downloads from Amazon failed with "download link answered HTTP 302". The photos that failed are downloaded on the next run.
-### 0.7.0 (2026-12-09)
-- Two-way sync (Settings tab): photos on Amazon that were never in your folder are downloaded into it, in a folder named after their album, checked against Amazon's checksum and never overwriting anything.
-- Download from Amazon button for a one-off download.
-- Conflicts tab: a photo deleted on only one side is left alone and listed, and you decide later per photo or in bulk (delete on Amazon, restore, keep on one side, upload again, delete from the folder). Syncing carries on meanwhile.
-- The Photos folder is now mapped read/write. For an existing container, edit it and set the Photos folder's Access Mode to Read/Write to use downloads.
-### 0.6.1 (2026-12-09)
-- Fixed: "Dry run now" performed a real sync when the Dry run setting was off. It is now always a dry run.
-### 0.6.0 (2026-12-09)
-- Mirror mode: when a folder is deleted, its album (albums per subfolder) is removed from Amazon Photos too. Albums that also hold photos you added in Amazon Photos are kept, and this never trashes a photo.
-### 0.5.0 (2026-12-09)
-- Set, change or remove the dashboard password on the dashboard (top of the Settings tab). It is stored only as a salted hash in /data/auth.json. Changing or removing it needs the current password and signs out every other browser.
-- Without a password the dashboard is now fully open (like AutoExtract), with a warning banner and a Set a password button; it was read-only before.
-- DASHBOARD_PASSWORD in the template is now an optional starting password, copied in once.
-### 0.4.0 (2026-12-09)
-- All settings moved to the dashboard's new Settings tab, with explanations. Changes apply from the next run without restarting the container; the schedule, webhook and update check change at once. The template now only has the folders, port and dashboard password. On the first start, your current template values are copied over once; the old variables are then ignored (the Settings tab lists them so you can remove them).
-- Appearance tab: 11 colour themes in light and dark, the Classic, Console, Cockpit and Editorial styles, corners, spacing, font, shadows and page width (same set as AutoExtract), plus a light/dark switch in the header.
-- Fixed: after signing in to Amazon, the result card kept showing the "not signed in" error from the first run. Signing in now starts a sync right away.
-- Link to the devices signed in to your Amazon account, in the sign-in card.
-### 0.3.1 (2026-12-09)
-- Documentation only: the README was checked against the program, corrected and shortened. No change to how the container works.
-### 0.3.0 (2026-12-09)
-- New official name: Folder-Amazon-Sync. Template file is now my-Folder-Amazon-Sync.xml and the image tag is :latest.
-- Amazon sign-in is device login only: click "Sign in to Amazon" on the dashboard. The cookie settings (AP_SESSION_ID, AP_UBID_VALUE, AP_AT_VALUE) are removed and ignored.
-- Dashboard shows the running version and an "Update available" notice when a newer release is out (VERSION_CHECK=false turns the check off).
-- Deleting a whole folder or the last photos is easier: ALLOW_EMPTY_FOLDER=true allows an emptied folder, and the dashboard and log say exactly which setting to change when deletions are held back.
-- Template cleaned up: every setting is explained; rarely used settings (pruning, retries, webhook delay, DASHBOARD=false) were removed from the template but still work as extra variables.
-- Every release now has its own version number, image tag and GitHub release; CI refuses a release whose version was not raised.
-- Also included: the dashboard "Sign in to Amazon" button, and deleting single photos from small libraries no longer trips the deletion limits.
-### 0.1.0 (2026-12-07)
-- First release: folder-only spin-off of immich-amazon-sync.
+### 0.9.4 to 0.9.6 (2026-12-10)
+- Photos compared by content; Verify contents button; picture previews on the Conflicts tab (HEIC and RAW too).
+- Easier-to-read log with a divider per run; about 20 fonts to choose from.
+### 0.9.0 to 0.9.3 (2026-12-10)
+- One-way backup or two-way sync, each with its own rules for deleted photos; Re-upload missing; Conflicts tab grouped by folder for big libraries; settings saved automatically; new look with 21 themes.
+
+Full history: https://github.com/rcodehub/folder-amazon-sync/blob/main/CHANGELOG.md
 </Changes>
   <Category>Backup: MediaApp:Photos</Category>
+  <Date>2026-12-10</Date>
+  <MinVer>6.9.0</MinVer>
+  <License>https://github.com/rcodehub/folder-amazon-sync/blob/main/LICENSE</License>
+  <ExtraSearchTerms>amazon photos prime backup sync upload cloud photo picture album heic raw two-way</ExtraSearchTerms>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <ExtraParams>--user 99:100</ExtraParams>
   <PostArgs/>
@@ -86,8 +52,8 @@ Amazon Photos has no public API. This uses the endpoints of Amazon's own apps an
   <DonateLink/>
   <Requires>Create the Data folder with owner 99:100 before the first start (see the README). Sign in to Amazon once on the dashboard.</Requires>
 
-  <Config Name="Photos folder" Target="/photos" Default="/mnt/user/Photos" Mode="rw" Description="The folder or share to back up. Read/write so that two-way sync and Download from Amazon can save photos from Amazon into it; nothing else in it is ever changed or deleted by Folder-Amazon-Sync." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Photos</Config>
+  <Config Name="Photos folder" Target="/photos" Default="/mnt/user/Photos" Mode="rw" Description="The folder or share to back up. Read/write so that two-way sync and Download from Amazon can save photos from Amazon into it. Otherwise only album moves (two-way sync) and your choices on the Conflicts tab change it." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Photos</Config>
   <Config Name="Data" Target="/data" Default="/mnt/user/appdata/folder-amazon-sync" Mode="rw" Description="Keeps the sync state, the log and the Amazon sign-in. Create it with owner 99:100 first: mkdir -p /mnt/user/appdata/folder-amazon-sync &amp;&amp; chown 99:100 /mnt/user/appdata/folder-amazon-sync" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/folder-amazon-sync</Config>
-  <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Web dashboard (WebUI): status, live progress, log, Sync now and Sign in to Amazon. Keep it on your LAN; do not forward it to the internet." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Dashboard port" Target="8080" Default="8080" Mode="tcp" Description="Web dashboard (WebUI): status, live progress, log, Sync now and Sign in to Amazon. LAN only: never forward this port or publish it through a reverse proxy or tunnel; use a VPN for remote access." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
   <Config Name="Dashboard password" Target="DASHBOARD_PASSWORD" Default="" Description="Optional starting password, copied in on the first start. Afterwards set, change or remove the password on the dashboard (Settings tab); this field is then ignored. Without a password, anyone who can reach the dashboard can use it." Type="Variable" Display="always" Required="false" Mask="true"/>
 </Container>

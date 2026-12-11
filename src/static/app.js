@@ -3,6 +3,7 @@
 
 import { initSettings } from "/static/settings.js";
 import { initConflicts } from "/static/conflicts.js";
+import { initBackup } from "/static/backup.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -110,7 +111,9 @@ function renderAmazonLogin(s) {
   setFacts($("amazon-facts"), rows);
   const hint = info.active
       ? "A fresh Amazon session is fetched before every run. Sign in again to replace this device."
-      : "Nothing is synced until you sign in to Amazon once.";
+      : s.first_run
+        ? "Nothing is synced until you sign in to Amazon once. Moving from another container? Restore its backup (Settings tab, Backup and restore) before signing in, so the first run doesn't start from scratch."
+        : "Nothing is synced until you sign in to Amazon once.";
   $("amazon-hint").textContent = hint;
   $("login-trigger-button").textContent = info.active ? "Sign in again" : "Sign in to Amazon";
   setDisabled($("login-trigger"), !s.actions_enabled || !dialogsReady);
@@ -733,5 +736,6 @@ window.addEventListener("fas-theme", showMode);
 showMode();
 
 initSettings({ postJSON, notify, refresh });
+initBackup({ csrf, notify });
 conflicts = initConflicts({ postJSON, notify, refresh });
 refresh();

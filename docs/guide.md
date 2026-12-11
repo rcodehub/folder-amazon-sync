@@ -1,0 +1,122 @@
+# Folder-Amazon-Sync guide
+
+The details behind the [README](../README.md). The dashboard's API, status fields and security model are in [dashboard.md](dashboard.md).
+
+## What a sync does
+
+- Uploads new files and files whose content changed. Files still being copied in (changed within **Wait for new files**, `MIN_FILE_AGE_SECONDS`, default 120) wait for the next run.
+- Recognises moved and renamed files by size and MD5 and keeps their Amazon copy (renamed if needed) instead of uploading twice. A file that was moved *and* edited counts as deleted plus new.
+- When Amazon rejects an upload as a duplicate of a file already there (for example from the phone app), that copy is adopted and never trashed.
+- Skips hidden files and folders, symlinks, and NAS system folders (`@eaDir`, `#recycle`, `#snapshot`, `$RECYCLE.BIN`, `System Volume Information`, `lost+found`).
+- File types: common photo formats (`.jpg`, `.png`, `.heic`, `.webp`, `.tif`, `.avif`, `.jxl` and more) and about 30 camera RAW formats; videos (`.mp4`, `.mov`, `.mkv`, `.avi` and more) with **What to upload** set to photos and videos (`SYNC_TYPES=IMAGE,VIDEO`).
+- Writes to the photos folder only for two-way sync, **Download from Amazon**, album moves (two-way) and your choices on the Conflicts tab. State is kept in `/data/state.json`, the log in `/data/folder-sync.log`.
+
+**Albums:** **Albums per subfolder** `top` makes one album per first-level subfolder (`2024/Beach/a.jpg` → `2024`), `full` one per folder path (`2024 / Beach`). Only albums Folder-Amazon-Sync created are changed. When a folder is deleted or renamed and deleted photos are deleted on Amazon too, its album goes to the Amazon trash as well (a renamed folder gets a new album with the same photos); an album that also holds photos you added on Amazon is kept. **One album for everything** (`AP_ALBUM_NAME`) adds every upload to one extra album. Files are stored in the Amazon root, or in **Amazon folder** (`AP_PARENT_FOLDER`).
+
+## Modes and deleted photos
+
+**One-way backup** (default): your folder is the master; nothing is downloaded. **Two-way sync:** photos added on Amazon (for example by the phone app) are also downloaded into your folder. You can switch at any time: photos already synced stay synced, and each mode keeps its own deletion settings.
+
+| | One-way backup (default) | Two-way sync (default) |
+|---|---|---|
+| **When you delete a photo in your folder** (still on Amazon) | **Keep it on Amazon** | **Ask me** |
+| | Delete it on Amazon too · Ask me | Keep it on Amazon (not downloaded again) · Delete it on Amazon too |
+| **When a photo is deleted on Amazon** (still in your folder) | **Ask me** | **Ask me** |
+| | Upload it again · Leave it deleted on Amazon | Upload it again · Leave it deleted on Amazon |
+
+- **Delete it on Amazon too** moves it to the Amazon Photos trash (or only out of its albums with **How to delete** `album_only`), within the deletion safety limits below.
+- **Ask me** for a photo deleted on Amazon: one in the Amazon trash may have been deleted on purpose, so it is listed on the Conflicts tab; one deleted for good (trash emptied) is uploaded again.
+- **Upload it again** uploads it whether it is in the trash or gone, and puts it back into its albums. **Leave it**: nothing happens, and runs don't check Amazon for it.
+- Photos only removed from an album on Amazon are always left alone.
+- **Clean up kept photos** (`PRUNE_MODE`, only with **Keep it on Amazon**) can trash photos you deleted locally after a number of days or above a number of files.
+
+After switching modes, questions the new mode doesn't ask follow its setting; questions about photos in the Amazon trash stay listed until you decide.
+
+## The Conflicts tab
+
+Questions are grouped by folder (an album, with albums per subfolder), biggest first. Decide for a whole group or folder at once, or open a folder to decide per photo (100 at a time). A folder whose photos are all in conflict is marked, for example **"The whole folder was deleted here"**. **Search** filters by folder or file name; **Group by** switches between folders and top-level folders.
+
+| Deleted in your folder, still on Amazon | Deleted on Amazon, still in your folder |
+|-----------------------------------------|------------------------------------------|
+| **Delete on Amazon** (to the Amazon trash) | **Upload again** |
+| **Restore into the folder** (downloads it back) | **Delete from the folder** (moved to the hidden `.folder-amazon-sync-trash` folder in your photos folder; empty it yourself) |
+| **Keep on Amazon only** (stop asking) | **Keep in the folder only** (never uploaded again) |
+
+Decisions apply straight away (or with the next run if one is busy). A question clears itself if the photo comes back on the side where it was missing, or is deleted on the other side too.
+
+**Same photo or really different?** Photos are compared by content (MD5). A photo deleted on Amazon that still has an identical copy there is linked to it instead of being asked about. **Verify contents** reads every photo and compares it with its Amazon copy; differences are listed with both pictures side by side: **Keep the folder's version** (uploaded), **Keep Amazon's version** (downloaded; the folder's goes to the hidden trash folder) or **Keep both as they are**.
+
+**Previews:** your folder's copy is shown at once; Amazon's is fetched when needed and kept in `/data/previews`. HEIC is converted with libheif (in the image) so every browser shows it, and camera RAW files show the JPEG preview stored inside them.
+
+## Photos moved to another album on Amazon (two-way sync)
+
+With **Follow album moves made on Amazon** (`TWO_WAY_FOLLOW_ALBUMS`, on by default), a photo whose albums change on Amazon so that it ends up in exactly one album moves to that album's folder. Typical cases: phone photos sorted into "Hawaii 2025" later (the file moves from the phone's upload folder to `Hawaii 2025/`), or a photo moved from album 2026 to album 2025. Nothing is uploaded or downloaded for it.
+
+- Left alone: a photo still in its folder's album (another album was only added), a photo only taken out of its album, and a photo you moved or edited in your folder (your folder wins).
+- A photo now in several albums is listed on the Conflicts tab with **Move to …** per album, or **Keep it where it is**.
+- **Albums that never decide a folder** (`TWO_WAY_IGNORE_ALBUMS`, e.g. `Favorites, Shared`) are ignored for this.
+- Files are only moved, never overwritten (a taken name gets ` (amazon <id>)` added), and many moves at once are held back like deletions.
+- Turning the option on doesn't move photos already in albums; only later album changes count.
+- **Wait before downloading photos in no album** (`TWO_WAY_DOWNLOAD_WAIT_DAYS`, default 0): photos straight from the phone are downloaded only after that many days, so you can sort them into albums first.
+
+## Downloads
+
+- Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. A taken name gets ` (amazon <id>)` added; nothing is overwritten.
+- **What to upload** and the file filters apply. Each download is checked against Amazon's size and checksum, keeps the photo's date and is recorded as synced, so it is never uploaded back. Copies of photos you already have are skipped, and photos you deleted in your folder are not downloaded again.
+- The photos folder must be mapped read/write; with a read-only mapping the run says so once and carries on with uploads.
+
+## Re-upload missing and the Amazon library index
+
+**Re-upload missing** checks every photo still in your folder against Amazon once, in either mode, and follows the mode's **When a photo is deleted on Amazon** setting (acting as **Ask me** when that is **Leave it**).
+
+Two-way sync, downloads and the check for photos deleted on Amazon need the list of everything in your Amazon library. The first run reads all of it into `/data/amazon_index.json`; later runs ask Amazon only what changed, and albums are read again only when they changed. Every **Read the whole Amazon library every (days)** (`AMAZON_FULL_RESCAN_DAYS`, default 7) the whole library is read again, because a photo emptied from the Amazon trash doesn't show up as a change. **Read everything on the next run** (Settings tab) forces that.
+
+## Backup and restore
+
+**Download backup** (Settings tab) saves one zip with the sync state, the Amazon library index, settings, conflicts and decisions, and the look. The dashboard password, the log and the preview cache are never in it; the Amazon sign-in only when **Include the Amazon sign-in** is on (the file then gives access to your Amazon account).
+
+**Restore from a backup** checks the whole file first and refuses anything that isn't a backup of this app (or is from a newer version). It is refused while a run is busy, saves the current files in `/data/backups/before-restore-<time>.zip` (the newest 3 are kept), replaces them, and applies the settings at once. Your photos and Amazon Photos are not touched. The next run only scans your folder (unchanged files are recognised by size and date) and asks Amazon what changed.
+
+**Moving to a new container:** start it, restore the backup, then sign in to Amazon (or include the sign-in in the backup). Signing in first would start a run from scratch. A backup of the whole `/data` folder (for example with Unraid's Appdata Backup plugin) works just as well.
+
+## Deletion safety
+
+Photos are only deleted on Amazon when the mode's **When you delete a photo in your folder** is **Delete it on Amazon too**, or when you choose **Delete on Amazon** on the Conflicts tab. They go to the Amazon Photos trash, and the old version of a changed file goes there too. Because an unmounted share looks like "everything was deleted", there are limits:
+
+| You deleted | Also needed |
+|-------------|-------------|
+| Up to 10 photos, or the last photo of a subfolder | Nothing |
+| More than 10 photos, such as a whole subfolder | **Largest share deleted per run** (`MAX_DELETE_FRACTION`, default 0.2) ≥ the share deleted, and **Most deletions per run** (`MAX_DELETE_COUNT`, default 50) ≥ the number if over 50 |
+| A whole subfolder with albums per subfolder | As above; its album goes too. More than 10 albums at once also needs `MAX_DELETE_FRACTION` ≥ the share of albums |
+| Everything (the folder is empty, or every synced photo is gone) | **Allow deleting everything** (`ALLOW_EMPTY_FOLDER`), and `MAX_DELETE_COUNT` ≥ the number if over 50 |
+
+When deletions are held back, the run still uploads, ends with exit code 2, and the dashboard shows **"Deletions were held back"** with the exact setting and value to change for one run. Deletions are also skipped while the photos folder is missing or partly unreadable, and in a dry run. Filters (**What to upload**, **Skip camera RAW files**, **Largest file**, **Skip these**) only affect uploads and never delete anything.
+
+## Dashboard
+
+- **Run now:** **Sync now**, **Dry run** (changes nothing), **Download from Amazon** (once), **Re-upload missing** and **Verify contents**, each explained. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
+- **Progress:** folders and files scanned, the Amazon library read, albums, uploads and downloads.
+- **Recent errors** (with **Clear list**) and **Log** (last 300 lines with a divider per run; **Clear log**).
+- **Settings:** every setting, grouped and explained, saved as you change it after the sync has checked it; changes apply from the next run, the schedule and update check at once.
+- **Appearance:** 21 colour themes in light and dark, four styles (Classic, Console, Cockpit, Editorial), corners, spacing, about 20 fonts, shadows and page width.
+- **Password:** set, change or remove it on the Settings tab; stored as a salted hash in `/data/auth.json`. Forgot it? Delete `/data/auth.json` and restart the container.
+
+## Configuration reference
+
+Settings live in `/data/settings.json` and are changed on the Settings tab; the variable names are shown beside each setting. On the very first start the container variables you have set are copied there once; afterwards the Settings tab lists any variables that are ignored.
+
+| Section | Settings (variable names) |
+|---------|---------------------------|
+| Mode | `TWO_WAY_SYNC` |
+| One-way backup | `BACKUP_LOCAL_DELETE` (keep/delete/ask), `BACKUP_AMAZON_DELETE` (ask/reupload/leave) |
+| Two-way sync | `TWO_WAY_LOCAL_DELETE`, `TWO_WAY_AMAZON_DELETE`, `TWO_WAY_FOLLOW_ALBUMS`, `TWO_WAY_IGNORE_ALBUMS`, `TWO_WAY_DOWNLOAD_WAIT_DAYS` |
+| What and when | `DRY_RUN`, `SYNC_INTERVAL_HOURS`, `SYNC_TYPES`, `FOLDER_ALBUMS`, `FOLDER_ALBUM_PREFIX`, `AP_ALBUM_NAME`, `AP_PARENT_FOLDER` |
+| Deletion safety | `MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS` |
+| Files | `SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS` |
+| Speed and limits | `UPLOAD_WORKERS`, `MAX_UPLOAD_KBPS`, `TRANSFER_WINDOW`, `TRANSFER_TIMEZONE`, `VIDEO_USAGE_LIMIT_GB`, `AMAZON_MAX_RETRIES` |
+| Amazon | `AP_TLD`, `AMAZON_FULL_RESCAN_DAYS`, `AP_USER_AGENT` |
+| Integrations | `HEALTHCHECK_URL`, `VERSION_CHECK`, `METRICS` |
+
+**Container variables only** (rarely needed): `DASHBOARD_PASSWORD` (starting password, copied in once), `DASHBOARD_ALLOWED_HOSTS` (extra names an open dashboard answers to, e.g. a reverse proxy), `DASHBOARD=false` (no dashboard: a plain timer loop), `DASHBOARD_PORT`, `RUN_ONCE=true` (one sync, then exit), `AP_CONTENT_URL`, `SOURCE_DIR`, `STATE_DIR`, and the webhook (`WEBHOOK_SECRET` of 32+ characters, then `POST /api/trigger` with `Authorization: Bearer <secret>`; `WEBHOOK_DEBOUNCE_SECONDS`, default 90). Any variable can be read from a file with `<NAME>_FILE`.
+
+**Exit codes:** 0 success · 1 errors (configuration, unreadable folder, failed uploads) · 2 deletions held back · 3 not signed in to Amazon · 4 stopped on the dashboard.

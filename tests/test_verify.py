@@ -81,15 +81,18 @@ class TestVerify(VerifyCase):
         self.assertEqual(c["amazon_md5"], hashlib.md5(JPEG).hexdigest())
         self.assertEqual(len(self.backend.uploads()), uploads)  # never automatic
 
-    def test_amazon_copy_replaced(self):
+    def amazon_copy_replaced(self):
         self.backend.nodes[self.node]["contentProperties"]["md5"] = "0" * 32
         self.run_sync(**ENV, FORCE_VERIFY="true")
         [c] = self.conflicts()
         self.assertIn("Amazon's copy is not the one", c["note"])
         return c
 
+    def test_amazon_copy_replaced(self):
+        self.amazon_copy_replaced()
+
     def test_use_local(self):
-        c = self.test_amazon_copy_replaced()
+        c = self.amazon_copy_replaced()
         self.decide(c["id"], "use_local")
         self.assertEqual(self.run_sync(**ENV), folder_sync.EXIT_OK, self.output)
         new = self.state()["synced"]["a.jpg"]
@@ -111,7 +114,7 @@ class TestVerify(VerifyCase):
         self.assertEqual(self.conflicts(), [])
 
     def test_accept_stops_asking(self):
-        c = self.test_amazon_copy_replaced()
+        c = self.amazon_copy_replaced()
         self.decide(c["id"], "accept")
         self.run_sync(**ENV)
         self.assertEqual(self.conflicts(), [])

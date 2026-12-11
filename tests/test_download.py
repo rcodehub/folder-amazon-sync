@@ -375,7 +375,7 @@ class TestDryRunAndDownloadOnly(DownloadCase):
         self.assertEqual(self.sync(FORCE_DOWNLOAD_ONLY="true"), folder_sync.EXIT_AUTH)
 
     def test_download_only_ignores_settings_file(self):
-        (self.state_dir / "settings.json").write_text('{"values": {"TWO_WAY_SYNC": "false"}}')
+        (self.state_dir / "settings.json").write_text('{"values": {"TWO_WAY_SYNC": "false", "AP_TLD": "de"}}')
         del self.env["TWO_WAY_SYNC"]
         self.backend.add_remote("IMG_1.jpg", PHONE)
         self.sync(FORCE_DOWNLOAD_ONLY="true")

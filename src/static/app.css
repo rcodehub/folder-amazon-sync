@@ -383,6 +383,13 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
   padding: var(--app-pad); margin-bottom: var(--app-gap); }
 .password-panel h3 { margin: 0 0 calc(var(--ui-spacing) * 1); font-size: 0.9375rem; font-weight: 600; }
 .password-panel .card-actions { margin-top: 0; }
+.backup-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--app-gap);
+  padding: var(--app-pad); margin-bottom: var(--app-gap); }
+.backup-panel h3 { margin: 0 0 calc(var(--ui-spacing) * 1); font-size: 0.9375rem; font-weight: 600; }
+.backup-panel p { max-width: 70ch; }
+.backup-panel .card-actions { margin-top: 0; flex-direction: column; align-items: stretch; }
+.backup-option { display: flex; align-items: center; gap: calc(var(--ui-spacing) * 2); margin-top: calc(var(--ui-spacing) * 2); }
+@media (max-width: 640px) { .backup-panel { grid-template-columns: 1fr; } }
 .password-form { display: grid; gap: calc(var(--ui-spacing) * 4); margin: calc(var(--ui-spacing) * 4) 0; }
 .notice-warn { border-color: color-mix(in srgb, var(--app-warn) 45%, var(--ui-border));
   background: color-mix(in srgb, var(--app-warn) 10%, var(--ui-background));

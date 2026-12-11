@@ -27,7 +27,7 @@ ENV STATE_DIR=/data \
 
 USER 10001:10001
 VOLUME ["/data"]
-# Mount the folder to back up at /photos, read-only (e.g. -v /mnt/user/Photos:/photos:ro)
+# Mount the folder to back up at /photos (read/write for two-way sync; read-only works for one-way backup)
 # Dashboard (DASHBOARD=false turns it off; DASHBOARD_PORT changes the port)
 EXPOSE 8080
 

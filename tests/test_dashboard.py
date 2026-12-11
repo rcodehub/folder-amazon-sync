@@ -401,10 +401,7 @@ class TestStatusAndSecrets(DashboardCase):
         self.assertFalse(data["running"])
         self.assertTrue(data["upload_window"]["configured"])
         self.assertEqual(data["recent_errors"][0]["level"], "error")
-        settings = {s["name"]: s["value"] for s in data["settings"]}
-        self.assertEqual((settings["TWO_WAY_SYNC"], settings["BACKUP_LOCAL_DELETE"]), ("false", "keep"))
-        self.assertEqual(settings["SOURCE_DIR"], "/photos")
-        self.assertEqual(settings["HEALTHCHECK_URL"], "set")
+        self.assertNotIn("settings", data)
         # the next scheduled run moved to one interval after this run
         self.assertGreater(dashboard._ts(data["next_run_at"]), time.time() + 6 * 3600 - 60)
 
@@ -676,11 +673,6 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.webhook_secret, "p" * 40)
         self.assertEqual(config.password, "p" * 40)
         self.assertIn("p" * 40, config.secrets)
-
-    def test_safe_url(self):
-        self.assertEqual(dashboard._safe_url("https://u:p@host.lan:2283/api?key=x"), "https://host.lan:2283")
-        self.assertEqual(dashboard._safe_url("ftp://x"), "-")
-        self.assertEqual(dashboard._safe_url(""), "-")
 
     def test_upload_window(self):
         from datetime import datetime, timezone
