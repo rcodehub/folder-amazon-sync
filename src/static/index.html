@@ -128,6 +128,20 @@
     </div>
   </section>
 
+  <section class="panel summary-panel" id="summary-section" aria-labelledby="summary-title" hidden>
+    <div class="summary-top">
+      <div>
+        <h2 id="summary-title">Run summary</h2>
+        <p class="muted small" id="summary-when"></p>
+      </div>
+      <ui-button id="summary-csv"><a href="/api/report.csv" download>Download full list (CSV)</a></ui-button>
+    </div>
+    <p class="summary-headline" id="summary-headline"></p>
+    <p class="muted small" id="summary-scan"></p>
+    <p class="muted" id="summary-empty" hidden>No photos were (or would be) changed, and no errors.</p>
+    <ui-accordion id="summary-list" multiple class="summary-list"></ui-accordion>
+  </section>
+
   <div class="grid">
     <section class="card" aria-labelledby="run-title">
       <h2 id="run-title">Result</h2>

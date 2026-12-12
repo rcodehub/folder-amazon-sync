@@ -10,6 +10,24 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- **Run summary** on the Status tab after every run: a sentence saying what the run did (or, in
+  a dry run, would do), the folder scan (files, to back up, still being copied in, filtered
+  out), and one expandable list per kind of change with every photo: new and changed uploads,
+  moved photos, downloads, photos linked to copies already on Amazon, album moves, re-uploads,
+  deletions on Amazon, album changes, new conflicts, decisions applied, skipped photos,
+  held-back deletions, errors and warnings. A message pops up when a run you watched ends.
+  **Download full list (CSV)** has every line. Stored in `/data/run_report.json` (each list
+  keeps up to 20,000 photos; the counts are exact); `GET /api/report` and `/api/report.csv`.
+
+### Changed
+
+- "Skipped" uploads and "name taken" downloads are logged as information instead of warnings;
+  they are listed under Skipped in the summary.
+
 ## [1.0.1] - 2026-12-12
 
 ### Fixed

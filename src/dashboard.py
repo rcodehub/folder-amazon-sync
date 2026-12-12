@@ -10,6 +10,8 @@ process. Stdlib only. See docs/dashboard.md.
 import base64
 import binascii
 import contextlib
+import csv
+import io
 import hashlib
 import hmac
 import ipaddress
@@ -1109,6 +1111,65 @@ def _write_private(path, data):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+# Run summary: STATE_DIR/run_report.json, written by folder_sync.py at the end of every run.
+# Labels for its categories: (after a run, after a dry run).
+REPORT_FILE_NAME = "run_report.json"
+REPORT_LABELS = {
+    "upload": ("New photos uploaded", "New photos to upload"),
+    "update": ("Changed photos uploaded again", "Changed photos to upload again"),
+    "adopted": ("Already on Amazon (linked, not uploaded)", "Already on Amazon (to link)"),
+    "moved": ("Moved or renamed in your folder (Amazon copy kept)", "Moved or renamed in your folder (Amazon copy kept)"),
+    "download": ("Downloaded from Amazon", "To download from Amazon"),
+    "linked": ("Linked to identical copies", "To link to identical copies"),
+    "album_move": ("Moved in your folder to follow albums", "To move in your folder to follow albums"),
+    "reupload": ("Uploaded again (gone from Amazon)", "To upload again (gone from Amazon)"),
+    "delete_amazon": ("Deleted on Amazon", "To delete on Amazon"),
+    "albums": ("Album changes", "Album changes"),
+    "conflicts": ("New questions on the Conflicts tab", "New questions for the Conflicts tab"),
+    "decisions": ("Conflict decisions applied", "Conflict decisions to apply"),
+    "skipped": ("Skipped", "Skipped"),
+    "held_back": ("Held back (deletion safety)", "Held back (deletion safety)"),
+    "errors": ("Errors", "Errors"),
+    "warnings": ("Warnings", "Warnings"),
+}
+REPORT_PAGE_ITEMS = 200  # items per category sent to the page; the CSV has them all
+
+
+def read_report(state_dir, limit=REPORT_PAGE_ITEMS):
+    """The last run's report with labels, at most `limit` items per category (None: all)."""
+    try:
+        report = json.loads((Path(state_dir) / REPORT_FILE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(report, dict) or not isinstance(report.get("categories"), list):
+        return None
+    dry = bool(report.get("dry_run"))
+    categories = []
+    for cat in report["categories"]:
+        if not isinstance(cat, dict) or cat.get("key") not in REPORT_LABELS:
+            continue
+        items = [i for i in cat.get("items") or [] if isinstance(i, list) and i]
+        shown = items if limit is None else items[:limit]
+        categories.append({"key": cat["key"], "label": REPORT_LABELS[cat["key"]][1 if dry else 0],
+                           "count": int(cat.get("count") or len(items)), "items": shown,
+                           "more": int(cat.get("count") or len(items)) - len(shown)})
+    return {**{k: report.get(k) for k in ("app_version", "kind", "dry_run", "two_way", "started_at",
+                                          "finished_at", "exit_code", "scan")},
+            "categories": categories}
+
+
+def report_csv(report):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["What", "Photo, album or message", "Detail"])
+    for cat in report["categories"]:
+        for item in cat["items"]:
+            # a leading =, +, - or @ would be a formula in a spreadsheet
+            cells = [str(c) for c in item] + [""] * (2 - len(item))
+            writer.writerow([cat["label"], *("'" + c if c[:1] in "=+-@" else c for c in cells[:2])])
+    return out.getvalue()
 
 
 def read_status_file(state_dir):
@@ -2498,6 +2559,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/backup":
             return self._backup()
+        if path in ("/api/report", "/api/report.csv"):
+            if self._require_auth() is None:
+                return
+            full = path.endswith(".csv")
+            report = read_report(self.app.config.state_dir, None if full else REPORT_PAGE_ITEMS)
+            if report is None:
+                return self._json(HTTPStatus.OK, {"none": True}) if not full else self._error(
+                    HTTPStatus.NOT_FOUND, "no run summary yet")
+            if not full:
+                return self._json(HTTPStatus.OK, report)
+            body = report_csv(report).encode("utf-8-sig")
+            stamp = re.sub(r"[^0-9-]", "", str(report.get("finished_at") or ""))[:10] or "last"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="folder-amazon-sync-run-{stamp}.csv"')
+            self.send_header("Cache-Control", "no-store")
+            for name, value in SECURITY_HEADERS.items():
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
         if path == "/api/status":
             if self._require_auth() is None:
                 return

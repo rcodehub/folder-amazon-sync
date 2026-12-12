@@ -96,6 +96,7 @@ When deletions are held back, the run still uploads, ends with exit code 2, and 
 
 - **Run now:** **Sync now**, **Dry run** (changes nothing), **Download from Amazon** (once), **Re-upload missing** and **Verify contents**, each explained. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
 - **Progress:** folders and files scanned, the Amazon library read, albums, uploads and downloads.
+- **Run summary:** after every run, what it did (or, in a dry run, would do): a sentence, the folder scan, and an expandable list per kind of change with every photo (uploads, moves, downloads, deletions on Amazon, album changes, new conflicts, skipped, held back, errors, warnings). **Download full list (CSV)** has them all.
 - **Recent errors** (with **Clear list**) and **Log** (last 300 lines with a divider per run; **Clear log**).
 - **Settings:** every setting, grouped and explained, saved as you change it after the sync has checked it; changes apply from the next run, the schedule and update check at once.
 - **Appearance:** 21 colour themes in light and dark, four styles (Classic, Console, Cockpit, Editorial), corners, spacing, about 20 fonts, shadows and page width.

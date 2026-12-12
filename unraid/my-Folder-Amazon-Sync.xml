@@ -23,6 +23,8 @@ Create the Data folder with owner 99:100, set the Photos folder, start the conta
 Do NOT expose the dashboard to the internet (no port forwarding, reverse proxy or tunnel); use a VPN for remote access. It holds your Amazon sign-in and can delete photos on Amazon.[br][br]
 In active development: updates can come often. Amazon Photos has no public API; this uses the endpoints of Amazon's own apps and may stop working if Amazon changes them. Keep another backup.</Overview>
   <Changes>
+### 1.1.0 (2026-12-12)
+- New Run summary on the Status tab: after every sync or dry run, see what was (or would be) uploaded, downloaded, moved and deleted, album changes, new conflicts, skipped photos and errors, with every photo listed and a CSV download. No more reading the log line by line.
 ### 1.0.1 (2026-12-12)
 - Fix: a run no longer stops with "the sign-in expired" when Amazon refuses an album, folder or photo that belongs to another Amazon app (Alexa, Fire TV, Kindle, family vault). Those items are skipped; your sign-in is fine.
 ### 1.0.0 (2026-12-10)

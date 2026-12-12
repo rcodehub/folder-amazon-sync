@@ -649,3 +649,25 @@ button.conflict-noprev:hover { color: var(--ui-foreground); }
   .log-line { grid-template-columns: auto auto; }
   .log-msg { grid-column: 1 / -1; }
 }
+
+/* run summary (Status tab) */
+.summary-panel { padding: var(--app-pad); margin-bottom: var(--app-gap); }
+.summary-top { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--app-gap); flex-wrap: wrap; }
+.summary-top h2 { margin: 0; font-size: 1.0625rem; font-weight: 600; }
+.summary-top p { margin: calc(var(--ui-spacing) * 0.5) 0 0; }
+.summary-headline { font-size: 1rem; margin: calc(var(--ui-spacing) * 3) 0 calc(var(--ui-spacing) * 1); max-width: 80ch; }
+.summary-panel [data-slot="accordion"] { max-width: none; margin-top: calc(var(--ui-spacing) * 3); }
+.summary-panel [data-slot="accordion-trigger"] { gap: var(--app-gap); padding: calc(var(--ui-spacing) * 1.5) calc(var(--ui-spacing) * 1); }
+.summary-panel [data-slot="accordion-trigger"]:hover { background: var(--ui-muted); }
+.summary-label { flex: 1; font-weight: 500; }
+.summary-count { font-variant-numeric: tabular-nums; font-weight: 600; padding: 0 calc(var(--ui-spacing) * 2);
+  border-radius: 999px; background: var(--ui-muted); }
+.summary-list [data-tone="error"] .summary-count { background: var(--ui-destructive); color: var(--ui-destructive-foreground, #fff); }
+.summary-list [data-tone="warning"] .summary-count { background: color-mix(in srgb, orange 30%, var(--ui-muted)); }
+.summary-list [data-tone="info"] .summary-count { background: color-mix(in srgb, var(--ui-primary) 20%, var(--ui-muted)); }
+.summary-items { list-style: none; margin: 0; padding: 0 calc(var(--ui-spacing) * 1) calc(var(--ui-spacing) * 3);
+  max-height: 22rem; overflow: auto; }
+.summary-items li { display: flex; flex-wrap: wrap; gap: 0 calc(var(--ui-spacing) * 3); padding: calc(var(--ui-spacing) * 1) 0;
+  border-bottom: 1px dashed var(--ui-border); font-size: 0.875rem; }
+.summary-path { font-family: var(--ui-font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+.summary-detail { color: var(--ui-muted-foreground); }

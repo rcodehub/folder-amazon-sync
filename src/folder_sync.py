@@ -1166,9 +1166,11 @@ def find_or_create_album(name: str, known_id: str | None, exclude: set | frozens
 
     if DRY_RUN:
         log.info(f"[dry-run] Would create Amazon Photos album '{name}'")
+        REPORT.add("albums", name, "new album")
         return None
     created = ap_write("POST", "nodes", {"kind": "VISUAL_COLLECTION", "name": name})
     log.info(f"Created Amazon Photos album '{name}' → {created['id']}")
+    REPORT.add("albums", name, "new album")
     return created["id"]
 
 
@@ -2111,6 +2113,73 @@ def status_update(force: bool = False, **fields) -> None:
         log.warning(f"Could not write {STATUS_FILE_NAME}: {type(e).__name__}")
 
 
+# Run report: what a run did (in a dry run: would do), photo by photo, for the dashboard's
+# summary (STATE_DIR/run_report.json, rewritten at the end of every run).
+
+REPORT_FILE_NAME = "run_report.json"
+REPORT_VERSION = 1
+REPORT_MAX_ITEMS = 20000  # per category; the counts stay exact
+REPORT_CATEGORIES = (
+    "upload", "update", "adopted", "moved", "download", "linked", "album_move", "reupload",
+    "delete_amazon", "albums", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
+
+
+class _RunReport(logging.Handler):
+    """Collects the run's actions (REPORT.add) and its warnings and errors (as a log handler)."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.reset()
+
+    def reset(self) -> None:
+        self.items: dict[str, list] = {}
+        self.counts: dict[str, int] = {}
+        self.reuploads: set[str] = set()
+        self.scan: dict = {}
+
+    def add(self, category: str, path: str, detail: str = "") -> None:
+        self.counts[category] = self.counts.get(category, 0) + 1
+        items = self.items.setdefault(category, [])
+        if len(items) < REPORT_MAX_ITEMS:
+            items.append([str(path), str(detail)[:300]] if detail else [str(path)])
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = record.getMessage().strip().splitlines()[0][:500]
+        except Exception:  # noqa: BLE001 - a report line must never break the run
+            return
+        if text.startswith("Deletions held back:"):
+            return  # listed under held_back
+        self.add("errors" if record.levelno >= logging.ERROR else "warnings", text)
+
+    def save(self, status: dict) -> None:
+        kind = ("resolve" if RESOLVE_ONLY else "download" if DOWNLOAD_ONLY else "repair" if REPAIR_FORCED
+                else "verify" if VERIFY else "sync")
+        report = {
+            "version": REPORT_VERSION, "app_version": __version__, "kind": kind, "dry_run": DRY_RUN,
+            "two_way": TWO_WAY_SYNC, "started_at": status.get("started_at"),
+            "finished_at": status.get("finished_at"), "exit_code": status.get("exit_code"),
+            "scan": self.scan,
+            "categories": [{"key": k, "count": self.counts[k], "items": self.items.get(k, []),
+                            "truncated": self.counts[k] > len(self.items.get(k, []))}
+                           for k in REPORT_CATEGORIES if self.counts.get(k)],
+        }
+        tmp_name = None
+        try:
+            fd, tmp_name = tempfile.mkstemp(dir=STATE_DIR, prefix=".report-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(report, f, separators=(",", ":"))
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, STATE_DIR / REPORT_FILE_NAME)
+        except Exception as e:  # noqa: BLE001 - informational only
+            if tmp_name:
+                Path(tmp_name).unlink(missing_ok=True)
+            print(f"Could not write {REPORT_FILE_NAME}: {type(e).__name__}", file=sys.stderr)
+
+
+REPORT = _RunReport()
+
+
 # Main
 
 
@@ -2291,6 +2360,7 @@ def deletion_brake(count: int, total: int, what: str) -> str | None:
 
 def _hold_back(hint: str) -> None:
     DELETE_HINTS.append(hint)
+    REPORT.add("held_back", hint)
     log.error(f"Deletions held back: {hint}")
 
 
@@ -2334,12 +2404,14 @@ def detect_moves(state: dict, scan: _Scan) -> int:
         node_id = synced[old]
         if DRY_RUN:
             log.info(f"  [dry-run] Would treat {rel} as moved from {old} (no new upload)")
+            REPORT.add("moved", rel, f"from {old}")
             info["dry_moved"] = True
             moves += 1
             continue
         synced[rel] = synced.pop(old)
         files.pop(old)
         files[rel] = {"size": info["size"], "mtime_ns": info["mtime_ns"], "md5": md5}
+        REPORT.add("moved", rel, f"from {old}")
         for field in ("first_added", "last_seen"):
             if old in state[field]:
                 state[field][rel] = state[field].pop(old)
@@ -2414,6 +2486,7 @@ def _admit(job: dict, budget: _VideoBudget, totals: dict) -> dict | None:
     if DRY_RUN:
         what = "upload" if job["kind"] == "new" else "upload the changed version of"
         log.info(f"  [dry-run] Would {what} {job['rel']}")
+        REPORT.add("upload" if job["kind"] == "new" else "update", job["rel"])
         return None
     if job["info"]["type"] == "VIDEO" and budget.held():
         totals["deferred"] += 1
@@ -2428,7 +2501,8 @@ def _apply(state: dict, out: dict, totals: dict, budget: _VideoBudget) -> None:
     if "auth" in out:
         raise out["auth"]
     if "skip" in out:
-        log.warning(f"  Skipped {rel}: {out['skip']}")
+        log.info(f"  Skipped {rel}: {out['skip']}")
+        REPORT.add("skipped", rel, out["skip"])
         totals["skipped"] += 1
         return
     if "error" in out:
@@ -2453,6 +2527,12 @@ def _apply(state: dict, out: dict, totals: dict, budget: _VideoBudget) -> None:
     else:
         log.info(f"  {how.capitalize()}: {rel} → {node_id}")
         state["first_added"].setdefault(rel, _now_iso())
+    if job["kind"] == "changed":
+        REPORT.add("update", rel)
+    elif how == "adopted":
+        REPORT.add("adopted", rel, "an identical copy was already on Amazon")
+    elif rel not in REPORT.reuploads:
+        REPORT.add("upload", rel)
     synced[rel] = node_id
     state["files"][rel] = {"size": info["size"], "mtime_ns": info["mtime_ns"], "md5": out["md5"]}
     state["last_seen"][rel] = _now_iso()
@@ -2599,6 +2679,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
                         save_state(state)
                 elif DRY_RUN:
                     log.info(f"[dry-run] Would rename folder album '{entry['name']}' to '{name}'")
+                    REPORT.add("albums", name, f"renamed from {entry['name']}")
                 else:
                     try:
                         rename_node(entry["node_id"], name)
@@ -2609,6 +2690,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
                         errors += 1
                     else:
                         log.info(f"Renamed folder album '{entry['name']}' → '{name}'")
+                        REPORT.add("albums", name, f"renamed from {entry['name']}")
                         entry["name"] = name
                         save_state(state)
         if entry is None:
@@ -2627,6 +2709,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
         if entry is None:
             if DRY_RUN:
                 log.info(f"[dry-run] Would create folder album '{name}'")
+                REPORT.add("albums", name, "new album")
                 entry = {"node_id": None, "name": name, "members": []}
             else:
                 try:
@@ -2638,6 +2721,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
                     errors += 1
                     continue
                 log.info(f"Created folder album '{name}' → {node_id}")
+                REPORT.add("albums", name, "new album")
                 entry = mirrors[album_key_id] = {"node_id": node_id, "name": name, "members": []}
                 save_state(state)
 
@@ -2663,6 +2747,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
         if DRY_RUN:
             if to_add or to_remove:
                 log.info(f"[dry-run] Folder album '{name}': would add {len(to_add)}, remove {len(to_remove)}")
+                REPORT.add("albums", name, f"+{len(to_add)} photos, −{len(to_remove)} photos")
             continue
         if to_add:
             done, gone, failed = _apply_in_batches(
@@ -2681,6 +2766,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
         if to_add or to_remove:
             log.info(f"Folder album '{name}': {len(desired)} photo(s), "
                      f"added {len(to_add)}, removed {len(to_remove)}")
+            REPORT.add("albums", name, f"+{len(to_add)} photos, −{len(to_remove)} photos")
         entry["members"] = sorted(members)
         save_state(state)
     return errors, blocked
@@ -3259,6 +3345,7 @@ class _Downloader:
                 else:
                     self.record(rel, node["id"], target, local_md5)
                     log.info(f"  Linked existing {rel} to Amazon node {node['id']}")
+                REPORT.add("linked", rel, "already in the folder")
                 return "duplicate"
             stem = PurePosixPath(name).stem
             suffix = PurePosixPath(name).suffix
@@ -3268,7 +3355,8 @@ class _Downloader:
             target = SOURCE_DIR / rel
             if os.path.lexists(target):
                 self.skip(node, "name taken")
-                log.warning(f"  Not downloading {name}: that name is taken")
+                log.info(f"  Not downloading {name}: that name is taken")
+                REPORT.add("skipped", rel, "not downloaded: that name is taken in the folder")
                 return "skipped"
 
         if not restore_name and want_md5 and want_size is not None and self.index.has_content(want_md5, want_size):
@@ -3278,6 +3366,7 @@ class _Downloader:
 
         if DRY_RUN:
             log.info(f"  [dry-run] Would download {node['name']} → {rel}")
+            REPORT.add("download", rel)
             self.totals["downloaded"] += 1
             return "downloaded"
 
@@ -3311,6 +3400,7 @@ class _Downloader:
         self.totals["downloaded"] += 1
         self.totals["bytes"] += size
         log.info(f"  Downloaded: {node['name']} → {rel} ({_fmt_bytes(size)})")
+        REPORT.add("download", rel, _fmt_bytes(size))
         return "downloaded"
 
     def record(self, rel: str, node_id: str, path: Path, md5: str) -> None:
@@ -3363,6 +3453,7 @@ class _Downloader:
                 except AmazonNoAccess:
                     log.info(f"  Skipped {node.get('name')}: it belongs to another Amazon app, "
                              "which Amazon doesn't let Amazon Photos open")
+                    REPORT.add("skipped", str(node.get("name")), "on Amazon: belongs to another Amazon app")
                     totals["skipped"] += 1
                     continue
                 except _ReadOnly:
@@ -3654,6 +3745,10 @@ def _add_conflict(state: dict, kind: str, rel: str, node_id: str, status: str, n
         "id": cid, "kind": kind, "rel": rel, "node": node_id, "name": PurePosixPath(rel).name,
         "size": size, "taken": taken, "detected_at": _now_iso(), "amazon_status": status, "last_error": None,
         **{k: v for k, v in extra.items() if v is not None}}
+    REPORT.add("conflicts", rel, {"different": "different in the folder and on Amazon",
+                                  "deleted_locally": "deleted in the folder, still on Amazon",
+                                  "deleted_on_amazon": "deleted on Amazon, still in the folder",
+                                  "album_choice": "put into several albums on Amazon"}.get(kind, kind))
     if kind == "different":
         log.info(f"Conflict: {rel} is different in the folder and on Amazon — decide on the Conflicts tab")
     elif kind == "deleted_locally":
@@ -3882,7 +3977,9 @@ def repair_missing(state: dict, scan: _Scan) -> dict:
         del by_md5[rec["md5"]]
         if DRY_RUN:
             log.info(f"  [dry-run] {rel}: would use the identical copy already on Amazon ({other})")
+            REPORT.add("linked", rel, "an identical copy is on Amazon")
         else:
+            REPORT.add("linked", rel, "an identical copy is on Amazon")
             _forget_tracking(state, rel)
             synced[rel] = other
             state["files"][rel] = rec
@@ -3969,6 +4066,7 @@ def _move_local(state: dict, scan: _Scan | None, rel: str, node: str, folder: st
             raise OSError(f"{target} already exists")
     if DRY_RUN:
         log.info(f"  [dry-run] Would move {rel} → {target} (it is in another album on Amazon now)")
+        REPORT.add("album_move", rel, f"to {target}")
         return None
     path = SOURCE_DIR
     for part in PurePosixPath(target).parent.parts:
@@ -3977,6 +4075,7 @@ def _move_local(state: dict, scan: _Scan | None, rel: str, node: str, folder: st
             os.mkdir(path, 0o775)
             os.chmod(path, 0o775)
     os.rename(SOURCE_DIR / rel, SOURCE_DIR / target)
+    REPORT.add("album_move", rel, f"to {target}")
     synced = state["synced"]
     synced[target] = synced.pop(rel)
     for field in ("files", "first_added", "last_seen"):
@@ -4185,6 +4284,7 @@ def verify_contents(state: dict, scan: _Scan) -> dict:
             note = "Both copies differ from what was uploaded."
         if DRY_RUN:
             log.info(f"  [dry-run] {rel} differs from its Amazon copy: {note}")
+            REPORT.add("conflicts", rel, f"different: {note}")
             continue
         _add_conflict(state, "different", rel, node_id, "AVAILABLE", node, note=note,
                       local_md5=local, amazon_md5=amazon)
@@ -4203,6 +4303,7 @@ def _reupload(state: dict, scan: _Scan, rel: str, node: str, result: dict) -> No
     """Forget the dead copy so the planner uploads `rel` as new (albums follow the new copy)."""
     if DRY_RUN:
         log.info(f"  [dry-run] Would upload {rel} again: it is gone from Amazon")
+        REPORT.add("reupload", rel)
         result["reupload"] += 1
         return
     _forget_tracking(state, rel)
@@ -4210,6 +4311,8 @@ def _reupload(state: dict, scan: _Scan, rel: str, node: str, result: dict) -> No
     if rel in scan.present and rel not in state["local_only"]:
         scan.wanted[rel] = scan.present[rel]  # an open conflict had taken it off the upload list
     result["reupload"] += 1
+    REPORT.add("reupload", rel)
+    REPORT.reuploads.add(rel)
     log.info(f"  {rel} is gone from Amazon; uploading it again")
 
 
@@ -4398,6 +4501,7 @@ def apply_decisions(state: dict, scan: _Scan | None) -> tuple[int, int]:
             continue
         if DRY_RUN:
             log.info(f"[dry-run] Would apply '{action}' to {c['rel']}")
+            REPORT.add("decisions", c["rel"], action)
             continue
         try:
             _apply_one_decision(state, scan, c, action)
@@ -4409,6 +4513,7 @@ def apply_decisions(state: dict, scan: _Scan | None) -> tuple[int, int]:
             log.error(f"Could not apply '{action}' to {c['rel']}: {e}")
         else:
             applied += 1
+            REPORT.add("decisions", c["rel"], action)
             del state["conflicts"][cid]
             done.add(cid)
             save_state(state)
@@ -4515,6 +4620,8 @@ def run() -> int:
     log.info(f"{SOURCE_DIR}: {len(scan.present)} files, {len(scan.wanted)} eligible "
              f"({'/'.join(sorted(SYNC_TYPES))})"
              + (f", {scan.settling} still being written (left for a later run)" if scan.settling else ""))
+    REPORT.scan = {"files": len(scan.present), "eligible": len(scan.wanted), "settling": scan.settling,
+                   "excluded": dict(scan.excluded)}
     if scan.excluded:
         log.info("Filtered out (not uploaded, not deleted): "
                  + ", ".join(f"{k} {v}" for k, v in sorted(scan.excluded.items())))
@@ -4629,6 +4736,7 @@ def run() -> int:
             for rel in candidates:
                 log.info(f"  [dry-run] Would remove {rel} ({synced[rel]}) "
                          f"{where}{' and trash it' if DELETE_MODE == 'trash' else ''}")
+                REPORT.add("delete_amazon", rel, "to the Amazon trash" if DELETE_MODE == "trash" else "out of the album")
         else:
             total_deleted, delete_errors = delete_assets(state, candidates)
             errors += delete_errors
@@ -4737,6 +4845,7 @@ def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
             continue
         if DRY_RUN:
             log.info(f"[dry-run] Would remove folder album '{name}' (its folder is gone)")
+            REPORT.add("albums", name, "removed (its folder is gone)")
             continue
         leftover = sorted(member_ids & ours)
         if leftover:
@@ -4758,6 +4867,7 @@ def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
         save_state(state)
         removed += 1
         log.info(f"Removed folder album '{name}' (its folder is gone; the album is in the Amazon trash)")
+        REPORT.add("albums", name, "removed (its folder is gone)")
     return removed, errors, False
 
 
@@ -4839,6 +4949,8 @@ def delete_assets(state: dict, asset_ids: list[str]) -> tuple[int, int]:
                 state["first_added"].pop(asset_id, None)
                 state["last_seen"].pop(asset_id, None)
                 log.info(f"  {action}: {asset_id} ({node_id})")
+                if "#replaced-" not in asset_id:
+                    REPORT.add("delete_amazon", asset_id, action.lower())
         # two-way sync must never download a node again once it was removed from the folder
         known = set(state["remote_known"])
         state["remote_known"] = sorted(known | finished)
@@ -4898,6 +5010,8 @@ def main(argv: list[str] | tuple = ()) -> int:
         return EXIT_ERROR
 
     _setup_logging()
+    REPORT.reset()
+    log.addHandler(REPORT)
     previous_signals = install_control_signals()
     _STATUS.clear()
     status_update(force=True, state="running", phase="starting", pid=os.getpid(), paused=False,
@@ -4935,6 +5049,8 @@ def main(argv: list[str] | tuple = ()) -> int:
     finally:
         status_update(force=True, state="finished", phase="done", paused=False,
                       finished_at=_now_iso(), exit_code=code)
+        log.removeHandler(REPORT)
+        REPORT.save(_STATUS)
         _teardown_logging()
         restore_signals(previous_signals)
     return code

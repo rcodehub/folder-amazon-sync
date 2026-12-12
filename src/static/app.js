@@ -4,6 +4,7 @@
 import { initSettings } from "/static/settings.js";
 import { initConflicts } from "/static/conflicts.js";
 import { initBackup } from "/static/backup.js";
+import { initSummary } from "/static/summary.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -354,6 +355,8 @@ function logTabActive() {
   return $("tabs").value === "log" || $("tabs").getAttribute("value") === "log";
 }
 
+const updateSummary = initSummary({ notify, fmtTime });
+
 async function refresh() {
   clearTimeout(timer);
   try {
@@ -363,6 +366,7 @@ async function refresh() {
     if (!res.ok) throw new Error(String(res.status));
     lastStatus = await res.json();
     render(lastStatus);
+    updateSummary(lastStatus);
   } catch (e) {
     $("conn-error").hidden = false;
   }

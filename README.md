@@ -18,7 +18,7 @@ Folder-Amazon-Sync backs up a photo folder or share to [Amazon Photos](https://w
 - **Conflicts tab:** photos deleted on only one side, or that differ, wait for your decision. They are grouped by folder for big libraries, with previews of both sides (HEIC and camera RAW included). Nothing in your folder is deleted without your choice.
 - **Verify contents:** compares every photo with its Amazon copy by checksum.
 - **Safety:** a dry run first, deletions go to the Amazon trash, and limits hold back mass deletions (an unmounted share never empties your Amazon library).
-- **Dashboard:** run now, pause, resume and stop, live progress, recent errors, the log, autosaved settings with explanations, 21 themes and four styles, and update notices.
+- **Dashboard:** run now, pause, resume and stop, live progress, a run summary after every run (what was or would be uploaded, downloaded, moved and deleted, photo by photo), recent errors, the log, autosaved settings with explanations, 21 themes and four styles, and update notices.
 - **Backup and restore** of everything the app has learned, so a new container carries on without a full first run.
 - **Fast repeat runs:** the Amazon library is remembered, so later runs only ask what changed. Upload hours, a speed limit, parallel uploads and a video storage limit are available.
 
