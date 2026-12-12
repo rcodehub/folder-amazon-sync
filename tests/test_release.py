@@ -86,3 +86,21 @@ class RepositoryNamingTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class ReadmeTest(unittest.TestCase):
+    def test_current_readme_is_an_overview(self):
+        self.assertEqual(release_check.readme_problems(release_check.README.read_text(encoding="utf-8")), [])
+
+    def test_too_long(self):
+        text = "word " * (release_check.README_MAX_WORDS + 1)
+        [problem] = release_check.readme_problems(text)
+        self.assertIn("too long", problem)
+        self.assertIn("too long", release_check.readme_problems("x\n" * (release_check.README_MAX_LINES + 1))[0])
+
+    def test_no_release_history(self):
+        for heading in ("## What's new in 1.3", "### 1.2.0", "## Changelog", "## Release notes", "## History"):
+            with self.subTest(heading=heading):
+                self.assertTrue(release_check.readme_problems(f"# App\n\n{heading}\n- thing\n"))
+        # ordinary headings and version numbers in text are fine
+        self.assertEqual(release_check.readme_problems("# App\n\n## Versions and updates\nTags like 1.0.0.\n"), [])

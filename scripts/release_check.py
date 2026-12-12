@@ -5,7 +5,9 @@
       VERSION is a valid X.Y.Z (and greater than --base-version, the version on
       the branch a pull request merges into), CHANGELOG.md has a "## [X.Y.Z]"
       entry, and the Unraid template is unraid/my-Folder-Amazon-Sync.xml, named
-      Folder-Amazon-Sync, with this version in its <Changes> summary.
+      Folder-Amazon-Sync, with this version in its <Changes> summary. README.md must
+      stay an overview: at most README_MAX_LINES lines and README_MAX_WORDS words, and
+      no "what's new" or version headings (details: docs/guide.md, history: CHANGELOG.md).
   release_check.py notes
       Prints the CHANGELOG.md section of the current version (release notes).
   release_check.py version
@@ -22,6 +24,12 @@ NAME = "Folder-Amazon-Sync"
 TEMPLATE = ROOT / "unraid" / f"my-{NAME}.xml"
 REMOVED_SETTINGS = frozenset({"AP_SESSION_ID", "AP_UBID_VALUE", "AP_AT_VALUE", "AP_UBID_KEY", "AP_AT_KEY"})
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# The README stays an overview: details go to docs/guide.md, history to CHANGELOG.md.
+README = ROOT / "README.md"
+README_MAX_LINES = 130
+README_MAX_WORDS = 1500
+README_HISTORY_RE = re.compile(r"^#{1,6}\s.*(what'?s new|release notes|changelog|history|\bv?\d+\.\d+(\.\d+)?\b)",
+                               re.I | re.M)
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -76,6 +84,20 @@ def check(base_version: str | None) -> list[str]:
         if removed:
             problems.append(f"{TEMPLATE.name}: remove the cookie settings {', '.join(removed)} "
                             "(Amazon sign-in is device login only)")
+    problems += readme_problems(README.read_text(encoding="utf-8"))
+    return problems
+
+
+def readme_problems(text: str) -> list[str]:
+    """The README must stay short: limits on lines and words, and no release history."""
+    problems = []
+    lines, words = len(text.splitlines()), len(text.split())
+    if lines > README_MAX_LINES or words > README_MAX_WORDS:
+        problems.append(f"README.md is too long ({lines} lines, {words} words; at most {README_MAX_LINES} "
+                        f"lines and {README_MAX_WORDS} words): move details to docs/guide.md")
+    for m in README_HISTORY_RE.finditer(text):
+        problems.append(f"README.md has a release-history heading ({m.group(0).strip()!r}): "
+                        "what changed goes in CHANGELOG.md")
     return problems
 
 
