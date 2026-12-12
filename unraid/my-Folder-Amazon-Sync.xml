@@ -23,6 +23,9 @@ Create the Data folder with owner 99:100, set the Photos folder, start the conta
 Do NOT expose the dashboard to the internet (no port forwarding, reverse proxy or tunnel); use a VPN for remote access. It holds your Amazon sign-in and can delete photos on Amazon.[br][br]
 In active development: updates can come often. Amazon Photos has no public API; this uses the endpoints of Amazon's own apps and may stop working if Amazon changes them. Keep another backup.</Overview>
   <Changes>
+### 1.2.2 (2026-12-12)
+- Dry runs are clearly marked while they run (badge, status line, progress title), also when the Dry run setting makes a scheduled sync a dry run.
+- The previous run summary collapses to one line while a new run is busy.
 ### 1.2.1 (2026-12-12)
 - Shorter, up-to-date README (details are in the guide). No changes to the app itself.
 ### 1.2.0 (2026-12-12)

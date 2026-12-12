@@ -22,6 +22,7 @@
       <h1>Folder-Amazon-Sync</h1>
       <span class="version" id="app-version"></span>
       <span class="mode-badge" id="mode-badge" hidden></span>
+      <span class="mode-badge dry-badge" id="dry-badge" hidden title="Nothing is uploaded, downloaded, moved or deleted">Dry run</span>
     </div>
     <p class="status-line" aria-live="polite"><span class="status-dot" id="status-dot" aria-hidden="true"></span><span id="state-line">Loading…</span></p>
     <p class="update-line" id="update-line" hidden>
@@ -134,12 +135,17 @@
         <h2 id="summary-title">Run summary</h2>
         <p class="muted small" id="summary-when"></p>
       </div>
-      <ui-button id="summary-csv"><a href="/api/report.csv" download>Download full list (CSV)</a></ui-button>
+      <div class="summary-buttons">
+        <ui-button id="summary-toggle" hidden><button type="button" aria-expanded="false" aria-controls="summary-body">Show</button></ui-button>
+        <ui-button id="summary-csv"><a href="/api/report.csv" download>Download full list (CSV)</a></ui-button>
+      </div>
     </div>
-    <p class="summary-headline" id="summary-headline"></p>
-    <p class="muted small" id="summary-scan"></p>
-    <p class="muted" id="summary-empty" hidden>No photos were (or would be) changed, and no errors.</p>
-    <ui-accordion id="summary-list" multiple class="summary-list"></ui-accordion>
+    <div id="summary-body">
+      <p class="summary-headline" id="summary-headline"></p>
+      <p class="muted small" id="summary-scan"></p>
+      <p class="muted" id="summary-empty" hidden>No photos were (or would be) changed, and no errors.</p>
+      <ui-accordion id="summary-list" multiple class="summary-list"></ui-accordion>
+    </div>
   </section>
 
   <div class="grid">

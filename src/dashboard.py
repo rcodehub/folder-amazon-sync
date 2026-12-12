@@ -2102,6 +2102,12 @@ class Dashboard:
 
         progress = None
         phase = None
+        dry_setting = str(self.config.values().get("DRY_RUN", "")).lower() in ("1", "true", "yes", "on")
+        current_dry = None
+        if running:
+            # forced by the Dry run button, or the Dry run setting: the sync says which once started
+            reported = file_status.get("dry_run") if file_pid == current["pid"] else None
+            current_dry = bool(current["dry_run"]) or (bool(reported) if reported is not None else dry_setting)
         if running and file_pid == current["pid"] and file_status.get("state") == "running":
             progress = file_status.get("progress")
             phase = file_status.get("phase")
@@ -2130,10 +2136,11 @@ class Dashboard:
         data = {
             "server_time": _now().isoformat(timespec="seconds"),
             "running": running,
+            "dry_run_setting": dry_setting,  # the Dry run setting is on: every sync is a dry run
             "stopping": snap["stopping"],
             "current_run": None if not running else {
                 "started_at": _iso(current["started"]), "trigger": current["reason"],
-                "dry_run": current["dry_run"], "download_only": bool(current.get("download_only")),
+                "dry_run": current_dry, "download_only": bool(current.get("download_only")),
                 "resolve_only": bool(current.get("resolve_only")), "repair": bool(current.get("repair")),
                 "verify": bool(current.get("verify")),
                 "phase": phase, "progress": _clean_progress(progress),

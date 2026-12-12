@@ -103,6 +103,25 @@ export function initSummary({ notify, fmtTime }) {
   let shownFor = null;   // finished_at of the report on screen
   let seenRunning = false;
 
+  // while a new run is busy, the previous summary shrinks to its title line with a Show button
+  function setCollapsed(collapsed) {
+    const panel = $("summary-section");
+    const toggle = $("summary-toggle");
+    panel.toggleAttribute("data-collapsed", collapsed);
+    toggle.hidden = !collapsed;
+    $("summary-title").textContent = collapsed ? "Previous run summary" : "Run summary";
+    showBody(!collapsed);
+  }
+  function showBody(show) {
+    $("summary-body").hidden = !show;
+    const button = $("summary-toggle").querySelector("button");
+    button.textContent = show ? "Hide" : "Show";
+    button.setAttribute("aria-expanded", String(show));
+  }
+  $("summary-toggle").querySelector("button").addEventListener("click", () => {
+    showBody($("summary-body").hidden);
+  });
+
   async function load(finishedAt, announce) {
     let report;
     try {
@@ -127,6 +146,7 @@ export function initSummary({ notify, fmtTime }) {
     $("summary-empty").hidden = report.categories.length > 0;
     $("summary-csv").hidden = report.categories.length === 0;
     $("summary-section").hidden = false;
+    setCollapsed(false);
     if (announce) notify(report.dry_run ? "Dry run finished" : `${kind} finished`, text,
       report.categories.some((c) => c.key === "errors") ? "warning" : "success");
   }
@@ -134,13 +154,16 @@ export function initSummary({ notify, fmtTime }) {
   // called with every status refresh
   return function update(s) {
     if (s.running) {
+      if (!seenRunning && !$("summary-section").hidden) setCollapsed(true);
       seenRunning = true;
       return;
     }
     const finished = s.last_run && s.last_run.finished_at;
     if (finished && finished !== shownFor) {
       load(finished, seenRunning);
-      seenRunning = false;
+    } else if (seenRunning && !$("summary-section").hidden) {
+      setCollapsed(false);  // the run ended without a new summary: show the previous one again
     }
+    seenRunning = false;
   };
 }

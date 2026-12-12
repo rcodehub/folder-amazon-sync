@@ -157,11 +157,19 @@ function render(s) {
   // header line
   let line;
   if (s.stopping) line = "Stopping…";
-  else if (s.running) line = `Sync running${s.current_run.dry_run ? " (dry run)" : ""} since ${fmtTime(s.current_run.started_at)}`;
-  else if (s.pending) line = `Sync queued, starts ${fmtRelative(s.pending.run_at)}`;
-  else line = `Idle. Next sync ${fmtRelative(s.next_run_at)}`;
+  else if (s.running) {
+    const kind = runKind(s.current_run);
+    line = s.current_run.dry_run
+      ? `Dry run${kind === "Sync" ? "" : ` of ${kind}`} in progress since ${fmtTime(s.current_run.started_at)}: nothing is changed`
+      : `${kind} running since ${fmtTime(s.current_run.started_at)}`;
+  } else if (s.pending) line = `Sync queued, starts ${fmtRelative(s.pending.run_at)}`;
+  else line = `Idle. Next ${s.dry_run_setting ? "dry run" : "sync"} ${fmtRelative(s.next_run_at)}`;
   $("state-line").textContent = line;
-  $("status-dot").dataset.state = s.stopping || s.running ? "running" : s.pending ? "queued" : "idle";
+  const dryNow = s.running ? Boolean(s.current_run.dry_run) : Boolean(s.dry_run_setting);
+  $("dry-badge").hidden = !dryNow;
+  $("dry-badge").textContent = s.running ? "Dry run" : "Dry run mode";
+  $("status-dot").dataset.state = s.stopping ? "running"
+    : s.running ? (s.current_run.dry_run ? "dry" : "running") : s.pending ? "queued" : "idle";
 
   // mode, and what the actions do in it
   const twoWay = s.mode === "two_way";
@@ -183,10 +191,15 @@ function render(s) {
   lastStatusActions = Boolean(s.actions_enabled);
   $("progress-card").hidden = !run;
   if (run) {
-    $("progress-title").textContent = run.download_only ? "Downloading from Amazon"
-      : run.resolve_only ? "Applying conflict decisions"
-      : run.repair ? "Sync running (re-uploading missing photos)"
-      : run.verify ? "Sync running (verifying contents)" : "Sync running";
+    const title = $("progress-title");
+    const kind = runKind(run);
+    title.textContent = run.dry_run ? `Dry run${kind === "Sync" ? "" : `: ${kind}`} ` : `${kind} running`;
+    if (run.dry_run) {
+      const note = document.createElement("span");
+      note.className = "dry-note";
+      note.textContent = "(nothing is uploaded, downloaded, moved or deleted)";
+      title.append(note);
+    }
     renderProgress(run);
   }
 
@@ -356,6 +369,11 @@ function logTabActive() {
 }
 
 const updateSummary = initSummary({ notify, fmtTime });
+
+function runKind(run) {
+  return run.download_only ? "Download from Amazon" : run.resolve_only ? "Conflict decisions"
+    : run.repair ? "Re-upload missing" : run.verify ? "Verify contents" : "Sync";
+}
 
 async function refresh() {
   clearTimeout(timer);

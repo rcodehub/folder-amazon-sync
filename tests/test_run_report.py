@@ -1,5 +1,6 @@
 """Run summary: STATE_DIR/run_report.json written by every run, served by the dashboard."""
 import json
+import time
 import sys
 from pathlib import Path
 
@@ -127,3 +128,31 @@ class TestSameNameActions(ReportCase):
         self.assertTrue(dashboard.action_fits(c, "download_copy"))
         self.assertFalse(dashboard.action_fits(c, "use_amazon"))
         self.assertEqual(dashboard.CONFLICT_ACTIONS["same_name"], folder_sync.CONFLICT_KINDS["same_name"])
+
+
+class TestDryRunStatus(DashboardCase):
+    """The status says a run is a dry run whether the button or the Dry run setting made it one."""
+
+    def running(self, forced, reported):
+        sd = self.scheduler.config.state_dir
+        (sd / "status.json").write_text(json.dumps({
+            "version": 1, "pid": 4242, "state": "running", "phase": "scan",
+            "started_at": "2026-12-12T15:00:00+00:00", **({"dry_run": reported} if reported is not None else {})}))
+        self.scheduler.current = {"pid": 4242, "dry_run": forced, "started": time.time(), "reason": "schedule"}
+        try:
+            return self.app.status()
+        finally:
+            self.scheduler.current = None
+
+    def test_button(self):
+        self.assertTrue(self.running(True, False)["current_run"]["dry_run"])
+
+    def test_setting_reported_by_the_sync(self):
+        self.assertTrue(self.running(False, True)["current_run"]["dry_run"])
+        self.assertFalse(self.running(False, False)["current_run"]["dry_run"])
+
+    def test_setting_before_the_sync_reports(self):
+        self.app.config.reload({**self.app.config.values(), "DRY_RUN": "true"})
+        status = self.running(False, None)
+        self.assertTrue(status["current_run"]["dry_run"])
+        self.assertTrue(status["dry_run_setting"])

@@ -10,6 +10,20 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.2.2] - 2026-12-12
+
+### Changed
+
+- When a run starts, the previous Run summary shrinks to one line ("Previous run summary", with
+  **Show**); the new summary replaces it when the run ends (or the old one opens again if the
+  run left none).
+- A dry run says so everywhere while it runs: an orange **Dry run** badge in the header, "Dry run
+  in progress since …: nothing is changed" in the status line and a "Dry run" progress title.
+  This now also covers syncs that are dry runs because the **Dry run** setting is on (they said
+  "Sync running" before). While that setting is on, the header shows **Dry run mode** and the
+  status line "Next dry run in …". `/api/status` has `dry_run_setting`, and `current_run.dry_run`
+  includes the setting.
+
 ## [1.2.1] - 2026-12-12
 
 ### Changed

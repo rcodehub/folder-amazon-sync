@@ -206,6 +206,7 @@ the dashboard shows the `Error:` line from the sync's output instead.
   "actions_enabled": true,
   "webhook": {"enabled": true, "problem": null, "debounce_seconds": 90},
   "mode": "backup",              // or "two_way" (TWO_WAY_SYNC)
+  "dry_run_setting": false,      // the Dry run setting is on (every sync is a dry run); current_run.dry_run includes it
   "first_run": false,            // true while STATE_DIR has no state.json (the sign-in card suggests a restore)
   "metrics_enabled": false,
   "recent_errors": [{"time": "2026-12-07 20:14:55", "level": "error", "message": "…"}],
