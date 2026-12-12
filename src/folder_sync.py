@@ -2131,7 +2131,7 @@ REPORT_VERSION = 1
 REPORT_MAX_ITEMS = 20000  # per category; the counts stay exact
 REPORT_CATEGORIES = (
     "upload", "update", "adopted", "moved", "download", "linked", "album_move", "reupload",
-    "delete_amazon", "albums", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
+    "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
 
 
 class _RunReport(logging.Handler):
@@ -3753,6 +3753,74 @@ def fetch_preview(node_id: str, owner_id: str | None) -> tuple[str, bytes] | Non
     return None
 
 
+def folder_info_command(name: str) -> int:
+    """`folder_sync.py folder-info NAME`: what Amazon holds in the folder(s) of that name and what
+    Albums from Amazon folders does with them. Read-only; prints nothing secret."""
+    try:
+        _configure()
+        if AUTH_MODE != "device":
+            raise NotSignedIn()
+        refresh_device_session()
+        wanted = name.strip().casefold()
+        folders = [n for n in list_nodes("kind:FOLDER") if n.get("name") and n.get("id")]
+        exact = [n for n in folders if n["name"].strip().casefold() == wanted]
+        if not exact:
+            words = [w for w in re.split(r"\W+", wanted) if len(w) > 2]
+            close = sorted({n["name"] for n in folders if words and all(w in n["name"].casefold() for w in words)})
+            print(f"No folder named '{name}' on Amazon ({len(folders)} folders in all).")
+            if close:
+                print("Folders with the same words: " + "; ".join(close[:20]))
+            return EXIT_ERROR
+        index = load_index() or {}
+        indexed = index.get("nodes") or {}
+        albums = _albums_by_name()
+        root_id = get_root_id()
+        names = {n["id"]: n["name"] for n in folders}
+        for folder in exact:
+            path, parent, seen = [], (folder.get("parents") or [None])[0], set()
+            while parent and parent != root_id and parent not in seen and len(path) < 30:
+                seen.add(parent)
+                node = get_node(parent) or {}
+                path.insert(0, node.get("name") or names.get(parent) or parent)
+                parent = (node.get("parents") or [None])[0]
+            print(f"Folder '{folder['name']}' ({folder['id']}), in: /{'/'.join(path)}, status {folder.get('status')}")
+            children = album_members(folder["id"])
+            kinds: dict[str, int] = {}
+            photos = []
+            for c in children:
+                ctype = str((c.get("contentProperties") or {}).get("contentType") or "")
+                key = ("folder" if c.get("kind") == "FOLDER" else ctype.split("/")[0] or "other file")
+                if c.get("status", "AVAILABLE") != "AVAILABLE":
+                    key += f" ({c.get('status')})"
+                kinds[key] = kinds.get(key, 0) + 1
+                if c.get("kind") == "FILE" and c.get("status", "AVAILABLE") == "AVAILABLE" and (
+                        ctype.startswith("image/") or ("VIDEO" in SYNC_TYPES and ctype.startswith("video/"))):
+                    photos.append(c["id"])
+            print("  Directly inside: " + (", ".join(f"{v} {k}" for k, v in sorted(kinds.items())) or "nothing"))
+            subs = [c.get("name") for c in children if c.get("kind") == "FOLDER"]
+            if subs:
+                print("  Subfolders (each gets its own album, named like the subfolder): " + "; ".join(map(str, subs[:20])))
+            in_index = [p for p in photos if p in indexed]
+            here = [p for p in in_index if folder["id"] in (indexed[p].get("parents") or [])]
+            print(f"  Photos counted (types: {', '.join(sorted(SYNC_TYPES))}): {len(photos)}; in the Amazon library "
+                  f"index: {len(in_index)}, of them listed in this folder: {len(here)}")
+            if len(here) < len(photos):
+                print("  -> Some photos are missing from the index or listed under another folder: click "
+                      "'Read everything on the next run' (Settings), run a sync, then try again.")
+            same = albums.get(folder["name"]) or []
+            for album_id in same:
+                members = {m.get("id") for m in album_members(album_id)}
+                print(f"  Album '{folder['name']}' ({album_id}) exists: {len(members)} items, "
+                      f"{len(set(photos) & members)} of this folder's {len(photos)} photos in it")
+            if not same:
+                print(f"  No album named '{folder['name']}' yet: Albums from Amazon folders would make one"
+                      + ("" if here else " once its photos are in the index"))
+    except (ConfigError, NotSignedIn, FatalError, AmazonError) as e:
+        print(f"Error: {type(e).__name__}: {e}", file=sys.stderr)
+        return EXIT_AUTH if isinstance(e, (NotSignedIn, AmazonAuthError)) else EXIT_ERROR
+    return EXIT_OK
+
+
 def preview_command(out_dir: Path, node_ids: list[str]) -> int:
     """`folder_sync.py preview DIR NODE...` (the dashboard): writes DIR/<node>.img with the
     picture (first line: its content type) or DIR/<node>.none. Prints nothing secret."""
@@ -4792,6 +4860,7 @@ def run_amazon_folder_albums(state: dict) -> int:
                 have = {m["id"] for m in album_members(existing) if m.get("id")}
                 missing = sorted(photos - have)
                 if not missing:
+                    REPORT.add("albums_ok", name, f"already has all {len(photos)} photo{'' if len(photos) == 1 else 's'}")
                     continue
                 REPORT.add("albums", name, f"+{len(missing)} photo{'' if len(missing) == 1 else 's'} to your existing album")
                 if DRY_RUN:
@@ -5256,8 +5325,11 @@ def main(argv: list[str] | tuple = ()) -> int:
         return amazon_logout()
     if argv and argv[0] == "preview" and len(argv) >= 3:
         return preview_command(Path(argv[1]), list(argv[2:]))
+    if argv and argv[0] == "folder-info" and len(argv) == 2:
+        return folder_info_command(argv[1])
     if argv:
-        print("Usage: folder_sync.py [amazon-login | amazon-logout | check-config | preview DIR NODE...]",
+        print("Usage: folder_sync.py [amazon-login | amazon-logout | check-config | preview DIR NODE... | "
+              "folder-info \"FOLDER NAME\"]",
               file=sys.stderr)
         return EXIT_ERROR
     try:

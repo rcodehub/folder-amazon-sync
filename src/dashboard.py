@@ -1145,6 +1145,7 @@ REPORT_LABELS = {
     "reupload": ("Uploaded again (gone from Amazon)", "To upload again (gone from Amazon)"),
     "delete_amazon": ("Deleted on Amazon", "To delete on Amazon"),
     "albums": ("Album changes", "Album changes"),
+    "albums_ok": ("Albums already complete", "Albums already complete"),
     "conflicts": ("New questions on the Conflicts tab", "New questions for the Conflicts tab"),
     "decisions": ("Conflict decisions applied", "Conflict decisions to apply"),
     "skipped": ("Skipped", "Skipped"),

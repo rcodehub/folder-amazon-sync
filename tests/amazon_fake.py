@@ -307,6 +307,9 @@ class AmazonBackend:
             return self.content_redirection(path.split("/")[1], parts.query)
         if method == "GET" and path.startswith("nodes/") and path.endswith("/children"):
             album = path.split("/")[1]
+            if self.nodes.get(album, {}).get("kind") == "FOLDER":  # a folder's contents
+                members = [n for n in self.nodes.values() if album in (n.get("parents") or [])]
+                return FakeResponse({"count": len(members), "data": members})
             if album not in self.album_children:
                 raise HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
             members = [self.nodes[n] for n in sorted(self.album_children[album]) if n in self.nodes]

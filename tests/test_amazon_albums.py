@@ -1,7 +1,10 @@
 """Albums from Amazon folders: one album per folder on Amazon that holds photos."""
+import io
 import json
+import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -57,7 +60,7 @@ class TestAmazonFolderAlbums(AlbumsCase):
         # again: nothing to do, no duplicates
         self.run_albums()
         self.assertEqual(len(self.albums()), 2)
-        self.assertEqual(self.report()["categories"], [])
+        self.assertEqual([c["key"] for c in self.report()["categories"]], ["albums_ok"])
 
     def test_existing_album_only_gets_missing_photos(self):
         mine = self.backend.add_album("Trip")
@@ -84,6 +87,48 @@ class TestAmazonFolderAlbums(AlbumsCase):
         self.run_albums()
         self.assertEqual(sorted(p.name for p in self.src.iterdir()), ["mine.jpg"])
         self.assertEqual(self.backend.uploads(), [])
+
+
+class TestFolderInfo(AlbumsCase):
+    """`folder_sync.py folder-info NAME`: why a folder did or didn't get an album."""
+
+    def info(self, name):
+        env = {**self.env, "AP_TLD": "de"}
+        with patch.dict(os.environ, env, clear=True), patch("folder_sync.urlopen", self.backend), \
+                patch("sys.stdout", new_callable=io.StringIO) as out, patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = folder_sync.main(["folder-info", name])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_counts_and_album_state(self):
+        self.run_albums()
+        code, text = self.info("(birthday) 2007 - elsie's 25th")  # case does not matter
+        self.assertEqual(code, folder_sync.EXIT_OK, text)
+        self.assertIn("Directly inside: 2 image", text)
+        self.assertIn("listed in this folder: 2", text)
+        self.assertIn("2 of this folder's 2 photos in it", text)
+
+    def test_photos_only_in_subfolders(self):
+        manny = self.backend.add_folder("(BIRTHDAY) 2023 - Manny's 18th")
+        cam = self.backend.add_folder("Camera", parent=manny)
+        self.backend.add_remote("m.jpg", PHOTO + b"m", parent=cam)
+        code, text = self.info("(BIRTHDAY) 2023 - Manny's 18th")
+        self.assertIn("Directly inside: 1 folder", text)
+        self.assertIn("Subfolders (each gets its own album, named like the subfolder): Camera", text)
+        self.assertIn("Photos counted (types: IMAGE): 0", text)
+
+    def test_unknown_name_suggests_close_ones(self):
+        code, text = self.info("Elsie 25th birthday party")
+        self.assertEqual(code, folder_sync.EXIT_ERROR)
+        self.assertIn("No folder named", text)
+        code, text = self.info("Elsie 25th")
+        self.assertIn("(BIRTHDAY) 2007 - Elsie's 25th", text)
+
+    def test_complete_album_is_listed_in_the_summary(self):
+        self.run_albums()
+        self.run_albums()
+        cats = {c["key"]: c for c in self.report()["categories"]}
+        self.assertEqual(dict(cats["albums_ok"]["items"])["Trip"], "already has all 1 photo")
+        self.assertNotIn("albums", cats)
 
 
 class TestAmazonAlbumsApi(DashboardCase):

@@ -10,6 +10,17 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.4.2] - 2026-12-12
+
+### Added
+
+- `folder_sync.py folder-info "FOLDER NAME"` (with `docker exec`): what Amazon holds directly in
+  that folder (photos, videos, subfolders, trashed items), its path, how many of its photos the
+  Amazon library index knows, and whether an album with that name exists and holds them. It
+  suggests folders with the same words when the name doesn't match. Read-only.
+- Albums from Amazon folders lists albums that already have all their folder's photos under
+  "Albums already complete" in the Run summary, instead of leaving them out.
+
 ## [1.4.1] - 2026-12-12
 
 ### Fixed
