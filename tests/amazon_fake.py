@@ -91,7 +91,8 @@ class AmazonBackend:
         self.trashed = set()
         self.trash_bodies = []
         self.calls = []  # (method, url, body)
-        self.fail_next = []  # (predicate(method, url), status, headers)
+        self.fail_next = []  # (predicate(method, url), status, headers[, body])
+        self.no_access = set()  # node ids another Amazon app owns: 403 APP_ID_DOES_NOT_HAVE_ACCESS
         self.amazon_status = None  # every Amazon call fails with this code
         self.gzip_children = False
         self.usage = {"lastCalculated": "2026-12-01T00:00:00Z",
@@ -170,10 +171,10 @@ class AmazonBackend:
         self.calls.append((method, url, data))
         if url.startswith("https://hc.test/"):
             return FakeResponse(b"OK")
-        for i, (pred, status, headers) in enumerate(self.fail_next):
+        for i, (pred, status, headers, *body) in enumerate(self.fail_next):
             if pred(method, url):
                 del self.fail_next[i]
-                raise HTTPError(url, status, "scripted", headers or {}, io.BytesIO(b"{}"))
+                raise HTTPError(url, status, "scripted", headers or {}, io.BytesIO(body[0] if body else b"{}"))
         if self.amazon_status:
             raise HTTPError(url, self.amazon_status, "err", {}, io.BytesIO(b'{"message":"denied"}'))
         if url.startswith("https://download.fake/") and self.extra_hops:
@@ -296,6 +297,12 @@ class AmazonBackend:
             if offset + limit > 9999:
                 raise HTTPError(url, 400, "bad", {}, io.BytesIO(b'{"message":"offset + limit > 9999"}'))
             return FakeResponse({"count": len(found), "data": found[offset:offset + limit]})
+        if method == "GET" and path.startswith("nodes/") and path.split("/")[1] in self.no_access:
+            node_id = path.split("/")[1]
+            raise HTTPError(url, 403, "Forbidden", {}, io.BytesIO(json.dumps({
+                "code": "APP_ID_DOES_NOT_HAVE_ACCESS",
+                "message": f"Node with customerId: A1 Id {node_id} cannot be accessed by the given "
+                           "application: CloudDriveWeb"}).encode()))
         if method == "GET" and path.startswith("nodes/") and path.endswith("/contentRedirection"):
             return self.content_redirection(path.split("/")[1], parts.query)
         if method == "GET" and path.startswith("nodes/") and path.endswith("/children"):

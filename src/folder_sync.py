@@ -256,6 +256,20 @@ class AmazonAuthError(AmazonError):
     """401/403 from Amazon - the device login was revoked or its session was refused."""
 
 
+class AmazonNoAccess(AmazonError):
+    """403 APP_ID_DOES_NOT_HAVE_ACCESS: the item belongs to another Amazon app (for example an
+    album or file made by Alexa, a Fire TV, Kindle or a family vault) that Amazon Photos' web
+    app may not open. The sign-in is fine; only that item is skipped."""
+
+    def __init__(self, code: int, body: str = ""):
+        super().__init__(code, body)
+        self.args = (f"HTTP {code}: Amazon doesn't let Amazon Photos open this item "
+                     "(it belongs to another Amazon app)",)
+
+
+NO_ACCESS_CODE = "APP_ID_DOES_NOT_HAVE_ACCESS"
+
+
 # Configuration
 
 
@@ -1043,6 +1057,8 @@ def _amazon_call(url: str, *, data=None, method: str | None = None,
                             data=data, method=method, timeout=timeout)
         except HTTPError as e:
             body = _error_body(e)
+            if e.code == 403 and NO_ACCESS_CODE in body:
+                raise AmazonNoAccess(e.code, body) from None
             if e.code in (401, 403) or 300 <= e.code < 400:
                 # 3xx: Amazon sends expired sessions to the sign-in page
                 raise AmazonAuthError(e.code, body) from None
@@ -2969,12 +2985,22 @@ def _read_album_folder_map(state: dict) -> dict[str, list[tuple[str, str, str | 
         cached = cache.get(album_id)
         if cached and modified and cached.get("modified") == modified:
             member_ids = list(cached.get("members") or [])
+            if cached.get("no_access"):
+                fresh[album_id] = cached
+                continue
         else:
             try:
                 member_ids = [m["id"] for m in album_members(album_id)
                               if m.get("id") and (m.get("status") or "AVAILABLE") == "AVAILABLE"]
             except AmazonAuthError:
                 raise
+            except AmazonNoAccess:
+                # remembered until the album changes, so later runs don't ask again
+                log.info(f"Skipping album '{album.get('name')}': it belongs to another Amazon app, "
+                         "which Amazon doesn't let Amazon Photos open")
+                fresh[album_id] = {"name": str(album.get("name") or ""), "modified": modified,
+                                   "members": [], "no_access": True}
+                continue
             except Exception as e:
                 log.warning(f"Could not list album '{album.get('name')}' ({e}); its photos are placed by Drive folder")
                 continue
@@ -3055,7 +3081,10 @@ def _drive_folder_names(node: dict, root_id: str, state: dict, cache: dict) -> l
         if not pid or pid == root_id or pid == own:
             break
         if pid not in cache:
-            cache[pid] = get_node(pid)
+            try:
+                cache[pid] = get_node(pid)
+            except AmazonNoAccess:  # a folder of another Amazon app: the path ends here
+                cache[pid] = None
         folder = cache[pid]
         if not folder or folder.get("isRoot") or not _available(folder, "FOLDER"):
             break
@@ -3331,6 +3360,11 @@ class _Downloader:
                     outcome = self.download_one(node, self.folder_for(node))
                 except AmazonAuthError:
                     raise
+                except AmazonNoAccess:
+                    log.info(f"  Skipped {node.get('name')}: it belongs to another Amazon app, "
+                             "which Amazon doesn't let Amazon Photos open")
+                    totals["skipped"] += 1
+                    continue
                 except _ReadOnly:
                     log.error(READ_ONLY_MESSAGE)
                     totals["errors"] += 1
@@ -3377,6 +3411,8 @@ def _open_content_url(url: str):
                     raise AmazonAuthError(e.code, "redirected to the Amazon sign-in page") from None
                 return _follow_download(target)
             body = _error_body(e)
+            if e.code == 403 and NO_ACCESS_CODE in body:
+                raise AmazonNoAccess(e.code, body) from None
             if e.code in (401, 403) or 300 <= e.code < 400:
                 raise AmazonAuthError(e.code, body) from None
             if e.code in RETRY_STATUSES and attempt < AMAZON_MAX_RETRIES:

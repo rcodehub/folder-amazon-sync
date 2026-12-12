@@ -10,6 +10,17 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.0.1] - 2026-12-12
+
+### Fixed
+
+- A run no longer stops with "the sign-in expired" when Amazon refuses one item with
+  `APP_ID_DOES_NOT_HAVE_ACCESS`. That answer means the album, folder or file belongs to another
+  Amazon app (for example Alexa, a Fire TV, Kindle or a family vault), which Amazon doesn't let
+  Amazon Photos open; the sign-in is fine. Such an album is skipped (and not asked for again
+  until it changes), a Drive folder of that kind ends the folder path of a downloaded photo,
+  and such a photo is skipped instead of being counted as a failed download.
+
 ## [1.0.0] - 2026-12-10
 
 First stable release, prepared for Unraid Community Applications.

@@ -191,3 +191,54 @@ class TestAlbumChoiceApi(DashboardCase):
             self.assertEqual(status, expected, (action, body))
         data = json.loads(self.request("GET", "/api/conflicts", cookie)[2])
         self.assertEqual(data["conflicts"][0]["decision"], "keep_here")
+
+
+class TestOtherAppsAlbums(FollowCase):
+    """An album made by another Amazon app (Alexa, Fire TV, ...) can't be opened by Amazon
+    Photos' web app: Amazon answers 403 APP_ID_DOES_NOT_HAVE_ACCESS. Not a sign-in problem."""
+
+    def test_album_skipped_not_a_sign_in_error(self):
+        pixel = self.backend.add_folder("Pixel 8")
+        node = self.backend.add_remote("PXL_0001.jpg", PHOTO, parent=pixel)
+        echo = self.backend.add_album("Echo Show photos")
+        self.backend.album_children[echo].add(node)
+        self.backend.no_access.add(echo)
+        self.sync()
+        self.assertIn("Skipping album 'Echo Show photos': it belongs to another Amazon app", self.output)
+        self.assertNotIn("Sign in again", self.output)
+        self.assertEqual(self.files(), ["Pixel 8/PXL_0001.jpg"])  # placed by its Drive folder
+        asked = lambda: sum(1 for m, u, _ in self.backend.calls if f"nodes/{echo}/children" in u)
+        before = asked()
+        self.sync()  # remembered while the album is unchanged
+        self.assertEqual(asked(), before)
+        self.assertNotIn("Skipping album", self.output)
+
+    def test_other_403_is_still_a_sign_in_problem(self):
+        self.backend.fail_next.append((lambda m, u: "/nodes" in u, 403, {}, b'{"message":"Unauthorized"}'))
+        self.backend.add_remote("a.jpg", PHOTO)
+        code = self.run_sync(**TWO_WAY)
+        self.assertEqual(code, folder_sync.EXIT_AUTH, self.output)
+
+    def test_no_access_error_text(self):
+        e = folder_sync.AmazonNoAccess(403, '{"code":"APP_ID_DOES_NOT_HAVE_ACCESS"}')
+        self.assertNotIsInstance(e, folder_sync.AmazonAuthError)
+        self.assertIn("belongs to another Amazon app", str(e))
+
+
+class TestOtherAppsFolders(FollowCase):
+    def test_folder_of_another_app(self):
+        alexa = self.backend.add_folder("Alexa")
+        self.backend.add_remote("echo.jpg", PHOTO, parent=alexa)
+        self.backend.no_access.add(alexa)
+        self.sync()
+        self.assertEqual(self.files(), ["echo.jpg"])  # the folder path ends at the folder it can't open
+        self.assertNotIn("Sign in again", self.output)
+
+    def test_photo_of_another_app(self):
+        node = self.backend.add_remote("kindle.jpg", PHOTO)
+        self.backend.no_access.add(node)
+        self.backend.add_remote("mine.jpg", PHOTO + b"2")
+        self.sync()
+        self.assertEqual(self.files(), ["mine.jpg"])
+        self.assertIn("Skipped kindle.jpg: it belongs to another Amazon app", self.output)
+        self.assertEqual(self.status()["summary"]["errors"], 0)
