@@ -10,6 +10,22 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.4.0] - 2026-12-12
+
+### Added
+
+- **Albums from Amazon folders** (Run now): makes an album for every folder on Amazon (the
+  Folders tab, for example from the Amazon Photos desktop app) that holds photos, named like the
+  folder, which is what "Create album" from a folder does on the Amazon website, for all folders
+  at once. **Preview** lists every album in the Run summary without changing anything; **Make
+  albums** does it. An existing album with that name only gets the folder's missing photos;
+  folders with the same name share one album; nothing is removed from albums. Works on Amazon
+  alone. `POST /api/amazon-albums`, run kind `amazon_albums`.
+
+### Changed
+
+- The Run summary's headline counts album changes.
+
 ## [1.3.0] - 2026-12-12
 
 ### Changed

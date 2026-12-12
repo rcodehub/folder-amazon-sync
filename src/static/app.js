@@ -153,6 +153,8 @@ function render(s) {
   setDisabled($("btn-download"), !actions || busy);
   setDisabled($("btn-repair"), !actions || busy);
   setDisabled($("btn-verify"), !actions || busy);
+  setDisabled($("btn-albums-preview"), !actions || busy);
+  setDisabled($("btn-albums"), !actions || busy);
 
   // header line
   let line;
@@ -371,7 +373,8 @@ function logTabActive() {
 const updateSummary = initSummary({ notify, fmtTime });
 
 function runKind(run) {
-  return run.download_only ? "Download from Amazon" : run.resolve_only ? "Conflict decisions"
+  return run.amazon_albums ? "Albums from Amazon folders" : run.download_only ? "Download from Amazon"
+    : run.resolve_only ? "Conflict decisions"
     : run.repair ? "Re-upload missing" : run.verify ? "Verify contents" : "Sync";
 }
 
@@ -436,6 +439,10 @@ function renderProgress(run) {
       text = `Reading your whole Amazon Photos library: ${num(p.done)} of ${num(p.total)}`;
       more = "Large libraries take a while. It is remembered, so later runs only read what changed.";
     }
+  } else if (p.kind === "albums" && p.total && p.what === "make") {
+    bar(p.done, p.total);
+    text = `Albums from Amazon folders: ${num(p.done)} of ${num(p.total)} folders`;
+    more = p.current ? `Now: ${p.current}` : "";
   } else if (p.kind === "albums" && p.total) {
     bar(p.done, p.total);
     text = `Reading your Amazon albums: ${num(p.done)} of ${num(p.total)}`;
@@ -728,6 +735,22 @@ $("btn-verify").querySelector("button").addEventListener("click", async () => {
   else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
   refresh();
 });
+async function startAmazonAlbums(dry) {
+  for (const id of ["btn-sync", "btn-dry", "btn-download", "btn-repair", "btn-verify", "btn-albums-preview", "btn-albums"]) {
+    setDisabled($(id), true);
+  }
+  const { res, body } = await postJSON("/api/amazon-albums", { dry_run: dry ? "true" : "false" })
+    .catch(() => ({ res: { status: 0 }, body: {} }));
+  if (res.status === 202) {
+    notify(dry ? "Previewing albums" : "Making albums",
+      dry ? "Nothing is changed. When it ends, the Run summary lists every album that would be made or filled."
+        : "An album is made for every folder on Amazon with photos. The Run summary lists them when it ends.", "success");
+  } else if (res.status === 409) notify("Already running", "Wait for the current sync to finish.", "warning");
+  else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
+  refresh();
+}
+$("btn-albums-preview").querySelector("button").addEventListener("click", () => startAmazonAlbums(true));
+$("btn-albums").querySelector("button").addEventListener("click", () => startAmazonAlbums(false));
 $("btn-clear-errors").querySelector("button").addEventListener("click", async () => {
   const { res, body } = await postJSON("/api/errors/clear").catch(() => ({ res: { ok: false, status: 0 }, body: {} }));
   if (res.ok) notify("List cleared", "New errors and warnings show up here as they happen.", "success");

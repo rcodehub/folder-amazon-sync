@@ -48,6 +48,10 @@ Decisions apply straight away (or with the next run if one is busy). A question 
 
 **Previews:** your folder's copy is shown at once; Amazon's is fetched when needed and kept in `/data/previews`. HEIC is converted with libheif (in the image) so every browser shows it, and camera RAW files show the JPEG preview stored inside them.
 
+## Albums from Amazon folders
+
+Amazon keeps folders (the Folders tab, for example from the Amazon Photos desktop app or an earlier backup) apart from albums. **Albums from Amazon folders** (Run now) makes an album for every folder on Amazon that holds photos, named like the folder, which is what "Create album" from a folder does on the Amazon website, for all folders at once. **Preview** lists every album in the Run summary without changing anything; **Make albums** does it. An album that already has that name only gets the folder's missing photos added, folders with the same name share one album, and nothing is ever removed from an album. Run it again later to add new photos. It works on Amazon alone (your photos folder is not read); photos in the top of Amazon Drive and Folder-Amazon-Sync's own upload folder are left out, and videos only count when **What to upload** includes them. For albums made from *your* folders instead, use **Albums per subfolder**.
+
 ## Photos moved to another album on Amazon (two-way sync)
 
 With **Follow album moves made on Amazon** (`TWO_WAY_FOLLOW_ALBUMS`, on by default), a photo whose albums change on Amazon so that it ends up in exactly one album moves to that album's folder. Typical cases: phone photos sorted into "Hawaii 2025" later (the file moves from the phone's upload folder to `Hawaii 2025/`), or a photo moved from album 2026 to album 2025. Nothing is uploaded or downloaded for it.
@@ -94,7 +98,7 @@ When deletions are held back, the run still uploads, ends with exit code 2, and 
 
 ## Dashboard
 
-- **Run now:** **Sync now**, **Dry run** (changes nothing), **Download from Amazon** (once), **Re-upload missing** and **Verify contents**, each explained. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
+- **Run now:** **Sync now**, **Dry run** (changes nothing), **Download from Amazon** (once), **Re-upload missing**, **Verify contents** and **Albums from Amazon folders**, each explained. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
 - **Progress:** folders and files scanned, the Amazon library read, albums, uploads and downloads.
 - **Run summary:** after every run, what it did (or, in a dry run, would do): a sentence, the folder scan, and an expandable list per kind of change with every photo (uploads, moves, downloads, deletions on Amazon, album changes, new conflicts, skipped, held back, errors, warnings). **Download full list (CSV)** has them all.
 - **Recent errors** (with **Clear list**) and **Log** (last 300 lines with a divider per run; **Clear log**).

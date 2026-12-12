@@ -370,6 +370,8 @@ class AmazonBackend:
             return self.generic_query(filters)
         if filters == "kind:VISUAL_COLLECTION":
             return [n for n in self.nodes.values() if n["kind"] == "VISUAL_COLLECTION"]
+        if filters == "kind:FOLDER":
+            return [n for n in self.nodes.values() if n["kind"] == "FOLDER"]
         m = re.fullmatch(r"kind:FILE AND contentProperties\.md5:(\w+)", filters)
         if m:
             return [n for n in self.nodes.values() if n["kind"] == "FILE"

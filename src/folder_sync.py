@@ -204,6 +204,7 @@ SAME_NAME_RULE = "ask"  # downloads: Amazon has another photo under a name taken
 _MOVED_LOCALLY: set = set()  # nodes whose file was moved in the folder this run (detect_moves)
 _ALBUM_MAP: dict | None = None  # node -> album memberships, read once per run
 VERIFY: bool = False  # FORCE_VERIFY (dashboard "Verify" button): compare contents with Amazon
+AMAZON_ALBUMS: bool = False  # FORCE_AMAZON_ALBUMS (dashboard): make albums from the folders on Amazon
 REPAIR: bool = False  # this run checks for photos missing on Amazon (setting or FORCE_REPAIR)
 REPAIR_CONFIRM_CAP = 5000  # Amazon lookups per run for that check
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
@@ -433,7 +434,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
-    global REPAIR, REPAIR_FORCED, VERIFY, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
+    global REPAIR, REPAIR_FORCED, VERIFY, AMAZON_ALBUMS, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY
 
     _SECRETS.clear()
@@ -543,6 +544,7 @@ def _configure() -> None:
     RESOLVE_ONLY = (os.getenv("FORCE_RESOLVE_ONLY") or "").lower() in ("1", "true", "yes", "on")
     # FORCE_REPAIR: the dashboard's "Re-upload missing" button (not a setting name, see above)
     REPAIR_FORCED = (os.getenv("FORCE_REPAIR") or "").lower() in ("1", "true", "yes", "on")
+    AMAZON_ALBUMS = (os.getenv("FORCE_AMAZON_ALBUMS") or "").lower() in ("1", "true", "yes", "on")
     REPAIR = AMAZON_RULE != "leave" or REPAIR_FORCED
     VERIFY = (os.getenv("FORCE_VERIFY") or "").lower() in ("1", "true", "yes", "on")
     FOLLOW_ALBUMS = _env_bool("TWO_WAY_FOLLOW_ALBUMS", True)
@@ -2162,7 +2164,7 @@ class _RunReport(logging.Handler):
 
     def save(self, status: dict) -> None:
         kind = ("resolve" if RESOLVE_ONLY else "download" if DOWNLOAD_ONLY else "repair" if REPAIR_FORCED
-                else "verify" if VERIFY else "sync")
+                else "verify" if VERIFY else "amazon_albums" if AMAZON_ALBUMS else "sync")
         report = {
             "version": REPORT_VERSION, "app_version": __version__, "kind": kind, "dry_run": DRY_RUN,
             "two_way": TWO_WAY_SYNC, "started_at": status.get("started_at"),
@@ -4747,6 +4749,79 @@ def run_resolve_only(state: dict) -> int:
     return EXIT_ERROR if errors else EXIT_OK
 
 
+def run_amazon_folder_albums(state: dict) -> int:
+    """One album per folder on Amazon (Amazon Drive) that holds photos, named like the folder:
+    what "Create album" from a folder does on the Amazon website, for every folder at once.
+    An album that already has that name gets the folder's missing photos added; nothing is
+    ever removed from an album. Works on Amazon alone (the photos folder is not read)."""
+    status_update(phase="listing")
+    listing = get_listing()  # photos and videos (SYNC_TYPES), each with its parent folders
+    skip = {get_root_id()}
+    if (state.get("parent_folder") or {}).get("id"):
+        skip.add(state["parent_folder"]["id"])  # Folder-Amazon-Sync's own upload folder
+    by_folder: dict[str, list[str]] = {}
+    for node_id, node in listing.items():
+        for parent in node.get("parents") or []:
+            if parent not in skip:
+                by_folder.setdefault(parent, []).append(node_id)
+    if not by_folder:
+        log.info("No photos are in folders on Amazon: no albums to make")
+        return EXIT_OK
+    folders = {n["id"]: n for n in list_nodes("kind:FOLDER") if n.get("id") in by_folder}
+    by_name: dict[str, set[str]] = {}
+    for folder_id, photos in by_folder.items():
+        folder = folders.get(folder_id)
+        name = "".join(ch for ch in str((folder or {}).get("name") or "") if ch.isprintable()).strip()[:200]
+        if not folder or folder.get("isRoot") or not name or not _available(folder, "FOLDER"):
+            continue
+        by_name.setdefault(name, set()).update(photos)  # folders with the same name share one album
+    log.info(f"{len(by_name)} folder(s) with photos on Amazon")
+    albums = _albums_by_name()
+    errors = made = filled = 0
+    total = len(by_name)
+    for i, (name, photos) in enumerate(sorted(by_name.items(), key=lambda kv: kv[0].lower()), 1):
+        checkpoint()
+        status_update(phase="albums", progress={"kind": "albums", "what": "make", "done": i - 1, "total": total,
+                                                "current": name})
+        existing = (albums.get(name) or [None])[0]
+        try:
+            if existing:
+                have = {m["id"] for m in album_members(existing) if m.get("id")}
+                missing = sorted(photos - have)
+                if not missing:
+                    continue
+                REPORT.add("albums", name, f"+{len(missing)} photo{'' if len(missing) == 1 else 's'} to your existing album")
+                if DRY_RUN:
+                    log.info(f"  [dry-run] Album '{name}': would add {len(missing)} photo(s) from its folder")
+                    continue
+                done, _gone, failed = _apply_in_batches(
+                    lambda ids: album_children(existing, "add", ids), missing, f"Add to album '{name}'")
+                errors += len(failed)
+                filled += 1
+                log.info(f"  Album '{name}': added {len(done)} photo(s) from its folder")
+            else:
+                REPORT.add("albums", name, f"new album, {len(photos)} photo{'' if len(photos) == 1 else 's'}")
+                if DRY_RUN:
+                    log.info(f"  [dry-run] Would make album '{name}' with {len(photos)} photo(s)")
+                    continue
+                album_id = create_album(name)
+                albums.setdefault(name, []).append(album_id)
+                done, _gone, failed = _apply_in_batches(
+                    lambda ids: album_children(album_id, "add", ids), sorted(photos), f"Add to album '{name}'")
+                errors += len(failed)
+                made += 1
+                log.info(f"  Made album '{name}' with {len(done)} photo(s) → {album_id}")
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:  # noqa: BLE001 - one album must not stop the others
+            errors += 1
+            log.error(f"  Album '{name}' failed: {e}")
+    status_update(progress={"kind": "albums", "what": "make", "done": total, "total": total})
+    log.info(("[dry-run] " if DRY_RUN else "") + f"Albums from Amazon folders: {made} made, {filled} filled up"
+             + (", nothing changed (dry run)" if DRY_RUN else ""))
+    return EXIT_ERROR if errors else EXIT_OK
+
+
 def run() -> int:
     global _ALBUM_MAP, _USER_ALBUMS
     _LISTING.clear()
@@ -4756,6 +4831,10 @@ def run() -> int:
     if RESOLVE_ONLY:
         log.info(f"{APP_NAME} {__version__}: applying conflict decisions" + (" [DRY RUN]" if DRY_RUN else ""))
         return run_resolve_only(load_state())
+    if AMAZON_ALBUMS:
+        log.info(f"{APP_NAME} {__version__}: making albums from the folders on Amazon"
+                 + (" [DRY RUN]" if DRY_RUN else ""))
+        return run_amazon_folder_albums(load_state())
     if DOWNLOAD_ONLY:
         log.info(f"{APP_NAME} {__version__}: downloading new photos from Amazon Photos into {SOURCE_DIR} "
                  "(download only)" + (" [DRY RUN]" if DRY_RUN else ""))

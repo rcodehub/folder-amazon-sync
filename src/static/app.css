@@ -500,6 +500,7 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
 .status-dot { width: 0.625rem; height: 0.625rem; border-radius: 50%; flex-shrink: 0; background: var(--app-ok); }
 .status-dot[data-state="running"] { background: var(--app-accent); animation: pulse 1.2s ease-in-out infinite; }
 .status-dot[data-state="queued"] { background: var(--app-warn); }
+.action-buttons { display: flex; flex-wrap: wrap; gap: calc(var(--ui-spacing) * 2); }
 .status-dot[data-state="dry"] { background: var(--app-warn); animation: pulse 1.2s ease-in-out infinite; }
 .dry-badge { background: color-mix(in oklab, var(--app-warn) 18%, transparent); color: inherit;
   border-color: color-mix(in oklab, var(--app-warn) 55%, transparent); }

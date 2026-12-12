@@ -14,7 +14,7 @@ Folder-Amazon-Sync backs up a photo folder or share to [Amazon Photos](https://w
 
 - **Backup or sync:** one-way backup (your folder is the master) or two-way sync, which also downloads photos added on Amazon, for example by the phone app. Each mode has its own settings for photos deleted on one side only: keep, delete, upload again, or ask.
 - **Smart uploads:** only new and changed files are uploaded. Photos already on Amazon (same file) are linked instead, moved and renamed files keep their Amazon copy, and files still being copied in wait.
-- **Albums:** optionally one album per subfolder (top level or full path), plus one album for everything. In two-way sync, a photo moved to another album on Amazon moves to that album's folder.
+- **Albums:** optionally one album per subfolder (top level or full path), plus one album for everything, and a one-click action that makes albums from the folders already on Amazon. In two-way sync, a photo moved to another album on Amazon moves to that album's folder.
 - **Conflicts tab:** photos deleted on one side only, that differ, or with a different namesake on Amazon wait for your decision, grouped by folder, with previews of both sides (HEIC and RAW included).
 - **Verify contents:** compares every photo with its Amazon copy by checksum.
 - **Safety:** a dry run first, deletions go to the Amazon trash, and limits hold back mass deletions (an unmounted share never empties your Amazon library).

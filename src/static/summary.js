@@ -16,10 +16,11 @@ const HEADLINE = [
   ["moved", "kept the Amazon copy of {n} moved photo{s}", "keep the Amazon copy of {n} moved photo{s}"],
   ["conflicts", "found {n} new question{s} for the Conflicts tab", "ask {n} new question{s} on the Conflicts tab"],
   ["decisions", "applied {n} conflict decision{s}", "apply {n} conflict decision{s}"],
+  ["albums", "made or updated {n} album{s}", "make or update {n} album{s}"],
 ];
 const TONE = { errors: "error", held_back: "warning", warnings: "warning", conflicts: "info" };
 const KIND = { sync: "Sync", download: "Download from Amazon", resolve: "Conflict decisions",
-  repair: "Re-upload missing", verify: "Verify contents" };
+  repair: "Re-upload missing", verify: "Verify contents", amazon_albums: "Albums from Amazon folders" };
 
 function headline(report) {
   const counts = Object.fromEntries(report.categories.map((c) => [c.key, c.count]));

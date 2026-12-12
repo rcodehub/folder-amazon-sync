@@ -1,0 +1,93 @@
+"""Albums from Amazon folders: one album per folder on Amazon that holds photos."""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from amazon_fake import FolderTestCase  # noqa: E402
+import folder_sync  # noqa: E402
+from test_dashboard import DashboardCase  # noqa: E402
+
+PHOTO = b"\xff\xd8\xff\xe0photo"
+
+
+class AlbumsCase(FolderTestCase):
+    def setUp(self):
+        super().setUp()
+        b = self.backend
+        self.bday = b.add_folder("(BIRTHDAY) 2007 - Elsie's 25th")
+        self.trip = b.add_folder("Trip")
+        self.p1 = b.add_remote("a.jpg", PHOTO + b"1", parent=self.bday)
+        self.p2 = b.add_remote("b.jpg", PHOTO + b"2", parent=self.bday)
+        self.p3 = b.add_remote("c.jpg", PHOTO + b"3", parent=self.trip)
+        self.loose = b.add_remote("root.jpg", PHOTO + b"4")  # in the Amazon root: no album
+        b.add_folder("Empty")
+
+    def run_albums(self, **env):
+        return self.run_sync(FORCE_AMAZON_ALBUMS="true", **env)
+
+    def albums(self):
+        return {n["name"]: self.backend.album_children[n["id"]] for n in self.backend.nodes.values()
+                if n["kind"] == "VISUAL_COLLECTION"}
+
+    def report(self):
+        return json.loads((self.state_dir / "run_report.json").read_text())
+
+
+class TestAmazonFolderAlbums(AlbumsCase):
+    def test_preview_changes_nothing(self):
+        self.assertEqual(self.run_albums(FORCE_DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.albums(), {})
+        report = self.report()
+        self.assertEqual(report["kind"], "amazon_albums")
+        items = dict(next(c for c in report["categories"] if c["key"] == "albums")["items"])
+        self.assertEqual(items, {"(BIRTHDAY) 2007 - Elsie's 25th": "new album, 2 photos", "Trip": "new album, 1 photo"})
+
+    def test_makes_one_album_per_folder(self):
+        self.assertEqual(self.run_albums(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.albums(), {"(BIRTHDAY) 2007 - Elsie's 25th": {self.p1, self.p2}, "Trip": {self.p3}})
+        self.assertEqual(self.backend.uploads(), [])
+        # again: nothing to do, no duplicates
+        self.run_albums()
+        self.assertEqual(len(self.albums()), 2)
+        self.assertEqual(self.report()["categories"], [])
+
+    def test_existing_album_only_gets_missing_photos(self):
+        mine = self.backend.add_album("Trip")
+        self.backend.album_children[mine] = {"other"}
+        self.run_albums()
+        trips = [n for n in self.backend.nodes.values() if n["kind"] == "VISUAL_COLLECTION" and n["name"] == "Trip"]
+        self.assertEqual(len(trips), 1)
+        self.assertEqual(self.backend.album_children[mine], {"other", self.p3})
+
+    def test_new_photo_in_a_folder_is_added_next_time(self):
+        self.run_albums()
+        p5 = self.backend.add_remote("d.jpg", PHOTO + b"5", parent=self.trip)
+        self.run_albums()
+        self.assertEqual(self.albums()["Trip"], {self.p3, p5})
+
+    def test_folder_names_shared_by_two_folders_make_one_album(self):
+        other = self.backend.add_folder("Trip", parent=self.bday)
+        p6 = self.backend.add_remote("e.jpg", PHOTO + b"6", parent=other)
+        self.run_albums()
+        self.assertEqual(self.albums()["Trip"], {self.p3, p6})
+
+    def test_local_folder_untouched(self):
+        self.put("mine.jpg", b"local")
+        self.run_albums()
+        self.assertEqual(sorted(p.name for p in self.src.iterdir()), ["mine.jpg"])
+        self.assertEqual(self.backend.uploads(), [])
+
+
+class TestAmazonAlbumsApi(DashboardCase):
+    def test_queues_a_run_with_the_flag(self):
+        cookie = self.login()
+        headers = {**cookie, "X-CSRF-Token": self.csrf_for(cookie), "Content-Type": "application/json"}
+        code, _, body = self.request("POST", "/api/amazon-albums", headers, json.dumps({"dry_run": "true"}).encode())
+        self.assertEqual(code, 202, body)
+        self.assertEqual(json.loads(body), {"status": "queued", "dry_run": True})
+        pending = self.scheduler.pending
+        self.assertTrue(pending["amazon_albums"] and pending["dry_run"])
+        self.assertEqual(self.request("POST", "/api/amazon-albums", headers, b"{}")[0], 409)
+        self.assertEqual(self.request("POST", "/api/amazon-albums", cookie, b"{}")[0], 403)
