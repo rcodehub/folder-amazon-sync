@@ -38,6 +38,7 @@ class AlbumsCase(FolderTestCase):
 class TestAmazonFolderAlbums(AlbumsCase):
     def test_preview_changes_nothing(self):
         self.assertEqual(self.run_albums(FORCE_DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.exchanges, 1)  # the preview signs in too
         self.assertEqual(self.albums(), {})
         report = self.report()
         self.assertEqual(report["kind"], "amazon_albums")
@@ -46,6 +47,11 @@ class TestAmazonFolderAlbums(AlbumsCase):
 
     def test_makes_one_album_per_folder(self):
         self.assertEqual(self.run_albums(), folder_sync.EXIT_OK, self.output)
+        # signed in like every other run: a fresh session first, then cookies on every Drive call
+        self.assertEqual(self.backend.exchanges, 1)
+        drive = [h for url, h in self.backend.headers if "/drive/" in url]
+        self.assertTrue(drive)
+        self.assertTrue(all(any(k.lower() == "cookie" and v for k, v in h.items()) for h in drive))
         self.assertEqual(self.albums(), {"(BIRTHDAY) 2007 - Elsie's 25th": {self.p1, self.p2}, "Trip": {self.p3}})
         self.assertEqual(self.backend.uploads(), [])
         # again: nothing to do, no duplicates

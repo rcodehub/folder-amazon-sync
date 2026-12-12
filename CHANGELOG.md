@@ -10,6 +10,15 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.4.1] - 2026-12-12
+
+### Fixed
+
+- **Albums from Amazon folders** failed at once with "Amazon rejected the request (HTTP 401) …
+  No Auth Method Provided": it asked Amazon before starting the Amazon session that every other
+  run starts first. It signs in like the other runs now (Preview too), and the last-run counters
+  are filled in when it ends. The sign-in itself was fine.
+
 ## [1.4.0] - 2026-12-12
 
 ### Added

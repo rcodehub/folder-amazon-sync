@@ -4754,6 +4754,9 @@ def run_amazon_folder_albums(state: dict) -> int:
     what "Create album" from a folder does on the Amazon website, for every folder at once.
     An album that already has that name gets the folder's missing photos added; nothing is
     ever removed from an album. Works on Amazon alone (the photos folder is not read)."""
+    if AUTH_MODE != "device":
+        raise NotSignedIn()
+    refresh_device_session()
     status_update(phase="listing")
     listing = get_listing()  # photos and videos (SYNC_TYPES), each with its parent folders
     skip = {get_root_id()}
@@ -4817,6 +4820,10 @@ def run_amazon_folder_albums(state: dict) -> int:
             errors += 1
             log.error(f"  Album '{name}' failed: {e}")
     status_update(progress={"kind": "albums", "what": "make", "done": total, "total": total})
+    status_update(force=True, phase="finishing", summary={
+        "uploaded": 0, "deleted": 0, "skipped": 0, "deferred": 0, "errors": errors,
+        "tracked": len(state["synced"]), "delete_blocked": False, "source_complete": True, "delete_hints": [],
+        "kept_on_amazon": 0, "albums_removed": 0})
     log.info(("[dry-run] " if DRY_RUN else "") + f"Albums from Amazon folders: {made} made, {filled} filled up"
              + (", nothing changed (dry run)" if DRY_RUN else ""))
     return EXIT_ERROR if errors else EXIT_OK
