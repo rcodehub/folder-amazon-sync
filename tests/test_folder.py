@@ -1,5 +1,6 @@
 """Folder-Amazon-Sync: scanning, uploads, changes, moves, deletions, albums, limits."""
 
+import json
 import os
 import sys
 import time
@@ -384,12 +385,41 @@ class TestFolderAlbums(FolderTestCase):
         self.run_sync(FOLDER_ALBUMS="top", AP_ALBUM_NAME="Everything")
         self.assertEqual(len(self.members("Everything")), 5)
 
-    def test_existing_same_name_album_is_not_taken_over(self):
+    def test_existing_same_name_album_is_used_not_duplicated(self):
+        # e.g. made on Amazon from the uploaded folder: photos are added, its own content stays
+        self.backend.album_children["album99"] = {"foreign"}
+        self.backend.nodes["album99"] = {"id": "album99", "name": "Family", "kind": "VISUAL_COLLECTION",
+                                         "status": "AVAILABLE"}
+        self.assertEqual(self.run_sync(FOLDER_ALBUMS="top"), folder_sync.EXIT_OK, self.output)
+        families = [n for n in self.backend.nodes.values() if n["kind"] == "VISUAL_COLLECTION" and n["name"] == "Family"]
+        self.assertEqual(len(families), 1)
+        synced = self.state()["synced"]
+        self.assertEqual(self.backend.album_children["album99"], {"foreign", synced["Family/d.jpg"]})
+        self.assertIs(self.state()["mirror_albums"]["Family"]["owned"], False)
+        self.assertIn("Using your Amazon album 'Family'", self.output)
+
+    def test_existing_album_never_emptied_renamed_or_deleted(self):
         self.backend.album_children["album99"] = {"foreign"}
         self.backend.nodes["album99"] = {"id": "album99", "name": "Family", "kind": "VISUAL_COLLECTION",
                                          "status": "AVAILABLE"}
         self.run_sync(FOLDER_ALBUMS="top")
-        self.assertEqual(self.backend.album_children["album99"], {"foreign"})
+        self.run_sync(FOLDER_ALBUMS="top", FOLDER_ALBUM_PREFIX="NAS: ")  # would rename an album of ours
+        self.assertEqual(self.backend.nodes["album99"]["name"], "Family")
+        (self.src / "Family" / "d.jpg").unlink()
+        (self.src / "Family").rmdir()
+        self.run_sync(SYNC_MODE="mirror", FOLDER_ALBUMS="top", FOLDER_ALBUM_PREFIX="NAS: ")
+        self.assertEqual(self.backend.nodes["album99"]["status"], "AVAILABLE")
+        self.assertIn("foreign", self.backend.album_children["album99"])
+
+    def test_dry_run_lists_the_existing_album(self):
+        self.backend.album_children["album99"] = set()
+        self.backend.nodes["album99"] = {"id": "album99", "name": "Family", "kind": "VISUAL_COLLECTION",
+                                         "status": "AVAILABLE"}
+        self.run_sync(DRY_RUN="true", FOLDER_ALBUMS="top")
+        report = json.loads((self.state_dir / "run_report.json").read_text())
+        albums = dict(next(c for c in report["categories"] if c["key"] == "albums")["items"])
+        self.assertEqual(albums["Family"], "your existing album with this name")
+        self.assertEqual(albums["2024"], "new album")
 
     def test_file_removed_from_folder_leaves_album_in_mirror_mode(self):
         for i in range(10):

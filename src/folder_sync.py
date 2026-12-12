@@ -2692,6 +2692,22 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
     return totals
 
 
+_USER_ALBUMS: dict | None = None  # per run: album name -> [album ids, oldest first]
+
+
+def _albums_by_name() -> dict:
+    """Every available Amazon album by name (read once per run)."""
+    global _USER_ALBUMS
+    if _USER_ALBUMS is None:
+        by_name: dict[str, list] = {}
+        nodes = [n for n in list_nodes("kind:VISUAL_COLLECTION")
+                 if n.get("status", "AVAILABLE") == "AVAILABLE" and n.get("id") and n.get("name")]
+        for n in sorted(nodes, key=lambda n: n.get("createdDate", "")):
+            by_name.setdefault(n["name"], []).append(n["id"])
+        _USER_ALBUMS = by_name
+    return _USER_ALBUMS
+
+
 def _mirror_album_name(key: str, _unused: str = "") -> str:
     name = "".join(ch for ch in f"{FOLDER_ALBUM_PREFIX}{key.replace('/', ' / ')}" if ch.isprintable()).strip()
     return name[:200] or f"Folder {file_uid(key)[:8]}"
@@ -2776,6 +2792,28 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
                     log.info(f"[dry-run] Would use your Amazon album '{entry['name']}' for folder '{album_key_id}'")
                 else:
                     log.info(f"Using your Amazon album '{entry['name']}' ({source_id}) for folder '{album_key_id}'")
+                    mirrors[album_key_id] = entry
+                    save_state(state)
+        if entry is None:
+            # an album you already made with exactly this name (for example from the folder on
+            # Amazon): photos are added to it, but it is never renamed, emptied or deleted
+            used = {e.get("node_id") for e in mirrors.values()}
+            try:
+                same = [a for a in _albums_by_name().get(name, []) if a not in used]
+            except AmazonAuthError:
+                raise
+            except Exception as e:  # noqa: BLE001 - then a new album is made, as before
+                log.warning(f"Could not look for an existing album named '{name}': {e}")
+                same = []
+            if same:
+                if len(same) > 1:
+                    log.warning(f"{len(same)} Amazon albums are named '{name}' - using the oldest")
+                entry = {"node_id": same[0], "name": name, "members": [], "owned": False}
+                REPORT.add("albums", name, "your existing album with this name")
+                if DRY_RUN:
+                    log.info(f"[dry-run] Would use your Amazon album '{name}' for folder '{album_key_id}'")
+                else:
+                    log.info(f"Using your Amazon album '{name}' ({same[0]}) for folder '{album_key_id}'")
                     mirrors[album_key_id] = entry
                     save_state(state)
         if entry is None:
@@ -4710,9 +4748,10 @@ def run_resolve_only(state: dict) -> int:
 
 
 def run() -> int:
-    global _ALBUM_MAP
+    global _ALBUM_MAP, _USER_ALBUMS
     _LISTING.clear()
     _ALBUM_MAP = None
+    _USER_ALBUMS = None
     _MOVED_LOCALLY.clear()
     if RESOLVE_ONLY:
         log.info(f"{APP_NAME} {__version__}: applying conflict decisions" + (" [DRY RUN]" if DRY_RUN else ""))

@@ -266,7 +266,9 @@ SETTINGS_SCHEMA = (
        "Videos count against your Amazon storage unless your plan includes video.",
        options=[["IMAGE", "Photos"], ["IMAGE,VIDEO", "Photos and videos"], ["VIDEO", "Videos only"]]),
     _s("FOLDER_ALBUMS", "sync", "Albums per subfolder", "choice", "off",
-       "Top level: Photos/2024/Trip goes in album 2024. Full path: album 2024 / Trip.",
+       "Makes a real Amazon Photos album for each folder (what \"Create album\" from a folder does on the "
+       "Amazon website) and keeps it up to date. Top level: Photos/2024/Trip goes in album 2024. Full path: "
+       "album 2024 / Trip. An album you already made with the same name is used (photos are only added to it).",
        options=[["off", "Off"], ["top", "One per top-level folder"], ["full", "One per folder path"]]),
     _s("FOLDER_ALBUM_PREFIX", "sync", "Album name prefix", "text", "",
        "Optional text in front of every folder album name, e.g. NAS: ", max=100),
