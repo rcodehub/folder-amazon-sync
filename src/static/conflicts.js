@@ -1,4 +1,4 @@
-// Conflicts tab: photos deleted on only one side. The sync writes conflicts.json (with the
+// Conflicts tab: photos deleted on only one side, that differ, or with a different namesake on Amazon. The sync writes conflicts.json (with the
 // number of tracked photos per folder); decisions go back through POST /api/conflicts.
 //
 // Built for hundreds or thousands of conflicts: photos are grouped by folder (album), a
@@ -59,6 +59,15 @@ const GROUPS = [
     actionsFor: (c) => [
       ...(c.options || []).map(([id, name, folder]) => [`move:${id}`, `Move to ${folder}/`, `The folder of album ${name}`]),
       ["keep_here", "Keep it where it is", "Leave the file in its folder and stop asking"],
+    ],
+  },
+  {
+    kind: "same_name",
+    title: "Same name, different photo on Amazon",
+    whole: "Every photo of this folder has a different namesake on Amazon",
+    actions: [
+      ["keep_folder", "Keep only my folder's photo", "Don't download Amazon's photo (it stays on Amazon) and stop asking"],
+      ["download_copy", "Download Amazon's as a copy", "Download it next to yours, with \" (amazon <id>)\" added to its name"],
     ],
   },
 ];
@@ -349,7 +358,7 @@ export function initConflicts({ postJSON, notify }) {
     const empty = $("conflicts-empty");
     empty.hidden = items.length > 0;
     if (!items.length) {
-      empty.textContent = "No conflicts. Photos deleted on only one side show up here." +
+      empty.textContent = "No conflicts. Photos deleted on only one side, photos that differ, and photos with a different namesake on Amazon show up here." +
         (data.local_rule === "ask" || data.amazon_rule === "ask" ? ""
           : " The Settings tab decides which deletions are asked about here; currently none are, except what Re-upload missing finds in the Amazon trash.");
     }
@@ -443,7 +452,7 @@ export function initConflicts({ postJSON, notify }) {
       const note = $("conflict-note");
       note.hidden = openCount === 0;
       $("conflict-note-text").textContent = openCount
-        ? `${plural(openCount, "photo was", "photos were")} deleted on only one side. Decide what to do on the Conflicts tab — syncing carries on meanwhile.`
+        ? `${plural(openCount, "photo needs", "photos need")} your decision (deleted on one side only, different, or with a namesake on Amazon). Decide on the Conflicts tab — syncing carries on meanwhile.`
         : "";
       if (openCount !== lastOpen || s.running) {
         lastOpen = openCount;

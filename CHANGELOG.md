@@ -10,6 +10,27 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.2.0] - 2026-12-12
+
+### Added
+
+- New photos that Amazon already has byte for byte (same size and checksum, for example from the
+  phone app or an earlier backup) are linked to that copy **before** uploading, from the Amazon
+  library index. A dry run now lists them under "Already on Amazon" instead of "New photos to
+  upload", and a real run sends nothing for them. Only new files whose size matches a photo on
+  Amazon are read to compare.
+- **When Amazon has a different photo with a name your folder already uses**
+  (`DOWNLOAD_SAME_NAME`, two-way sync and Download from Amazon): for example `IMG_3853.JPG` in
+  your folder and a different `IMG_3853.JPG` on Amazon. **Ask me** (default) lists the pair on
+  the Conflicts tab with both pictures, under "Same name, different photo on Amazon": keep only
+  your folder's photo, or download Amazon's as a copy. **Keep only my folder's photo** never
+  downloads it; **Download it as a copy** is the old behaviour (` (amazon <id>)` added to the
+  name). Your folder's file keeps syncing as usual meanwhile.
+
+### Changed
+
+- The conflicts banner and the Dry run tile describe the newer question kinds and the Run summary.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added

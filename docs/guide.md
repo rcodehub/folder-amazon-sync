@@ -44,7 +44,7 @@ Questions are grouped by folder (an album, with albums per subfolder), biggest f
 
 Decisions apply straight away (or with the next run if one is busy). A question clears itself if the photo comes back on the side where it was missing, or is deleted on the other side too.
 
-**Same photo or really different?** Photos are compared by content (MD5). A photo deleted on Amazon that still has an identical copy there is linked to it instead of being asked about. **Verify contents** reads every photo and compares it with its Amazon copy; differences are listed with both pictures side by side: **Keep the folder's version** (uploaded), **Keep Amazon's version** (downloaded; the folder's goes to the hidden trash folder) or **Keep both as they are**.
+**Same photo or really different?** Photos are compared by content (MD5). A new photo in your folder that Amazon already has byte for byte (for example from the phone app) is linked to that copy instead of uploaded, and a dry run already lists it as "Already on Amazon". A photo deleted on Amazon that still has an identical copy there is linked to it instead of being asked about. **Verify contents** reads every photo and compares it with its Amazon copy; differences are listed with both pictures side by side: **Keep the folder's version** (uploaded), **Keep Amazon's version** (downloaded; the folder's goes to the hidden trash folder) or **Keep both as they are**.
 
 **Previews:** your folder's copy is shown at once; Amazon's is fetched when needed and kept in `/data/previews`. HEIC is converted with libheif (in the image) so every browser shows it, and camera RAW files show the JPEG preview stored inside them.
 
@@ -61,7 +61,7 @@ With **Follow album moves made on Amazon** (`TWO_WAY_FOLLOW_ALBUMS`, on by defau
 
 ## Downloads
 
-- Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. A taken name gets ` (amazon <id>)` added; nothing is overwritten.
+- Files keep their Amazon names and go into a folder named after their album: one of Folder-Amazon-Sync's folder albums → that folder; another album → a top-level folder with the album's name; no album → their Amazon Drive folder, else the top of the photos folder. Nothing is overwritten. When the name is taken by the same file (same checksum), the two are linked and nothing is downloaded. When it is taken by a *different* photo (for example the phone's original next to your edited copy, or two cameras' photos with the same number), **When Amazon has a different photo with a name your folder already uses** (`DOWNLOAD_SAME_NAME`) decides: **Ask me** (default; the pair is listed on the Conflicts tab with both pictures, under "Same name, different photo on Amazon": keep only your folder's photo, or download Amazon's as a copy), **Keep only my folder's photo**, or **Download it as a copy** (with ` (amazon <id>)` added to its name).
 - **What to upload** and the file filters apply. Each download is checked against Amazon's size and checksum, keeps the photo's date and is recorded as synced, so it is never uploaded back. Copies of photos you already have are skipped, and photos you deleted in your folder are not downloaded again.
 - The photos folder must be mapped read/write; with a read-only mapping the run says so once and carries on with uploads.
 
@@ -110,7 +110,7 @@ Settings live in `/data/settings.json` and are changed on the Settings tab; the 
 |---------|---------------------------|
 | Mode | `TWO_WAY_SYNC` |
 | One-way backup | `BACKUP_LOCAL_DELETE` (keep/delete/ask), `BACKUP_AMAZON_DELETE` (ask/reupload/leave) |
-| Two-way sync | `TWO_WAY_LOCAL_DELETE`, `TWO_WAY_AMAZON_DELETE`, `TWO_WAY_FOLLOW_ALBUMS`, `TWO_WAY_IGNORE_ALBUMS`, `TWO_WAY_DOWNLOAD_WAIT_DAYS` |
+| Two-way sync | `TWO_WAY_LOCAL_DELETE`, `TWO_WAY_AMAZON_DELETE`, `TWO_WAY_FOLLOW_ALBUMS`, `TWO_WAY_IGNORE_ALBUMS`, `TWO_WAY_DOWNLOAD_WAIT_DAYS`, `DOWNLOAD_SAME_NAME` (ask/skip/copy) |
 | What and when | `DRY_RUN`, `SYNC_INTERVAL_HOURS`, `SYNC_TYPES`, `FOLDER_ALBUMS`, `FOLDER_ALBUM_PREFIX`, `AP_ALBUM_NAME`, `AP_PARENT_FOLDER` |
 | Deletion safety | `MAX_DELETE_COUNT`, `MAX_DELETE_FRACTION`, `ALLOW_EMPTY_FOLDER`, `AP_DELETE_MODE`, `PRUNE_MODE`, `PRUNE_MAX_COUNT`, `PRUNE_KEEP_RECENT_DAYS` |
 | Files | `SKIP_RAW`, `MAX_FILE_MB`, `EXCLUDE_PATTERNS`, `MIN_FILE_AGE_SECONDS` |

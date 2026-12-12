@@ -199,6 +199,8 @@ REPAIR_FORCED: bool = False  # FORCE_REPAIR: the button; this run also reads the
 FOLLOW_ALBUMS: bool = True  # two-way: a photo moved to one album on Amazon moves to that album's folder
 IGNORE_ALBUMS: frozenset = frozenset()  # album names (lower case) that never decide a photo's folder
 DOWNLOAD_WAIT_DAYS: int = 0  # two-way: photos in no album wait this long before they are downloaded
+SAME_NAME_RULES = ("ask", "skip", "copy")
+SAME_NAME_RULE = "ask"  # downloads: Amazon has another photo under a name taken in the folder
 _MOVED_LOCALLY: set = set()  # nodes whose file was moved in the folder this run (detect_moves)
 _ALBUM_MAP: dict | None = None  # node -> album memberships, read once per run
 VERIFY: bool = False  # FORCE_VERIFY (dashboard "Verify" button): compare contents with Amazon
@@ -218,6 +220,9 @@ CONFLICT_KINDS = {
     "different": ("use_local", "use_amazon", "accept"),
     # two-way: the photo was put into several albums on Amazon; actions also "move:<album id>"
     "album_choice": ("keep_here",),
+    # downloads: Amazon has a different photo under a name taken in the folder. `node` is that
+    # Amazon photo, not the one tracked for `rel` (the folder's file keeps syncing as usual)
+    "same_name": ("keep_folder", "download_copy"),
 }
 DELETE_HINTS: list[str] = []  # this run: what to change to let held-back deletions through
 
@@ -279,7 +284,7 @@ NO_ACCESS_CODE = "APP_ID_DOES_NOT_HAVE_ACCESS"
 SETTINGS_FILE_NAME = "settings.json"
 SETTING_KEYS = (
     "DRY_RUN", "TWO_WAY_SYNC", *DELETE_RULE_KEYS, "TWO_WAY_FOLLOW_ALBUMS", "TWO_WAY_IGNORE_ALBUMS",
-    "TWO_WAY_DOWNLOAD_WAIT_DAYS", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
+    "TWO_WAY_DOWNLOAD_WAIT_DAYS", "DOWNLOAD_SAME_NAME", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
     "SYNC_INTERVAL_HOURS",
     "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
     "PRUNE_MODE", "PRUNE_MAX_COUNT", "PRUNE_KEEP_RECENT_DAYS",
@@ -428,7 +433,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
-    global REPAIR, REPAIR_FORCED, VERIFY, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
+    global REPAIR, REPAIR_FORCED, VERIFY, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY
 
     _SECRETS.clear()
@@ -543,6 +548,9 @@ def _configure() -> None:
     FOLLOW_ALBUMS = _env_bool("TWO_WAY_FOLLOW_ALBUMS", True)
     IGNORE_ALBUMS = frozenset(n.strip().lower() for n in (_env("TWO_WAY_IGNORE_ALBUMS", "") or "").split(",") if n.strip())
     DOWNLOAD_WAIT_DAYS = _env_number("TWO_WAY_DOWNLOAD_WAIT_DAYS", 0, int)
+    SAME_NAME_RULE = (_env("DOWNLOAD_SAME_NAME", "ask") or "ask").strip().lower()
+    if SAME_NAME_RULE not in SAME_NAME_RULES:
+        raise ConfigError(f"DOWNLOAD_SAME_NAME must be one of {', '.join(SAME_NAME_RULES)}")
     if DOWNLOAD_WAIT_DAYS > 365:
         raise ConfigError("TWO_WAY_DOWNLOAD_WAIT_DAYS must be 0 to 365")
     MAX_DELETE_FRACTION = _env_number("MAX_DELETE_FRACTION", 0.2)
@@ -2431,6 +2439,70 @@ def detect_moves(state: dict, scan: _Scan) -> int:
     return moves
 
 
+def adopt_identical(state: dict, scan: _Scan) -> int:
+    """New photos that Amazon already has byte for byte (same size and MD5, for example from
+    the phone app or an earlier backup) are linked to that copy instead of uploaded. Only new
+    files whose size matches a photo on Amazon are hashed. Returns how many were linked (in a
+    dry run: would be). Without the Amazon listing nothing is lost: Amazon refuses the duplicate
+    upload and the copy is linked then."""
+    synced = state["synced"]
+    new = {rel: info for rel, info in scan.wanted.items()
+           if rel not in synced and not info.get("dry_moved")}
+    if not new:
+        return 0
+    try:
+        listing = get_listing()
+    except (AmazonAuthError, StopRequested):
+        raise
+    except Exception as e:  # noqa: BLE001
+        log.warning(f"Could not look for copies of new photos on Amazon ({e}); they are matched while uploading")
+        return 0
+    by_size: dict[int, dict[str, str]] = {}
+    for node_id, node in listing.items():
+        props = node.get("contentProperties") or {}
+        md5, size = str(props.get("md5") or "").lower(), _node_size(props)
+        if md5 and size is not None and node.get("kind", "FILE") == "FILE":
+            by_size.setdefault(size, {}).setdefault(md5, node_id)
+    linked = 0
+    for rel in sorted(new):
+        info = new[rel]
+        candidates = by_size.get(info["size"])
+        if not candidates:
+            continue
+        checkpoint()
+        md5 = info.get("md5")
+        if md5 is None:
+            try:
+                md5 = file_md5(Path(info["path"]))
+            except OSError:
+                continue
+            info["md5"] = md5
+        node_id = candidates.get(md5)
+        if not node_id:
+            continue
+        linked += 1
+        REPORT.add("adopted", rel, "an identical copy is already on Amazon")
+        if DRY_RUN:
+            info["dry_adopted"] = True
+            log.info(f"  [dry-run] {rel}: would link to the identical copy already on Amazon ({node_id})")
+            continue
+        now = _now_iso()
+        synced[rel] = node_id
+        state["files"][rel] = {"size": info["size"], "mtime_ns": info["mtime_ns"], "md5": md5}
+        state["first_added"].setdefault(rel, now)
+        state["last_seen"][rel] = now
+        if node_id not in state["adopted_nodes"]:
+            state["adopted_nodes"].append(node_id)  # not uploaded by us: never trashed automatically
+        if AP_ALBUM_NAME:
+            state["pending_album_add"].append(node_id)
+        log.info(f"  Linked {rel} to the identical copy already on Amazon ({node_id})")
+    if linked:
+        save_state(state)
+        log.info(f"{linked} new photo(s) are already on Amazon: "
+                 + ("would be linked, not uploaded [DRY RUN]" if DRY_RUN else "linked, not uploaded"))
+    return linked
+
+
 def plan_jobs(state: dict, scan: _Scan) -> tuple[list[dict], int]:
     """Upload work for this run: new files and files whose content changed.
 
@@ -2442,7 +2514,7 @@ def plan_jobs(state: dict, scan: _Scan) -> tuple[list[dict], int]:
     refreshed = 0
     for rel, info in scan.wanted.items():
         name = safe_filename(PurePosixPath(rel).name, file_uid(rel))
-        if info.get("dry_moved"):
+        if info.get("dry_moved") or info.get("dry_adopted"):
             continue
         if rel not in synced:
             jobs.append({"rel": rel, "info": info, "name": name, "kind": "new", "md5": info.get("md5")})
@@ -3347,6 +3419,25 @@ class _Downloader:
                     log.info(f"  Linked existing {rel} to Amazon node {node['id']}")
                 REPORT.add("linked", rel, "already in the folder")
                 return "duplicate"
+            if not restore_name and SAME_NAME_RULE != "copy":
+                # a different photo (other content) under a name the folder already uses
+                self.skip(node, "different photo with that name in the folder")
+                if SAME_NAME_RULE == "skip":
+                    if not DRY_RUN:
+                        self.remember(node["id"])
+                    log.info(f"  Not downloading {node['name']} ({node['id']}): {rel} in the folder is a "
+                             "different photo with the same name; the folder's is kept")
+                    REPORT.add("skipped", rel, "Amazon has a different photo with this name; the folder's is kept")
+                elif DRY_RUN:
+                    log.info(f"  [dry-run] {rel}: Amazon has a different photo with this name ({node['id']}); "
+                             "would ask on the Conflicts tab")
+                    REPORT.add("conflicts", rel, "Amazon has a different photo with this name")
+                else:
+                    _add_conflict(state, "same_name", rel, node["id"], "AVAILABLE", node,
+                                  note="Amazon has a different photo (other content) with the same name as this "
+                                       "file in your folder.", local_md5=local_md5, amazon_md5=want_md5)
+                    self.unsaved += 1
+                return "skipped"
             stem = PurePosixPath(name).stem
             suffix = PurePosixPath(name).suffix
             name = _safe_component(f"{stem} (amazon {node['id'][:8]}){suffix}", keep_extension=True)
@@ -3748,8 +3839,12 @@ def _add_conflict(state: dict, kind: str, rel: str, node_id: str, status: str, n
     REPORT.add("conflicts", rel, {"different": "different in the folder and on Amazon",
                                   "deleted_locally": "deleted in the folder, still on Amazon",
                                   "deleted_on_amazon": "deleted on Amazon, still in the folder",
-                                  "album_choice": "put into several albums on Amazon"}.get(kind, kind))
-    if kind == "different":
+                                  "album_choice": "put into several albums on Amazon",
+                                  "same_name": "Amazon has a different photo with this name"}.get(kind, kind))
+    if kind == "same_name":
+        log.info(f"Conflict: Amazon has a different photo named like {rel} ({node_id}) — decide on the "
+                 "Conflicts tab")
+    elif kind == "different":
         log.info(f"Conflict: {rel} is different in the folder and on Amazon — decide on the Conflicts tab")
     elif kind == "deleted_locally":
         log.info(f"Conflict: {rel} was deleted locally but is still on Amazon — decide on the Conflicts tab")
@@ -3847,7 +3942,7 @@ def _open_conflicts_by_rel(state: dict) -> dict[str, dict]:
 
 def apply_conflict_skips(state: dict, scan: _Scan) -> None:
     """Rels with an open conflict, and files kept locally only, are not uploaded."""
-    skip = {c["rel"] for c in state["conflicts"].values()} | set(state["local_only"])
+    skip = {c["rel"] for c in state["conflicts"].values() if c["kind"] != "same_name"} | set(state["local_only"])
     for rel in skip:
         scan.wanted.pop(rel, None)
 
@@ -3875,8 +3970,15 @@ def detect_conflicts(state: dict, scan: _Scan) -> None:
     status = _NodeStatus(set(listing) if listed_ok else set())
 
     # 1. conflicts from earlier runs that may have resolved themselves
+    known = set(synced.values()) | set(state["remote_known"])
     for cid, c in list(state["conflicts"].items()):
         rel, node, kind = c["rel"], c["node"], c["kind"]
+        if kind == "same_name":
+            if node in known or (scan.complete and rel not in scan.present):
+                del state["conflicts"][cid]  # decided, linked, or the folder's file is gone: downloads decide
+            elif (now := status.of(node)) in ("TRASH", "GONE"):
+                del state["conflicts"][cid]
+            continue
         if synced.get(rel) != node:
             del state["conflicts"][cid]  # moved, uploaded again, or decided otherwise
             continue
@@ -4367,11 +4469,40 @@ def _move_to_conflict_trash(rel: str) -> Path:
     return dest
 
 
+def _decide_same_name(state: dict, scan: "_Scan | None", c: dict, action: str) -> None:
+    rel, node_id = c["rel"], c["node"]
+    if node_id in set(state["synced"].values()) | set(state["remote_known"]):
+        return  # already settled
+    if action == "keep_folder":
+        _remember_node(state, node_id)
+        log.info(f"  {rel}: the folder's photo is kept; Amazon's photo with that name ({node_id}) is not downloaded")
+        return
+    # download_copy: next to the folder's file, under the name downloads use for a taken name
+    node = get_node(node_id)
+    if not _available(node, "FILE"):
+        raise AmazonError(404, "the photo is no longer available on Amazon")
+    p = PurePosixPath(rel)
+    name = _safe_component(f"{p.stem} (amazon {node_id[:8]}){p.suffix}", keep_extension=True)
+    loader = _Downloader(state, scan or _Scan())
+    try:
+        outcome = loader.download_one(node, list(p.parent.parts), restore_name=name)
+    except _ReadOnly:
+        raise AmazonError(0, READ_ONLY_MESSAGE) from None
+    finally:
+        loader.save(force=True)
+    if outcome != "downloaded":
+        raise AmazonError(200, "the photo could not be downloaded")
+    log.info(f"  Downloaded Amazon's photo as {loader.last_rel}")
+
+
 def _apply_one_decision(state: dict, scan: _Scan | None, c: dict, action: str) -> None:
     """Carry out one decision. Raises on failure (nothing is half-done: the tracking is only
     changed after the action worked)."""
     rel, node_id = c["rel"], c["node"]
     synced = state["synced"]
+    if c["kind"] == "same_name":
+        _decide_same_name(state, scan, c, action)
+        return
     if synced.get(rel) != node_id:
         return  # situation changed: nothing left to decide
     if action == "delete_on_amazon":
@@ -4670,6 +4801,7 @@ def run() -> int:
     repaired = repair_missing(state, scan) if REPAIR else {"reupload": 0, "trashed": 0, "relinked": 0}
     verified = verify_contents(state, scan) if VERIFY else None
     followed = follow_album_moves(state, scan)
+    adopt_identical(state, scan)
     jobs, _ = plan_jobs(state, scan)
     changed = sum(1 for j in jobs if j["kind"] == "changed")
     log.info(f"{len(jobs) - changed} new, {changed} changed"

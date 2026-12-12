@@ -246,6 +246,18 @@ SETTINGS_SCHEMA = (
        "Photos that are in no album on Amazon yet (e.g. straight from the phone) are downloaded only after "
        "this many days, so you can sort them into albums first and they land in the right folder at once. "
        "0 = download right away.", min=0, max=365),
+    _s("DOWNLOAD_SAME_NAME", "two_way", "When Amazon has a different photo with a name your folder already uses",
+       "choice", "ask",
+       "For example IMG_3853.JPG on Amazon and IMG_3853.JPG in your folder, but not the same file (the "
+       "phone's original next to an edited copy, or two cameras' photos with the same number). Photos "
+       "that are the same file are always recognised and never downloaded twice. Also used by Download "
+       "from Amazon.",
+       options=[["ask", "Ask me"], ["skip", "Keep only my folder's photo"], ["copy", "Download it as a copy"]],
+       option_help=[
+           "Listed on the Conflicts tab with both pictures side by side: keep only your folder's photo, or "
+           "download Amazon's next to it. Nothing is downloaded until you decide.",
+           "Amazon's photo is not downloaded (it stays on Amazon) and not asked about again.",
+           "Downloaded next to yours with \" (amazon <id>)\" added to its name."]),
     _s("DRY_RUN", "sync", "Dry run", "bool", "false",
        "Only write to the log what would be uploaded or deleted; nothing changes on Amazon."),
     _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
@@ -1188,6 +1200,7 @@ CONFLICT_ACTIONS = {
     "deleted_on_amazon": ("upload_again", "delete_locally", "keep_locally_only"),
     "different": ("use_local", "use_amazon", "accept"),
     "album_choice": ("keep_here",),  # and "move:<album id>" for each of the conflict's options
+    "same_name": ("keep_folder", "download_copy"),
 }
 
 

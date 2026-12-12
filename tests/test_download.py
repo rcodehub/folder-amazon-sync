@@ -1,6 +1,7 @@
 """Two-way sync: downloading photos that are on Amazon but were never in the folder."""
 
 import errno
+import json
 import hashlib
 import os
 import sys
@@ -221,13 +222,13 @@ class TestDuplicatesAndCollisions(DownloadCase):
     def test_duplicate_of_local_file_by_md5(self):
         self.put("elsewhere/mine.jpg", PHONE)
         node = self.backend.add_remote("IMG_1.jpg", PHONE)
-        # same bytes under another name on Amazon, found by the upload as well: no download
+        # same bytes under another name on Amazon: linked before uploading, not downloaded
         self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
         self.assertFalse((self.src / "IMG_1.jpg").exists())
-        self.assertIn(node, self.state()["remote_known"])
-        self.assertIn("Duplicate", self.output)
+        self.assertEqual(self.state()["synced"], {"elsewhere/mine.jpg": node})
+        self.assertIn(node, self.state()["adopted_nodes"])
+        self.assertEqual(self.backend.uploads(), [])
         self.assertEqual(self.backend.redirections, [])
-        self.assertEqual(self.status()["summary"]["download_skipped"], 1)
 
     def test_duplicate_of_tracked_file_after_local_delete(self):
         self.put("a.jpg", PHONE)
@@ -254,7 +255,7 @@ class TestDuplicatesAndCollisions(DownloadCase):
         self.put("IMG_1.jpg", b"local different")
         self.sync()
         node = self.backend.add_remote("IMG_1.jpg", PHONE, node_id="abcdef123456")
-        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.sync(DOWNLOAD_SAME_NAME="copy"), folder_sync.EXIT_OK, self.output)
         self.assertEqual((self.src / "IMG_1.jpg").read_bytes(), b"local different")
         self.assertEqual((self.src / "IMG_1 (amazon abcdef12).jpg").read_bytes(), PHONE)
         self.assertEqual(self.state()["synced"]["IMG_1 (amazon abcdef12).jpg"], node)
@@ -667,3 +668,101 @@ class TestDownloadRedirectChain(DownloadCase):
         self.assertEqual(self.sync(), folder_sync.EXIT_ERROR)
         self.assertIn("redirected more than 5 times", self.output)
         self.assertEqual(list(self.src.glob(".*")), [])
+
+
+class TestSameNameDifferentPhoto(DownloadCase):
+    """Amazon has a different photo (other content) under a name the folder already uses."""
+
+    def setUp(self):
+        super().setUp()
+        self.put("IMG_3853.JPG", b"edited copy")
+        self.sync()
+        self.mine = self.state()["synced"]["IMG_3853.JPG"]
+        self.node = self.backend.add_remote("IMG_3853.JPG", PHONE, node_id="9yhZi0Ibxyz")
+
+    def conflicts(self):
+        return json.loads((self.state_dir / "conflicts.json").read_text())["conflicts"]
+
+    def decide(self, **decisions):
+        (self.state_dir / "conflict_decisions.json").write_text(json.dumps({"version": 1, "decisions": decisions}))
+
+    def test_ask_is_the_default(self):
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(sorted(p.name for p in self.src.iterdir()), ["IMG_3853.JPG"])
+        [c] = self.conflicts()
+        self.assertEqual((c["kind"], c["rel"], c["node"]), ("same_name", "IMG_3853.JPG", self.node))
+        self.assertEqual(self.state()["synced"], {"IMG_3853.JPG": self.mine})  # the folder's file is untouched
+        self.sync()
+        self.assertEqual(len(self.conflicts()), 1)  # asked once
+        self.assertEqual(self.backend.redirections, [])
+
+    def test_dry_run_reports_the_question(self):
+        self.assertEqual(self.sync(DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
+        report = json.loads((self.state_dir / "run_report.json").read_text())
+        cats = {c["key"]: c for c in report["categories"]}
+        self.assertNotIn("download", cats)
+        self.assertEqual(cats["conflicts"]["items"][0][0], "IMG_3853.JPG")
+
+    def test_folder_file_still_syncs(self):
+        self.sync()
+        self.put("IMG_3853.JPG", b"edited again")
+        self.sync()
+        self.assertNotEqual(self.state()["synced"]["IMG_3853.JPG"], self.mine)  # uploaded as usual
+
+    def test_keep_folder(self):
+        self.sync()
+        [c] = self.conflicts()
+        self.decide(**{c["id"]: "keep_folder"})
+        self.sync()
+        self.assertEqual(self.conflicts(), [])
+        self.assertIn(self.node, self.state()["remote_known"])
+        self.assertEqual(sorted(p.name for p in self.src.iterdir() if not p.name.startswith(".")), ["IMG_3853.JPG"])
+
+    def test_download_copy(self):
+        self.sync()
+        [c] = self.conflicts()
+        self.decide(**{c["id"]: "download_copy"})
+        self.sync()
+        self.assertEqual(self.conflicts(), [])
+        self.assertEqual((self.src / "IMG_3853 (amazon 9yhZi0Ib).JPG").read_bytes(), PHONE)
+        self.assertEqual(self.state()["synced"]["IMG_3853 (amazon 9yhZi0Ib).JPG"], self.node)
+        self.assertEqual((self.src / "IMG_3853.JPG").read_bytes(), b"edited copy")
+
+    def test_skip(self):
+        self.assertEqual(self.sync(DOWNLOAD_SAME_NAME="skip"), folder_sync.EXIT_OK, self.output)
+        self.assertFalse((self.state_dir / "conflicts.json").exists() and self.conflicts())
+        self.assertIn(self.node, self.state()["remote_known"])
+        self.assertEqual(self.backend.redirections, [])
+
+    def test_question_dropped_when_the_folder_file_goes(self):
+        self.put("other.jpg", b"keeps the folder from looking unmounted")
+        self.sync()
+        (self.src / "IMG_3853.JPG").unlink()
+        self.sync(TWO_WAY_LOCAL_DELETE="keep", TWO_WAY_AMAZON_DELETE="ask")
+        self.assertEqual([c["kind"] for c in self.conflicts()], [])
+
+    def test_bad_setting(self):
+        self.assertEqual(self.sync(DOWNLOAD_SAME_NAME="maybe"), folder_sync.EXIT_ERROR)
+
+
+class TestAdoptBeforeUpload(DownloadCase):
+    """New photos Amazon already has byte for byte are linked, not uploaded, even in a dry run."""
+
+    def test_dry_run_lists_them_as_linked(self):
+        node = self.backend.add_remote("IMG_1.jpg", PHONE)
+        self.put("trip/IMG_1.jpg", PHONE)
+        self.put("trip/new.jpg", b"really new")
+        self.assertEqual(self.sync(DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
+        cats = {c["key"]: c for c in json.loads((self.state_dir / "run_report.json").read_text())["categories"]}
+        self.assertEqual(cats["adopted"]["items"][0][0], "trip/IMG_1.jpg")
+        self.assertEqual([i[0] for i in cats["upload"]["items"]], ["trip/new.jpg"])
+        self.assertEqual(self.backend.uploads(), [])
+        self.assertIn(node, self.output)
+
+    def test_real_run_links_without_uploading(self):
+        node = self.backend.add_remote("IMG_1.jpg", PHONE)
+        self.put("trip/IMG_1.jpg", PHONE)
+        self.assertEqual(self.sync(), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.state()["synced"], {"trip/IMG_1.jpg": node})
+        self.assertEqual(self.backend.uploads(), [])
+        self.assertEqual(sorted(p.name for p in (self.src / "trip").iterdir()), ["IMG_1.jpg"])

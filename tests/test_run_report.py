@@ -118,3 +118,12 @@ class TestReportApi(DashboardCase):
         (self.sd / "run_report.json").unlink()
         self.assertEqual(json.loads(self.request("GET", "/api/report", self.basic())[2]), {"none": True})
         self.assertEqual(self.request("GET", "/api/report.csv", self.basic())[0], 404)
+
+
+class TestSameNameActions(ReportCase):
+    def test_dashboard_accepts_the_choices(self):
+        c = {"kind": "same_name"}
+        self.assertTrue(dashboard.action_fits(c, "keep_folder"))
+        self.assertTrue(dashboard.action_fits(c, "download_copy"))
+        self.assertFalse(dashboard.action_fits(c, "use_amazon"))
+        self.assertEqual(dashboard.CONFLICT_ACTIONS["same_name"], folder_sync.CONFLICT_KINDS["same_name"])
