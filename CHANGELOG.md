@@ -10,6 +10,17 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.2.1] - 2026-12-12
+
+### Changed
+
+- README condensed to an overview again (87 lines): repeated backup notes, the guide's contents
+  list, image tags and the release steps for maintainers moved or merged; the release steps are
+  now at the end of `docs/guide.md`. Outdated lines fixed (check the Run summary after the first
+  dry run; photos already on Amazon are not uploaded again).
+- The release check keeps the README an overview: at most 130 lines and 1,500 words, and no
+  version-history sections (those belong in CHANGELOG.md).
+
 ## [1.2.0] - 2026-12-12
 
 ### Added

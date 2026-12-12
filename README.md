@@ -13,14 +13,14 @@ Folder-Amazon-Sync backs up a photo folder or share to [Amazon Photos](https://w
 ## Features
 
 - **Backup or sync:** one-way backup (your folder is the master) or two-way sync, which also downloads photos added on Amazon, for example by the phone app. Each mode has its own settings for photos deleted on one side only: keep, delete, upload again, or ask.
-- **Smart uploads:** only new and changed files are uploaded. Moved and renamed files keep their Amazon copy, duplicates already on Amazon are adopted, and files still being copied in wait.
+- **Smart uploads:** only new and changed files are uploaded. Photos already on Amazon (same file) are linked instead, moved and renamed files keep their Amazon copy, and files still being copied in wait.
 - **Albums:** optionally one album per subfolder (top level or full path), plus one album for everything. In two-way sync, a photo moved to another album on Amazon moves to that album's folder.
-- **Conflicts tab:** photos deleted on only one side, or that differ, wait for your decision. They are grouped by folder for big libraries, with previews of both sides (HEIC and camera RAW included). Nothing in your folder is deleted without your choice.
+- **Conflicts tab:** photos deleted on one side only, that differ, or with a different namesake on Amazon wait for your decision, grouped by folder, with previews of both sides (HEIC and RAW included).
 - **Verify contents:** compares every photo with its Amazon copy by checksum.
 - **Safety:** a dry run first, deletions go to the Amazon trash, and limits hold back mass deletions (an unmounted share never empties your Amazon library).
-- **Dashboard:** run now, pause, resume and stop, live progress, a run summary after every run (what was or would be uploaded, downloaded, moved and deleted, photo by photo), recent errors, the log, autosaved settings with explanations, 21 themes and four styles, and update notices.
+- **Dashboard:** run now, pause and stop, live progress, a run summary listing every photo that was (or in a dry run would be) changed, the log, explained settings, themes and update notices.
 - **Backup and restore** of everything the app has learned, so a new container carries on without a full first run.
-- **Fast repeat runs:** the Amazon library is remembered, so later runs only ask what changed. Upload hours, a speed limit, parallel uploads and a video storage limit are available.
+- **Fast repeat runs:** the Amazon library is remembered, so later runs only ask what changed. Upload hours, a speed limit and parallel uploads are available.
 
 ## Quick start on Unraid
 
@@ -42,7 +42,7 @@ Folder-Amazon-Sync backs up a photo folder or share to [Amazon Photos](https://w
 4. Start the container and open the **WebUI**. Set a password at the top of the **Settings** tab, and check the **Amazon site** (`amazon.com` unless your account is on .ca, .co.uk, .de, .fr, .it or .es).
 5. Moving from another container? Restore its backup now (**Settings → Backup and restore**), before signing in.
 6. Click **Sign in to Amazon** (below). Signing in starts the first run.
-7. New installs start with **Dry run** on. Check the log, then turn it off on the Settings tab.
+7. New installs start with **Dry run** on. Check the **Run summary**, then turn it off on the Settings tab.
 
 ## Sign in to Amazon
 
@@ -58,32 +58,11 @@ The device shows up in your Amazon account as "<first name>'s Audible for iPhone
 
 - **Nothing in your folder is deleted or changed** unless you choose that on the Conflicts tab. Writes happen only for downloads in two-way sync or **Download from Amazon**, and for album moves in two-way sync.
 - **By default nothing is deleted on Amazon.** One-way backup keeps photos you delete locally. Choose **Delete it on Amazon too** to mirror deletions to the Amazon trash, within the safety limits. When deletions are held back, the dashboard names the exact setting and value to change for one run.
-- **Backups:** **Download backup** on the Settings tab saves the sync state, the Amazon library index, settings and decisions in one file. The Amazon sign-in is included only if you choose. Restoring it into a new container skips the long first run. A backup of the whole `/data` folder, for example with Unraid's Appdata Backup plugin, works too.
-
-The full details are in **[docs/guide.md](docs/guide.md)**:
-
-- modes and deleted photos
-- the Conflicts tab and Verify contents
-- album moves
-- downloads
-- the Amazon library index
-- backup and restore
-- the deletion safety limits
-- every setting
-
-The dashboard's API and security model are in [docs/dashboard.md](docs/dashboard.md).
+Everything else (modes, the Conflicts tab, album moves, downloads, backup and restore, the safety limits and every setting) is in **[docs/guide.md](docs/guide.md)**. The dashboard's API and security model are in [docs/dashboard.md](docs/dashboard.md).
 
 ## Versions and updates
 
-The version is shown in the dashboard header. The dashboard checks GitHub every 12 hours and shows **"Update available"** when a newer release is out (**Check for updates** on the Settings tab turns this off). Nothing updates by itself: use **apply update** on Unraid's Docker tab.
-
-The image tags are:
-
-- `latest` (used by the template)
-- the exact version, such as `1.0.0`
-- `main`
-
-**Releasing (maintainers):** every push to `main` is a release with a higher version. Raise [`VERSION`](VERSION), add a `## [X.Y.Z] - date` section to [CHANGELOG.md](CHANGELOG.md), and add a `### X.Y.Z` summary to `<Changes>` in `unraid/my-Folder-Amazon-Sync.xml`. CI runs `scripts/release_check.py`, then publishes the image and the GitHub release. The [Community Applications repository](https://github.com/rcodehub/Unraid-CA-Apps) picks up the template of each new release by itself (within about 3 hours).
+The dashboard shows the version and **"Update available"** when a newer release is out; nothing updates by itself (use **apply update** on Unraid's Docker tab). Image tags: `latest` (the template's), each version such as `1.2.0`, and `main`. How releases are made: [docs/guide.md](docs/guide.md#releasing-maintainers).
 
 ## Plain Docker
 
@@ -101,7 +80,7 @@ Then open `http://<host>:8080` (publish the port on your LAN address instead of 
 
 - Unofficial API (see the warning above). Start with a dry run.
 - One folder and one Amazon account per container. Run a second container for more.
-- The first run uploads everything. **Upload hours**, the speed limit and parallel uploads help spread it out.
+- The first run uploads every photo Amazon doesn't have yet. **Upload hours**, the speed limit and parallel uploads help spread it out.
 
 ## License
 

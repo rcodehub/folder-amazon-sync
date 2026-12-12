@@ -121,3 +121,7 @@ Settings live in `/data/settings.json` and are changed on the Settings tab; the 
 **Container variables only** (rarely needed): `DASHBOARD_PASSWORD` (starting password, copied in once), `DASHBOARD_ALLOWED_HOSTS` (extra names an open dashboard answers to, e.g. a reverse proxy), `DASHBOARD=false` (no dashboard: a plain timer loop), `DASHBOARD_PORT`, `RUN_ONCE=true` (one sync, then exit), `AP_CONTENT_URL`, `SOURCE_DIR`, `STATE_DIR`, and the webhook (`WEBHOOK_SECRET` of 32+ characters, then `POST /api/trigger` with `Authorization: Bearer <secret>`; `WEBHOOK_DEBOUNCE_SECONDS`, default 90). Any variable can be read from a file with `<NAME>_FILE`.
 
 **Exit codes:** 0 success · 1 errors (configuration, unreadable folder, failed uploads) · 2 deletions held back · 3 not signed in to Amazon · 4 stopped on the dashboard.
+
+## Releasing (maintainers)
+
+Every push to `main` is a release with a higher version: raise [`VERSION`](../VERSION), add a `## [X.Y.Z] - date` section to [CHANGELOG.md](../CHANGELOG.md), and add a `### X.Y.Z` summary to `<Changes>` in `unraid/my-Folder-Amazon-Sync.xml`. CI runs `scripts/release_check.py` (which also keeps the README an overview: at most 130 lines and 1,500 words, no version history), then publishes the image and the GitHub release. The [Community Applications repository](https://github.com/rcodehub/Unraid-CA-Apps) picks up the template of each new release by itself within about 3 hours. New features get at most a short line in the README; their details go here.
