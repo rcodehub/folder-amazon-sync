@@ -11,9 +11,9 @@ entrypoint.sh
                          └─ scheduler thread → subprocess: python3 /app/folder_sync.py
 ```
 
-- The scheduler starts the first sync right after the container starts, then every
-  `SYNC_INTERVAL_HOURS` after the end of the last real (non-dry) run. A dry run does
-  not move the schedule.
+- Nothing runs when the container starts: the first scheduled sync is `SYNC_INTERVAL_HOURS`
+  after the start (since 1.5.1), then every `SYNC_INTERVAL_HOURS` after the end of the last
+  real (non-dry) run. A dry run does not move the schedule.
 - Only one sync runs at a time. **Sync now** / **Dry run now** are refused (409) while a
   sync is running or queued.
 - Webhook calls are coalesced: the sync starts `WEBHOOK_DEBOUNCE_SECONDS` (default 90)
