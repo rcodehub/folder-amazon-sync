@@ -10,6 +10,18 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.5.2] - 2026-12-12
+
+### Fixed
+
+- **Delete everything on Amazon** left photos behind that are in no folder (the phone app keeps
+  photos outside the Amazon Drive folders), because it only trashed albums and what is at the
+  top of Amazon Drive. It now also finds every file Amazon still lists as available (searched in
+  date ranges, so any number) and trashes it by ID, asking again a few times because Amazon's
+  search can lag behind; anything still listed at the end is reported. **Preview** shows the
+  total number of photos, videos and files on the account. Run it again to clear what was left.
+- Developer docs: the scheduler section said the first sync starts with the container.
+
 ## [1.5.1] - 2026-12-12
 
 ### Changed

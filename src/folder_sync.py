@@ -4863,6 +4863,14 @@ def run_wipe_amazon(state: dict) -> int:
             REPORT.add("wiped", f"{files:,} file(s) at the top of Amazon Drive", "")
         for name in sorted(_albums_by_name(), key=str.lower):
             REPORT.add("wiped", f"Album: {name}", "the album only (its photos go with their folders)")
+        try:
+            every = _node_count(WIPE_FILES_FILTER)
+            REPORT.add("wiped", f"{every:,} photo(s), video(s) and other files on the account in all",
+                       "every one, also those in no folder (for example from the phone app)")
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:  # noqa: BLE001 - only for the count shown
+            log.warning(f"Could not count all files on Amazon: {e}")
         log.info(f"[dry-run] Would move to the Amazon trash: {len(folders)} folder(s), {files} file(s) at the top, "
                  f"{len(albums)} album(s)" + (f"; {photos:,} photos and videos in all" if photos is not None else "")
                  + ". Nothing was changed.")
@@ -4913,6 +4921,12 @@ def run_wipe_amazon(state: dict) -> int:
         log.info(f"  {top_trashed} item(s) at the top of Amazon Drive moved to the trash so far")
     if files_trashed:
         REPORT.add("wiped", f"{files_trashed:,} file(s) at the top of Amazon Drive", "")
+    # photos in no folder (the phone app keeps some outside the Drive folders), and anything a
+    # folder didn't take with it: every file still available, found by search, trashed by ID
+    loose_trashed, left = _trash_remaining_files(attempted)
+    errors += left
+    if loose_trashed:
+        REPORT.add("wiped", f"{loose_trashed:,} photo(s) and file(s) in no folder", "")
     log.info(f"Moved everything on Amazon Photos to the Amazon trash: {trashed} album(s), {top_trashed} folder(s) "
              f"and file(s) at the top" + (f" ({photos:,} photos and videos in all)" if photos is not None else "")
              + (f"; {errors} item(s) failed" if errors else ""))
@@ -4925,6 +4939,43 @@ def run_wipe_amazon(state: dict) -> int:
         "tracked": 0 if WIPE_FRESH else len(state["synced"]), "delete_blocked": False, "source_complete": True,
         "delete_hints": [], "kept_on_amazon": 0, "albums_removed": trashed})
     return EXIT_ERROR if errors else EXIT_OK
+
+
+WIPE_FILES_FILTER = "kind:(FILE*) AND status:(AVAILABLE*)"
+
+
+def _trash_remaining_files(attempted: set) -> tuple[int, int]:
+    """Trash every file Amazon's search still lists as available. Amazon's search can lag behind
+    a trash for a while, so it asks again a few times. Returns (trashed, still listed)."""
+    trashed = 0
+    for round_no in range(1, 6):
+        checkpoint()
+        status_update(progress={"kind": "wipe", "what": "files", "done": trashed, "total": None})
+        nodes = [n for n in list_nodes_windowed(WIPE_FILES_FILTER)
+                 if isinstance(n, dict) and n.get("id") and n.get("status", "AVAILABLE") == "AVAILABLE"]
+        new = [n["id"] for n in nodes if n["id"] not in attempted]
+        if not nodes:
+            return trashed, 0
+        if not new:
+            if round_no < 5:
+                log.info(f"  Amazon still lists {len(nodes)} trashed file(s) as available; asking again shortly")
+                time.sleep(min(30, 5 * round_no))
+                continue
+            break
+        attempted.update(new)
+        log.info(f"  {len(new)} more file(s) not inside a folder: moving them to the trash")
+        done, _gone, failed = _apply_in_batches(trash_nodes, new, "Move to the Amazon trash")
+        trashed += len(done)
+    try:
+        left = _node_count(WIPE_FILES_FILTER)
+    except (AmazonAuthError, StopRequested):
+        raise
+    except Exception:  # noqa: BLE001
+        left = 0
+    if left:
+        log.warning(f"Amazon still lists {left} file(s) as available. Its search can lag behind: run Preview "
+                    "again in a few minutes and delete once more if any are left.")
+    return trashed, left
 
 
 def _forget_amazon_index() -> None:

@@ -378,7 +378,8 @@ class AmazonBackend:
             return [self.nodes["root"]]
         if "modifiedDate:" in filters and self.no_changes_filter:
             raise HTTPError("u", 400, "bad filter", {}, io.BytesIO(b'{"message":"invalid filter"}'))
-        if "createdDate:" in filters or "contentType:" in filters or filters.endswith("status:AVAILABLE"):
+        if ("createdDate:" in filters or "contentType:" in filters or filters.endswith("status:AVAILABLE")
+                or filters.endswith("status:(AVAILABLE*)")):
             return self.generic_query(filters)
         if filters == "kind:VISUAL_COLLECTION":
             return [n for n in self.nodes.values() if n["kind"] == "VISUAL_COLLECTION"]

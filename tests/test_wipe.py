@@ -23,6 +23,9 @@ class WipeCase(FolderTestCase):
         self.deep = b.add_remote("a.jpg", PHOTO + b"1", parent=self.event)
         self.loose = b.add_remote("phone.jpg", PHOTO + b"2")
         self.mine_album = b.add_album("My album")
+        # like the phone app's photos: in no folder at all
+        self.orphan = b.add_remote("phone_orphan.jpg", PHOTO + b"3")
+        b.nodes[self.orphan]["parents"] = []
 
     def available(self):
         return sorted(n["id"] for n in self.backend.nodes.values()
@@ -42,12 +45,16 @@ class TestWipe(WipeCase):
         self.assertIn("Album: My album", items)
         self.assertIn("Album: trip", items)
         self.assertTrue(any("file(s) at the top" in i for i in items))
+        self.assertTrue(any("on the account in all" in i for i in items))
         self.assertTrue(self.state()["synced"])  # nothing forgotten
 
     def test_everything_to_the_trash_then_fresh_start(self):
         code = self.run_sync(FORCE_WIPE_AMAZON="true", FORCE_WIPE_FRESH="true")
         self.assertEqual(code, folder_sync.EXIT_OK, self.output)
-        self.assertEqual(self.available(), [])  # folders, nested photos, loose files, albums
+        self.assertEqual(self.available(), [])  # folders, nested photos, loose files, albums, orphans
+        self.assertEqual(self.backend.nodes[self.orphan]["status"], "TRASH")
+        items = [i[0] for i in self.report()["wiped"]["items"]]
+        self.assertIn("1 photo(s) and file(s) in no folder", items)
         self.assertEqual(self.state()["synced"], {})
         self.assertFalse((self.state_dir / "amazon_index.json").exists())
         self.assertTrue((self.src / "trip" / "mine.jpg").exists())  # the folder is never touched
