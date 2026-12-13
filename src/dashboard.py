@@ -259,9 +259,11 @@ SETTINGS_SCHEMA = (
            "Amazon's photo is not downloaded (it stays on Amazon) and not asked about again.",
            "Downloaded next to yours with \" (amazon <id>)\" added to its name."]),
     _s("DRY_RUN", "sync", "Dry run", "bool", "false",
-       "Only write to the log what would be uploaded or deleted; nothing changes on Amazon."),
+       "Every sync only lists what it would upload, download or delete (see the Run summary); nothing "
+       "changes on Amazon or in your folder."),
     _s("SYNC_INTERVAL_HOURS", "sync", "Hours between runs", "int", "6",
-       "A sync runs at start-up and then this many hours after the last one ended.", min=1, max=168),
+       "The first sync runs this many hours after the container starts, then this many hours after the "
+       "last one ended. Nothing runs at start-up.", min=1, max=168),
     _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
        "Videos count against your Amazon storage unless your plan includes video.",
        options=[["IMAGE", "Photos"], ["IMAGE,VIDEO", "Photos and videos"], ["VIDEO", "Videos only"]]),

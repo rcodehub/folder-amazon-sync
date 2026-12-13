@@ -118,6 +118,9 @@ function renderAmazonLogin(s) {
         : "Nothing is synced until you sign in to Amazon once.";
   $("amazon-hint").textContent = hint;
   $("login-trigger-button").textContent = info.active ? "Sign in again" : "Sign in to Amazon";
+  // the solid button is for when signing in is what's needed; once signed in it is a quiet option
+  if (info.active) $("login-trigger-button").removeAttribute("data-variant");
+  else $("login-trigger-button").dataset.variant = "solid";
   setDisabled($("login-trigger"), !s.actions_enabled || !dialogsReady);
   $("remove-trigger").hidden = !(info.active && s.actions_enabled && dialogsReady);
 }
@@ -181,8 +184,8 @@ function render(s) {
   badge.textContent = twoWay ? "Two-way sync" : "One-way backup";
   badge.dataset.mode = s.mode || "";
   $("sync-desc").textContent = twoWay
-    ? "Upload new and changed photos, and download photos added on Amazon, following your settings."
-    : "Upload new and changed photos to Amazon Photos, following your settings.";
+    ? "Upload new and changed photos, and download photos added on Amazon."
+    : "Upload new and changed photos to Amazon Photos.";
   $("actions-note").textContent = !actions ? "" : s.stopping ? "Stopping the current run…"
     : s.running ? "A run is in progress; these become available when it ends."
     : s.pending ? "A run is queued." : "";
@@ -239,6 +242,9 @@ function render(s) {
   $("last-duration").textContent = last ? fmtDuration(last.duration_seconds) : "–";
   $("last-code").textContent = last && last.exit_code != null ? String(last.exit_code) : "–";
   $("last-trigger").textContent = last ? TRIGGERS[last.trigger] || last.trigger || "–" : "–";
+  // only what tells something: the exit code when it isn't 0, who started it when known
+  showFact($("last-code"), Boolean(last && last.exit_code));
+  showFact($("last-trigger"), Boolean(last && last.trigger && last.trigger !== "earlier"));
 
   // schedule
   const overdue = new Date(s.next_run_at).getTime() <= Date.now();
@@ -257,7 +263,8 @@ function render(s) {
   // storage
   const names = { photo: "Photos", video: "Videos", other: "Other files" };
   const rows = Object.entries(s.storage).map(([k, v]) => [names[k] || k, `${num(v.count)} · ${v.size}`]);
-  setFacts($("storage"), rows.length ? rows : [["Usage", "Not reported yet"]]);
+  setFacts($("storage"), rows);
+  $("storage").closest("section").hidden = !rows.length;  // shown once Amazon reports it
 
   // errors
   const list = $("errors");
@@ -372,6 +379,11 @@ function logTabActive() {
 }
 
 const updateSummary = initSummary({ notify, fmtTime });
+
+function showFact(dd, show) {  // a <dt>/<dd> pair of a facts list
+  dd.hidden = !show;
+  if (dd.previousElementSibling) dd.previousElementSibling.hidden = !show;
+}
 initWipe({ postJSON, notify, refresh: () => refresh() });
 
 function runKind(run) {

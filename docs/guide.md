@@ -105,7 +105,7 @@ When deletions are held back, the run still uploads, ends with exit code 2, and 
 ## Dashboard
 
 - **Schedule:** nothing runs when the container starts (an update or a restart of Unraid starts nothing); the first sync is one **Sync every (hours)** later, or when you start one.
-- **Run now:** **Sync now**, **Dry run** (changes nothing), **Download from Amazon** (once), **Re-upload missing**, **Verify contents** and **Albums from Amazon folders**, each explained. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
+- **Run now:** **Sync now** and **Dry run** (changes nothing) up top; under **More actions**, **Download from Amazon** (once), **Re-upload missing**, **Verify contents** and **Albums from Amazon folders**, each with one line on what it does. The **Last run** counters show only until a Run summary exists, and the **Amazon storage** card appears once Amazon reports usage. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
 - **Progress:** folders and files scanned, the Amazon library read, albums, uploads and downloads.
 - **Run summary:** after every run, what it did (or, in a dry run, would do): a sentence, the folder scan, and an expandable list per kind of change with every photo (uploads, moves, downloads, deletions on Amazon, album changes, new conflicts, skipped, held back, errors, warnings). **Download full list (CSV)** has them all.
 - **Recent errors** (with **Clear list**) and **Log** (last 300 lines with a divider per run; **Clear log**).

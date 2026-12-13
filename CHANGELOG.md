@@ -10,6 +10,21 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.5.4] - 2026-12-12
+
+### Changed
+- Calmer dashboard: **Run now** has two main buttons (Sync now, Dry run), and the other
+  actions sit in a compact **More actions** list with one line each.
+- The **Last run** counters hide once a Run summary is shown (it has the same numbers); the
+  summary's scan line now also says how many photos are tracked on Amazon.
+- The **Amazon storage** card hides until Amazon reports usage. **Result** no longer shows
+  "Exit code 0" or an unknown "Started by".
+- **Sign in again** is a quiet button once signed in; the cards keep their own height.
+
+### Fixed
+- Help texts: **Dry run** mentions the Run summary, and **Hours between runs** says that
+  nothing runs at start-up (the first sync comes that many hours after the container starts).
+
 ## [1.5.3] - 2026-12-12
 
 ### Changed

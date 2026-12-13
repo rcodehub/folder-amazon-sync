@@ -45,9 +45,12 @@ function headline(report) {
   return text;
 }
 
+let tracked = null;  // photos tracked on Amazon (from the status)
+
 function scanLine(scan) {
   if (!scan || typeof scan.files !== "number") return "";
   const bits = [`${fmt(scan.files)} files in your folder`, `${fmt(scan.eligible)} to back up`];
+  if (typeof tracked === "number") bits.push(`${fmt(tracked)} tracked on Amazon`);
   if (scan.settling) bits.push(`${fmt(scan.settling)} still being copied in (next run)`);
   const excluded = Object.entries(scan.excluded || {}).filter(([, n]) => n);
   if (excluded.length) bits.push("filtered out: " + excluded.map(([k, n]) => `${fmt(n)} ${k}`).join(", "));
@@ -137,6 +140,7 @@ export function initSummary({ notify, fmtTime }) {
     }
     if (report.none) {
       $("summary-section").hidden = true;
+      $("counts-section").hidden = false;
       return;
     }
     shownFor = finishedAt;
@@ -150,6 +154,7 @@ export function initSummary({ notify, fmtTime }) {
     $("summary-empty").hidden = report.categories.length > 0;
     $("summary-csv").hidden = report.categories.length === 0;
     $("summary-section").hidden = false;
+    $("counts-section").hidden = true;  // the summary says it all, in more detail
     setCollapsed(false);
     if (announce) notify(report.dry_run ? "Dry run finished" : `${kind} finished`, text,
       report.categories.some((c) => c.key === "errors") ? "warning" : "success");
@@ -157,6 +162,8 @@ export function initSummary({ notify, fmtTime }) {
 
   // called with every status refresh
   return function update(s) {
+    const t = s.last_run && s.last_run.summary && s.last_run.summary.tracked;
+    if (typeof t === "number") tracked = t;
     if (s.running) {
       if (!seenRunning && !$("summary-section").hidden) setCollapsed(true);
       seenRunning = true;

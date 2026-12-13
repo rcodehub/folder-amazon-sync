@@ -77,7 +77,7 @@
         <span class="action-icon" aria-hidden="true">⟳</span>
         <div class="action-text">
           <h3>Sync now</h3>
-          <p id="sync-desc">Upload new and changed photos to Amazon Photos, following your settings.</p>
+          <p id="sync-desc">Upload new and changed photos to Amazon Photos.</p>
         </div>
         <ui-button id="btn-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
       </div>
@@ -85,41 +85,40 @@
         <span class="action-icon" aria-hidden="true">◎</span>
         <div class="action-text">
           <h3>Dry run</h3>
-          <p>See what a sync would do. Nothing is uploaded, downloaded or deleted; the Run summary lists what would happen.</p>
+          <p>See what a sync would do, without changing anything.</p>
         </div>
         <ui-button id="btn-dry" disabled><button type="button">Dry run now</button></ui-button>
       </div>
-      <div class="action-tile">
-        <span class="action-icon" aria-hidden="true">↓</span>
-        <div class="action-text">
-          <h3>Download from Amazon</h3>
-          <p>Bring photos that are on Amazon but not in your folder into it, once. Works in either mode.</p>
+    </div>
+    <h3 class="tools-title">More actions</h3>
+    <div class="tool-list">
+      <div class="tool-row">
+        <div class="tool-text">
+          <h4>Download from Amazon</h4>
+          <p>Bring photos that are only on Amazon into your folder, once.</p>
         </div>
-        <ui-button id="btn-download" disabled><button type="button">Download now</button></ui-button>
+        <ui-button id="btn-download" disabled><button type="button">Download</button></ui-button>
       </div>
-      <div class="action-tile">
-        <span class="action-icon" aria-hidden="true">↑</span>
-        <div class="action-text">
-          <h3>Re-upload missing</h3>
-          <p>Check every photo in your folder against Amazon. Missing ones are uploaded again; ones in the Amazon trash are listed under Conflicts.</p>
+      <div class="tool-row">
+        <div class="tool-text">
+          <h4>Re-upload missing</h4>
+          <p>Check every photo against Amazon and upload the missing ones again.</p>
         </div>
-        <ui-button id="btn-repair" disabled><button type="button">Check and re-upload</button></ui-button>
+        <ui-button id="btn-repair" disabled><button type="button">Check</button></ui-button>
       </div>
-      <div class="action-tile">
-        <span class="action-icon" aria-hidden="true">≡</span>
-        <div class="action-text">
-          <h3>Verify contents</h3>
-          <p>Read every photo in your folder and compare it with its Amazon copy. Differences are listed under Conflicts, with previews. Reads the whole folder, so it takes a while.</p>
+      <div class="tool-row">
+        <div class="tool-text">
+          <h4>Verify contents</h4>
+          <p>Compare every photo with its Amazon copy (reads the whole folder).</p>
         </div>
-        <ui-button id="btn-verify" disabled><button type="button">Verify now</button></ui-button>
+        <ui-button id="btn-verify" disabled><button type="button">Verify</button></ui-button>
       </div>
-      <div class="action-tile">
-        <span class="action-icon" aria-hidden="true">▦</span>
-        <div class="action-text">
-          <h3>Albums from Amazon folders</h3>
-          <p>Make an album for every folder on Amazon (the Folders tab) that holds photos, named like the folder, as "Create album" from a folder does on Amazon. Existing albums with that name only get missing photos added. <strong>Preview</strong> first: the Run summary lists every album.</p>
+      <div class="tool-row">
+        <div class="tool-text">
+          <h4>Albums from Amazon folders</h4>
+          <p>Make an album for every folder in Amazon's Folders tab. Preview first.</p>
         </div>
-        <div class="action-buttons">
+        <div class="tool-buttons">
           <ui-button id="btn-albums-preview" disabled><button type="button">Preview</button></ui-button>
           <ui-button id="btn-albums" disabled><button type="button">Make albums</button></ui-button>
         </div>
@@ -127,7 +126,7 @@
     </div>
   </section>
 
-  <section aria-labelledby="counts-title">
+  <section aria-labelledby="counts-title" id="counts-section">
     <h2 id="counts-title" class="section-title">Last run</h2>
     <div class="stats" id="stats">
       <div class="stat"><span class="stat-value" data-count="uploaded">–</span><span class="stat-label">Uploaded</span></div>
