@@ -85,6 +85,10 @@ Two-way sync, downloads and the check for photos deleted on Amazon need the list
 
 **Moving to a new container:** start it, restore the backup, then sign in to Amazon (or include the sign-in in the backup). Signing in first would start a run from scratch. A backup of the whole `/data` folder (for example with Unraid's Appdata Backup plugin) works just as well.
 
+## Delete everything on Amazon
+
+**Settings → Delete everything on Amazon** moves every photo, video, album and folder on the Amazon Photos account to the Amazon trash, wherever it came from (the phone app, the desktop app, Folder-Amazon-Sync). Your photos folder is not touched. **Preview** lists what would go (each folder at the top of Amazon Drive, the number of loose files, every album) in the Run summary. **Delete everything…** asks you to type `DELETE EVERYTHING` (the server checks it too). It only ever moves things to the trash, never deletes them for good, so they can be restored from the Amazon trash on the website for a while. The deletion limits don't apply. With **Then start fresh from my folder** (on by default) the sync forgets what it knew afterwards, so the next sync uploads every photo in your folder again; if Amazon refuses those uploads as duplicates of photos in its trash, empty the Amazon trash on the website first. Photos that exist only on Amazon go too: use **Download from Amazon** first to keep them.
+
 ## Deletion safety
 
 Photos are only deleted on Amazon when the mode's **When you delete a photo in your folder** is **Delete it on Amazon too**, or when you choose **Delete on Amazon** on the Conflicts tab. They go to the Amazon Photos trash, and the old version of a changed file goes there too. Because an unmounted share looks like "everything was deleted", there are limits:

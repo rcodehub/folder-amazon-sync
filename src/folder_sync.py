@@ -205,6 +205,8 @@ _MOVED_LOCALLY: set = set()  # nodes whose file was moved in the folder this run
 _ALBUM_MAP: dict | None = None  # node -> album memberships, read once per run
 VERIFY: bool = False  # FORCE_VERIFY (dashboard "Verify" button): compare contents with Amazon
 AMAZON_ALBUMS: bool = False  # FORCE_AMAZON_ALBUMS (dashboard): make albums from the folders on Amazon
+WIPE_AMAZON: bool = False  # FORCE_WIPE_AMAZON (dashboard, typed confirmation): everything on Amazon to the trash
+WIPE_FRESH: bool = False  # FORCE_WIPE_FRESH: afterwards forget the sync state (the next sync uploads everything)
 REPAIR: bool = False  # this run checks for photos missing on Amazon (setting or FORCE_REPAIR)
 REPAIR_CONFIRM_CAP = 5000  # Amazon lookups per run for that check
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
@@ -434,7 +436,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
-    global REPAIR, REPAIR_FORCED, VERIFY, AMAZON_ALBUMS, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
+    global REPAIR, REPAIR_FORCED, VERIFY, AMAZON_ALBUMS, WIPE_AMAZON, WIPE_FRESH, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY
 
     _SECRETS.clear()
@@ -545,6 +547,8 @@ def _configure() -> None:
     # FORCE_REPAIR: the dashboard's "Re-upload missing" button (not a setting name, see above)
     REPAIR_FORCED = (os.getenv("FORCE_REPAIR") or "").lower() in ("1", "true", "yes", "on")
     AMAZON_ALBUMS = (os.getenv("FORCE_AMAZON_ALBUMS") or "").lower() in ("1", "true", "yes", "on")
+    WIPE_AMAZON = (os.getenv("FORCE_WIPE_AMAZON") or "").lower() in ("1", "true", "yes", "on")
+    WIPE_FRESH = (os.getenv("FORCE_WIPE_FRESH") or "").lower() in ("1", "true", "yes", "on")
     REPAIR = AMAZON_RULE != "leave" or REPAIR_FORCED
     VERIFY = (os.getenv("FORCE_VERIFY") or "").lower() in ("1", "true", "yes", "on")
     FOLLOW_ALBUMS = _env_bool("TWO_WAY_FOLLOW_ALBUMS", True)
@@ -2131,7 +2135,7 @@ REPORT_VERSION = 1
 REPORT_MAX_ITEMS = 20000  # per category; the counts stay exact
 REPORT_CATEGORIES = (
     "upload", "update", "adopted", "moved", "download", "linked", "album_move", "reupload",
-    "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
+    "wiped", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
 
 
 class _RunReport(logging.Handler):
@@ -2164,7 +2168,8 @@ class _RunReport(logging.Handler):
 
     def save(self, status: dict) -> None:
         kind = ("resolve" if RESOLVE_ONLY else "download" if DOWNLOAD_ONLY else "repair" if REPAIR_FORCED
-                else "verify" if VERIFY else "amazon_albums" if AMAZON_ALBUMS else "sync")
+                else "verify" if VERIFY else "amazon_albums" if AMAZON_ALBUMS else "wipe" if WIPE_AMAZON
+                else "sync")
         report = {
             "version": REPORT_VERSION, "app_version": __version__, "kind": kind, "dry_run": DRY_RUN,
             "two_way": TWO_WAY_SYNC, "started_at": status.get("started_at"),
@@ -4817,6 +4822,128 @@ def run_resolve_only(state: dict) -> int:
     return EXIT_ERROR if errors else EXIT_OK
 
 
+def _root_children_page(root_id: str, offset: int) -> tuple[list[dict], int]:
+    page = ap_get(f"nodes/{quote(root_id, safe='')}/children", f"limit={AMAZON_PAGE_SIZE}&offset={offset}")
+    return page.get("data") or [], int(page.get("count") or 0)
+
+
+def run_wipe_amazon(state: dict) -> int:
+    """Everything on the Amazon account to the Amazon trash: every album, and every folder and
+    file at the top of Amazon Drive (a folder takes all it holds with it). Nothing is deleted
+    for good: Amazon keeps the trash for a while. Your photos folder is not touched. With
+    WIPE_FRESH the sync state is forgotten afterwards, so the next sync uploads your folder again.
+    The dashboard only starts it after a typed confirmation; the deletion limits don't apply."""
+    if AUTH_MODE != "device":
+        raise NotSignedIn()
+    refresh_device_session()
+    root_id = get_root_id()
+    status_update(phase="listing")
+    albums = [a for ids in _albums_by_name().values() for a in ids]
+    try:
+        photos = len(get_listing())
+    except (AmazonAuthError, StopRequested):
+        raise
+    except Exception as e:  # noqa: BLE001 - only for the count shown
+        log.warning(f"Could not count the photos on Amazon: {e}")
+        photos = None
+    if DRY_RUN:
+        top, offset = [], 0
+        while offset < AMAZON_MAX_OFFSET:
+            checkpoint()
+            data, count = _root_children_page(root_id, offset)
+            top += [n for n in data if n.get("status", "AVAILABLE") == "AVAILABLE"]
+            offset += len(data)
+            if not data or offset >= count:
+                break
+        folders = [n for n in top if n.get("kind") == "FOLDER"]
+        for n in sorted(folders, key=lambda n: str(n.get("name")).lower()):
+            REPORT.add("wiped", f"{n.get('name')}/", "folder, with everything in it")
+        files = len(top) - len(folders)
+        if files:
+            REPORT.add("wiped", f"{files:,} file(s) at the top of Amazon Drive", "")
+        for name in sorted(_albums_by_name(), key=str.lower):
+            REPORT.add("wiped", f"Album: {name}", "the album only (its photos go with their folders)")
+        log.info(f"[dry-run] Would move to the Amazon trash: {len(folders)} folder(s), {files} file(s) at the top, "
+                 f"{len(albums)} album(s)" + (f"; {photos:,} photos and videos in all" if photos is not None else "")
+                 + ". Nothing was changed.")
+        return EXIT_OK
+    errors = trashed = 0
+    status_update(phase="deleting")
+    for i, album_id in enumerate(albums, 1):
+        checkpoint()
+        status_update(progress={"kind": "wipe", "what": "albums", "done": i - 1, "total": len(albums)})
+        try:
+            trash_album(album_id)
+            trashed += 1
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:  # noqa: BLE001
+            errors += 1
+            log.error(f"  Album {album_id} could not be moved to the trash: {e}")
+    for name, ids in sorted(_albums_by_name().items(), key=lambda kv: kv[0].lower()):
+        REPORT.add("wiped", f"Album: {name}", "")
+    log.info(f"Moved {trashed} album(s) to the Amazon trash")
+    attempted: set[str] = set()
+    top_trashed = files_trashed = 0
+    for _round in range(10000):
+        checkpoint()
+        batch, offset = [], 0
+        while offset < AMAZON_MAX_OFFSET and len(batch) < 500:
+            data, count = _root_children_page(root_id, offset)
+            batch += [n for n in data if n.get("status", "AVAILABLE") == "AVAILABLE" and n.get("id")
+                      and n["id"] not in attempted and n["id"] != root_id]
+            offset += len(data)
+            if not data or offset >= count:
+                break
+        if not batch:
+            break
+        ids = [n["id"] for n in batch]
+        attempted.update(ids)
+        status_update(progress={"kind": "wipe", "what": "items", "done": top_trashed, "total": None})
+        done, _gone, failed = _apply_in_batches(trash_nodes, ids, "Move to the Amazon trash")
+        errors += len(failed)
+        top_trashed += len(done)
+        for n in batch:
+            if n["id"] not in done:
+                continue
+            if n.get("kind") == "FOLDER":
+                REPORT.add("wiped", f"{n.get('name')}/", "folder, with everything in it")
+            else:
+                files_trashed += 1
+        log.info(f"  {top_trashed} item(s) at the top of Amazon Drive moved to the trash so far")
+    if files_trashed:
+        REPORT.add("wiped", f"{files_trashed:,} file(s) at the top of Amazon Drive", "")
+    log.info(f"Moved everything on Amazon Photos to the Amazon trash: {trashed} album(s), {top_trashed} folder(s) "
+             f"and file(s) at the top" + (f" ({photos:,} photos and videos in all)" if photos is not None else "")
+             + (f"; {errors} item(s) failed" if errors else ""))
+    if WIPE_FRESH:
+        _forget_sync_state()
+    else:
+        _forget_amazon_index()
+    status_update(force=True, phase="finishing", summary={
+        "uploaded": 0, "deleted": top_trashed, "skipped": 0, "deferred": 0, "errors": errors,
+        "tracked": 0 if WIPE_FRESH else len(state["synced"]), "delete_blocked": False, "source_complete": True,
+        "delete_hints": [], "kept_on_amazon": 0, "albums_removed": trashed})
+    return EXIT_ERROR if errors else EXIT_OK
+
+
+def _forget_amazon_index() -> None:
+    for path in _index_paths()[:2]:
+        path.unlink(missing_ok=True)  # the next run reads the (now empty) library again
+    _LISTING.clear()
+
+
+def _forget_sync_state() -> None:
+    """After a wipe: start fresh. The next sync treats every photo in the folder as new."""
+    state = _empty_state()
+    save_state(state)
+    write_conflicts_file(state)
+    (STATE_DIR / DECISIONS_FILE_NAME).unlink(missing_ok=True)
+    _forget_amazon_index()
+    log.info("The sync state was reset: the next sync uploads your whole folder again (empty the Amazon trash "
+             "first if Amazon refuses uploads as duplicates)")
+
+
 def run_amazon_folder_albums(state: dict) -> int:
     """One album per folder on Amazon (Amazon Drive) that holds photos, named like the folder:
     what "Create album" from a folder does on the Amazon website, for every folder at once.
@@ -4907,6 +5034,10 @@ def run() -> int:
     if RESOLVE_ONLY:
         log.info(f"{APP_NAME} {__version__}: applying conflict decisions" + (" [DRY RUN]" if DRY_RUN else ""))
         return run_resolve_only(load_state())
+    if WIPE_AMAZON:
+        log.info(f"{APP_NAME} {__version__}: moving EVERYTHING on Amazon Photos to the Amazon trash"
+                 + (" [DRY RUN]" if DRY_RUN else ""))
+        return run_wipe_amazon(load_state())
     if AMAZON_ALBUMS:
         log.info(f"{APP_NAME} {__version__}: making albums from the folders on Amazon"
                  + (" [DRY RUN]" if DRY_RUN else ""))

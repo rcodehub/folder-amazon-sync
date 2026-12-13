@@ -10,6 +10,18 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.5.0] - 2026-12-12
+
+### Added
+
+- **Delete everything on Amazon** (Settings tab): moves every photo, video, album and folder on
+  the Amazon Photos account to the Amazon trash, wherever it came from. **Preview** lists it all
+  in the Run summary first; the real run needs `DELETE EVERYTHING` typed (checked by the server
+  too). Only ever to the trash, never deleted for good; the deletion limits don't apply. With
+  **Then start fresh from my folder** (default on) the sync state, conflicts and Amazon library
+  index are reset afterwards, so the next sync uploads the whole folder again. Your photos folder
+  is never touched. `POST /api/wipe-amazon`, run kind `wipe`.
+
 ## [1.4.2] - 2026-12-12
 
 ### Added

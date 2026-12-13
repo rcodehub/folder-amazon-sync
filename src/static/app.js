@@ -5,6 +5,7 @@ import { initSettings } from "/static/settings.js";
 import { initConflicts } from "/static/conflicts.js";
 import { initBackup } from "/static/backup.js";
 import { initSummary } from "/static/summary.js";
+import { initWipe } from "/static/wipe.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -371,9 +372,11 @@ function logTabActive() {
 }
 
 const updateSummary = initSummary({ notify, fmtTime });
+initWipe({ postJSON, notify, refresh: () => refresh() });
 
 function runKind(run) {
-  return run.amazon_albums ? "Albums from Amazon folders" : run.download_only ? "Download from Amazon"
+  return run.wipe ? "Delete everything on Amazon" : run.amazon_albums ? "Albums from Amazon folders"
+    : run.download_only ? "Download from Amazon"
     : run.resolve_only ? "Conflict decisions"
     : run.repair ? "Re-upload missing" : run.verify ? "Verify contents" : "Sync";
 }
@@ -439,6 +442,10 @@ function renderProgress(run) {
       text = `Reading your whole Amazon Photos library: ${num(p.done)} of ${num(p.total)}`;
       more = "Large libraries take a while. It is remembered, so later runs only read what changed.";
     }
+  } else if (p.kind === "wipe") {
+    if (p.total) bar(p.done, p.total);
+    text = p.what === "albums" ? `Moving albums to the Amazon trash: ${num(p.done)} of ${num(p.total)}`
+      : `Moving everything on Amazon to the trash: ${num(p.done)} folders and files so far`;
   } else if (p.kind === "albums" && p.total && p.what === "make") {
     bar(p.done, p.total);
     text = `Albums from Amazon folders: ${num(p.done)} of ${num(p.total)} folders`;

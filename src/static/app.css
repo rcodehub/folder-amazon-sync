@@ -500,6 +500,14 @@ html[data-style="editorial"] .settings-bar { border-radius: 0; box-shadow: none;
 .status-dot { width: 0.625rem; height: 0.625rem; border-radius: 50%; flex-shrink: 0; background: var(--app-ok); }
 .status-dot[data-state="running"] { background: var(--app-accent); animation: pulse 1.2s ease-in-out infinite; }
 .status-dot[data-state="queued"] { background: var(--app-warn); }
+.danger-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--app-gap);
+  padding: var(--app-pad); margin-bottom: var(--app-gap);
+  border-color: color-mix(in oklab, var(--ui-destructive) 45%, var(--ui-border)); }
+.danger-panel h3 { margin: 0 0 calc(var(--ui-spacing) * 1); font-size: 0.9375rem; font-weight: 600; color: var(--ui-destructive); }
+.danger-panel p { max-width: 70ch; }
+.danger-panel .card-actions { margin-top: 0; flex-direction: column; align-items: stretch; }
+.wipe-confirm { display: grid; gap: calc(var(--ui-spacing) * 1.5); margin: calc(var(--ui-spacing) * 3) 0; }
+@media (max-width: 640px) { .danger-panel { grid-template-columns: 1fr; } }
 .action-buttons { display: flex; flex-wrap: wrap; gap: calc(var(--ui-spacing) * 2); }
 .status-dot[data-state="dry"] { background: var(--app-warn); animation: pulse 1.2s ease-in-out infinite; }
 .dry-badge { background: color-mix(in oklab, var(--app-warn) 18%, transparent); color: inherit;

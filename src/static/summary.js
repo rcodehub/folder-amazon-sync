@@ -7,6 +7,8 @@ const fmt = (n) => Number(n || 0).toLocaleString();
 
 // headline order and wording: [key, after a run, after a dry run]
 const HEADLINE = [
+  ["wiped", "moved {n} item{s} on Amazon to the trash (folders with all they hold, files at the top, albums)",
+    "move {n} item{s} on Amazon to the trash (folders with all they hold, files at the top, albums)"],
   ["upload", "uploaded {n} new photo{s}", "upload {n} new photo{s}"],
   ["update", "uploaded {n} changed photo{s} again", "upload {n} changed photo{s} again"],
   ["reupload", "uploaded {n} photo{s} again that were gone from Amazon", "upload {n} photo{s} again that are gone from Amazon"],
@@ -18,9 +20,10 @@ const HEADLINE = [
   ["decisions", "applied {n} conflict decision{s}", "apply {n} conflict decision{s}"],
   ["albums", "made or updated {n} album{s}", "make or update {n} album{s}"],
 ];
-const TONE = { errors: "error", held_back: "warning", warnings: "warning", conflicts: "info" };
+const TONE = { errors: "error", held_back: "warning", warnings: "warning", conflicts: "info", wiped: "error" };
 const KIND = { sync: "Sync", download: "Download from Amazon", resolve: "Conflict decisions",
-  repair: "Re-upload missing", verify: "Verify contents", amazon_albums: "Albums from Amazon folders" };
+  repair: "Re-upload missing", verify: "Verify contents", amazon_albums: "Albums from Amazon folders",
+  wipe: "Delete everything on Amazon" };
 
 function headline(report) {
   const counts = Object.fromEntries(report.categories.map((c) => [c.key, c.count]));

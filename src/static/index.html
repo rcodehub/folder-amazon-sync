@@ -460,6 +460,45 @@
           </ui-alert-dialog>
         </div>
       </section>
+      <section class="panel danger-panel" aria-labelledby="wipe-title">
+        <div>
+          <h3 id="wipe-title">Delete everything on Amazon</h3>
+          <p class="muted small">
+            Moves <strong>every</strong> photo, video, album and folder on your Amazon Photos account to the Amazon
+            trash, wherever it came from (the phone app, the desktop app, Folder-Amazon-Sync). Your photos folder is
+            not touched. Photos that exist only on Amazon are gone from your library too: use
+            <strong>Download from Amazon</strong> first if you want to keep them. Amazon keeps the trash for a while,
+            so items can be restored there. <strong>Preview</strong> lists everything first.
+          </p>
+          <label class="backup-option">
+            <ui-switch id="wipe-fresh" checked><ui-switch-thumb></ui-switch-thumb></ui-switch>
+            <span>Then start fresh from my folder <span class="muted small">(the next sync uploads every photo again)</span></span>
+          </label>
+        </div>
+        <div class="card-actions">
+          <ui-button id="wipe-preview"><button type="button">Preview</button></ui-button>
+          <ui-button id="wipe-open"><button type="button" data-variant="destructive">Delete everything…</button></ui-button>
+          <ui-alert-dialog id="wipe-dialog">
+            <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+            <ui-alert-dialog-content hidden>
+              <ui-alert-dialog-title>Delete everything on Amazon Photos?</ui-alert-dialog-title>
+              <ui-alert-dialog-description>
+                Every photo, video, album and folder on the account goes to the Amazon trash. This can't be undone
+                here; only by restoring from the Amazon trash on the website.
+              </ui-alert-dialog-description>
+              <p class="muted small" id="wipe-fresh-note"></p>
+              <label class="wipe-confirm">
+                <span>Type <code>DELETE EVERYTHING</code> to confirm</span>
+                <ui-input><input id="wipe-phrase" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"></ui-input>
+              </label>
+              <div class="dialog-buttons">
+                <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
+                <ui-alert-dialog-close id="wipe-confirm" value="confirm" action><button type="button" data-variant="destructive" disabled>Delete everything</button></ui-alert-dialog-close>
+              </div>
+            </ui-alert-dialog-content>
+          </ui-alert-dialog>
+        </div>
+      </section>
     </ui-tabs-panel>
     <ui-tabs-panel value="appearance">
       <div class="look-grid" id="look-form">

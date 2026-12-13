@@ -348,6 +348,15 @@ class AmazonBackend:
                 if n in self.album_children and body.get("recurse") == "true":
                     # pessimistic: a recursive trash of an album takes its photos with it
                     self.trashed.update(self.album_children[n])
+            if body.get("recurse") == "true":  # a folder takes what it holds with it
+                todo = [n for n in body["value"] if self.nodes.get(n, {}).get("kind") == "FOLDER"]
+                while todo:
+                    folder = todo.pop()
+                    for child in [c for c in self.nodes.values() if folder in (c.get("parents") or [])]:
+                        child["status"] = "TRASH"
+                        self.trashed.add(child["id"])
+                        if child["kind"] == "FOLDER":
+                            todo.append(child["id"])
             self.trashed.update(body["value"])
             for n in body["value"]:
                 if n in self.nodes:
