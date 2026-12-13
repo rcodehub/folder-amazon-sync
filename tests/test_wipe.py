@@ -139,3 +139,85 @@ class TestWipeApi(DashboardCase):
     def test_page_has_the_panel(self):
         page = self.request("GET", "/", self.login())[2]
         self.assertIn(b'id="wipe-open"', page)
+
+
+class TestEmptyTrash(WipeCase):
+    """Empty the Amazon trash: everything in it deleted for good, nothing else touched."""
+
+    def statuses(self):
+        return {n["id"]: n.get("status", "AVAILABLE") for n in self.backend.nodes.values() if n["id"] != "root"}
+
+    def test_preview_counts_and_changes_nothing(self):
+        self.run_sync(FORCE_WIPE_AMAZON="true")  # fills the trash
+        before = self.statuses()
+        self.assertEqual(self.run_sync(FORCE_EMPTY_TRASH="true", FORCE_DRY_RUN="true"), folder_sync.EXIT_OK,
+                         self.output)
+        self.assertEqual(self.statuses(), before)
+        self.assertEqual(self.backend.purge_bodies, [])
+        items = [i[0] for i in self.report()["purged"]["items"]]
+        self.assertTrue(any("file(s)" in i for i in items) and any("folder(s)" in i for i in items), items)
+
+    def test_only_the_trash_is_deleted_for_good(self):
+        # one photo in the trash, everything else still in the library
+        self.backend.nodes[self.loose]["status"] = "TRASH"
+        self.assertEqual(self.run_sync(FORCE_EMPTY_TRASH="true"), folder_sync.EXIT_OK, self.output)
+        st = self.statuses()
+        self.assertEqual(st[self.loose], "PURGED")
+        self.assertEqual(st[self.deep], "AVAILABLE")
+        self.assertEqual(st[self.orphan], "AVAILABLE")
+        self.assertIn("trip/mine.jpg", self.state()["synced"])  # the sync state is kept
+
+    def test_many_items_go_in_batches_of_50(self):
+        b = self.backend
+        many = [b.add_remote(f"old{i}.jpg", PHOTO + str(i).encode()) for i in range(130)]
+        for n in many:
+            b.nodes[n]["status"] = "TRASH"
+        self.assertEqual(self.run_sync(FORCE_EMPTY_TRASH="true"), folder_sync.EXIT_OK, self.output)
+        self.assertTrue(all(b.nodes[n]["status"] == "PURGED" for n in many))
+        self.assertTrue(all(len(body["nodeIds"]) <= 50 for body in b.purge_bodies))
+        self.assertGreaterEqual(len(b.purge_bodies), 3)
+
+    def test_wipe_then_empty_the_trash(self):
+        code = self.run_sync(FORCE_WIPE_AMAZON="true", FORCE_WIPE_FRESH="true", FORCE_WIPE_PURGE="true")
+        self.assertEqual(code, folder_sync.EXIT_OK, self.output)
+        st = self.statuses()
+        files = [n for n, v in st.items() if self.backend.nodes[n]["kind"] in ("FILE", "FOLDER")]
+        self.assertTrue(files and all(st[n] == "PURGED" for n in files), {n: st[n] for n in files})
+        self.assertIn("purged", self.report())
+        self.assertTrue((self.src / "trip" / "mine.jpg").exists())
+
+
+class TestEmptyTrashApi(DashboardCase):
+    def post(self, data):
+        cookie = self.login()
+        headers = {**cookie, "X-CSRF-Token": self.csrf_for(cookie), "Content-Type": "application/json"}
+        code, _, body = self.request("POST", "/api/empty-trash", headers, json.dumps(data).encode())
+        return code, json.loads(body or b"{}")
+
+    def test_needs_the_typed_phrase(self):
+        for confirm in ("", "empty trash", "DELETE EVERYTHING"):
+            with self.subTest(confirm=confirm):
+                code, body = self.post({"dry_run": "false", "confirm": confirm})
+                self.assertEqual(code, 400)
+                self.assertIn("EMPTY TRASH", body["error"])
+        self.assertIsNone(self.scheduler.pending)
+        code, _ = self.post({"dry_run": "false", "confirm": "EMPTY TRASH"})
+        self.assertEqual(code, 202)
+        self.assertTrue(self.scheduler.pending["empty_trash"])
+        self.assertFalse(self.scheduler.pending["dry_run"])
+
+    def test_preview_needs_no_phrase(self):
+        code, body = self.post({"dry_run": "true"})
+        self.assertEqual((code, body["dry_run"]), (202, True))
+
+    def test_wipe_can_empty_the_trash_too_but_not_in_a_preview(self):
+        cookie = self.login()
+        headers = {**cookie, "X-CSRF-Token": self.csrf_for(cookie), "Content-Type": "application/json"}
+        code, _, body = self.request("POST", "/api/wipe-amazon", headers,
+                                     json.dumps({"dry_run": "true", "purge": "true"}).encode())
+        self.assertEqual((code, json.loads(body)["purge"]), (202, False))
+        self.scheduler.pending = None
+        code, _, body = self.request("POST", "/api/wipe-amazon", headers, json.dumps(
+            {"dry_run": "false", "confirm": "DELETE EVERYTHING", "purge": "true"}).encode())
+        self.assertEqual((code, json.loads(body)["purge"]), (202, True))
+        self.assertTrue(self.scheduler.pending["wipe_purge"])

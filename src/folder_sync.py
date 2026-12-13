@@ -207,6 +207,8 @@ VERIFY: bool = False  # FORCE_VERIFY (dashboard "Verify" button): compare conten
 AMAZON_ALBUMS: bool = False  # FORCE_AMAZON_ALBUMS (dashboard): make albums from the folders on Amazon
 WIPE_AMAZON: bool = False  # FORCE_WIPE_AMAZON (dashboard, typed confirmation): everything on Amazon to the trash
 WIPE_FRESH: bool = False  # FORCE_WIPE_FRESH: afterwards forget the sync state (the next sync uploads everything)
+WIPE_PURGE: bool = False  # FORCE_WIPE_PURGE: afterwards also empty the Amazon trash (for good)
+EMPTY_TRASH: bool = False  # FORCE_EMPTY_TRASH (dashboard, typed confirmation): empty the Amazon trash for good
 REPAIR: bool = False  # this run checks for photos missing on Amazon (setting or FORCE_REPAIR)
 REPAIR_CONFIRM_CAP = 5000  # Amazon lookups per run for that check
 TWO_WAY_SYNC: bool = False  # also download photos that are on Amazon but were never in the folder
@@ -436,7 +438,7 @@ def _configure() -> None:
     global HEALTHCHECK_URL, STATE_DIR, STATE_FILE, AMAZON_TLD, DEVICE_FILE, AUTH_MODE
     global SKIP_RAW, TRANSFER_WINDOW, TRANSFER_TZ, AMAZON_MAX_RETRIES, AP_PARENT_FOLDER
     global MAX_UPLOAD_BYTES_PER_SEC, VIDEO_USAGE_LIMIT_BYTES, UPLOAD_WORKERS, ALLOW_EMPTY_FOLDER, AMAZON_FULL_RESCAN_DAYS
-    global REPAIR, REPAIR_FORCED, VERIFY, AMAZON_ALBUMS, WIPE_AMAZON, WIPE_FRESH, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
+    global REPAIR, REPAIR_FORCED, VERIFY, AMAZON_ALBUMS, WIPE_AMAZON, WIPE_FRESH, WIPE_PURGE, EMPTY_TRASH, FOLLOW_ALBUMS, IGNORE_ALBUMS, DOWNLOAD_WAIT_DAYS, SAME_NAME_RULE, LOCAL_RULE, AMAZON_RULE, ASK_LOCAL, PRUNE_IGNORED
     global _UPLOAD_LIMITER, TWO_WAY_SYNC, DOWNLOAD_ONLY, RESOLVE_ONLY
 
     _SECRETS.clear()
@@ -549,6 +551,8 @@ def _configure() -> None:
     AMAZON_ALBUMS = (os.getenv("FORCE_AMAZON_ALBUMS") or "").lower() in ("1", "true", "yes", "on")
     WIPE_AMAZON = (os.getenv("FORCE_WIPE_AMAZON") or "").lower() in ("1", "true", "yes", "on")
     WIPE_FRESH = (os.getenv("FORCE_WIPE_FRESH") or "").lower() in ("1", "true", "yes", "on")
+    WIPE_PURGE = (os.getenv("FORCE_WIPE_PURGE") or "").lower() in ("1", "true", "yes", "on")
+    EMPTY_TRASH = (os.getenv("FORCE_EMPTY_TRASH") or "").lower() in ("1", "true", "yes", "on")
     REPAIR = AMAZON_RULE != "leave" or REPAIR_FORCED
     VERIFY = (os.getenv("FORCE_VERIFY") or "").lower() in ("1", "true", "yes", "on")
     FOLLOW_ALBUMS = _env_bool("TWO_WAY_FOLLOW_ALBUMS", True)
@@ -1300,7 +1304,16 @@ def trash_nodes(node_ids: list[str]) -> None:
     })
 
 
-def _apply_in_batches(action, node_ids: list[str], what: str, on_batch=None) -> tuple[set, set, set]:
+PURGE_BATCH_SIZE = 50  # nodes per permanent delete (what the amazon-photos library sends)
+
+
+def purge_nodes(node_ids: list[str]) -> None:
+    """Delete trashed nodes for good (Amazon's "Permanently delete" in the Trash). No way back."""
+    ap_write("POST", "bulk/nodes/purge", {"recurse": "false", "nodeIds": node_ids})
+
+
+def _apply_in_batches(action, node_ids: list[str], what: str, on_batch=None,
+                      size: int = AMAZON_BATCH_SIZE) -> tuple[set, set, set]:
     """Run `action(batch)` in batches; on failure retry nodes one by one.
 
     Returns (done, gone, failed) node ID sets. "gone" means Amazon answered 404.
@@ -1310,8 +1323,8 @@ def _apply_in_batches(action, node_ids: list[str], what: str, on_batch=None) -> 
     done: set[str] = set()
     gone: set[str] = set()
     failed: set[str] = set()
-    for i in range(0, len(node_ids), AMAZON_BATCH_SIZE):
-        batch = node_ids[i:i + AMAZON_BATCH_SIZE]
+    for i in range(0, len(node_ids), size):
+        batch = node_ids[i:i + size]
         if on_batch is not None:
             on_batch(i, batch)
         try:
@@ -2160,7 +2173,7 @@ REPORT_VERSION = 1
 REPORT_MAX_ITEMS = 20000  # per category; the counts stay exact
 REPORT_CATEGORIES = (
     "upload", "update", "adopted", "moved", "download", "linked", "album_move", "reupload",
-    "wiped", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
+    "wiped", "purged", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
 
 
 class _RunReport(logging.Handler):
@@ -2194,7 +2207,7 @@ class _RunReport(logging.Handler):
     def save(self, status: dict) -> None:
         kind = ("resolve" if RESOLVE_ONLY else "download" if DOWNLOAD_ONLY else "repair" if REPAIR_FORCED
                 else "verify" if VERIFY else "amazon_albums" if AMAZON_ALBUMS else "wipe" if WIPE_AMAZON
-                else "sync")
+                else "empty_trash" if EMPTY_TRASH else "sync")
         report = {
             "version": REPORT_VERSION, "app_version": __version__, "kind": kind, "dry_run": DRY_RUN,
             "two_way": TWO_WAY_SYNC, "started_at": status.get("started_at"),
@@ -4869,7 +4882,8 @@ def run_wipe_amazon(state: dict) -> int:
     if DRY_RUN:
         set_steps(["Read your Amazon library", "List what would be deleted"])
     else:
-        set_steps(["Read your Amazon library", "Albums", "Folders and files", "Photos in no folder"])
+        set_steps(["Read your Amazon library", "Albums", "Folders and files", "Photos in no folder"]
+                  + (["Empty the trash"] if WIPE_PURGE else []))
     status_update(phase="listing")
     step(1, kind="wipe", what="reading")
     by_name = _albums_by_name()
@@ -4983,6 +4997,11 @@ def run_wipe_amazon(state: dict) -> int:
     log.info(f"Moved everything on Amazon Photos to the Amazon trash: {trashed} album(s), {top_trashed} folder(s) "
              f"and file(s) at the top" + (f" ({photos:,} photos and videos in all)" if photos is not None else "")
              + (f"; {errors} item(s) failed" if errors else ""))
+    purged = 0
+    if WIPE_PURGE:
+        step(5, kind="trash", what="reading")
+        purged, purge_left = _empty_trash()
+        errors += purge_left
     if WIPE_FRESH:
         _forget_sync_state()
     else:
@@ -4995,6 +5014,99 @@ def run_wipe_amazon(state: dict) -> int:
 
 
 WIPE_FILES_FILTER = "kind:(FILE*) AND status:(AVAILABLE*)"
+# what the Amazon Photos Trash shows: files first, then folders (emptied by then)
+TRASH_FILTERS = ("kind:(FILE*) AND status:(TRASH*)", "kind:(FOLDER*) AND status:(TRASH*)")
+
+
+def _trash_page(filters: str, offset: int) -> tuple[list[dict], int]:
+    page = ap_get("trash", f"filters={quote(filters, safe='')}&limit={AMAZON_PAGE_SIZE}&offset={offset}"
+                           "&sort=%5B%27modifiedDate+DESC%27%5D")
+    return page.get("data") or [], int(page.get("count") or 0)
+
+
+def _trash_count() -> int:
+    return sum(_trash_page(f, 0)[1] for f in TRASH_FILTERS)
+
+
+def _empty_trash() -> tuple[int, int]:
+    """Delete everything in the Amazon trash for good, batch by batch. Amazon's listing can lag
+    behind for a while, so it asks again a few times. Returns (deleted, still listed)."""
+    total = _trash_count()
+    log.info(f"Emptying the Amazon trash: {total:,} item(s) to delete for good")
+    attempted: set[str] = set()
+    purged = 0
+    for filters in TRASH_FILTERS:
+        quiet_rounds = 0
+        while True:
+            checkpoint()
+            status_update(progress={"kind": "trash", "what": "reading", "done": purged, "total": total})
+            new, offset = [], 0
+            while offset < AMAZON_MAX_OFFSET and len(new) < 1000:
+                data, count = _trash_page(filters, offset)
+                new += [n for n in data if isinstance(n, dict) and n.get("id") and n["id"] not in attempted]
+                offset += len(data)
+                if not data or offset >= count:
+                    break
+            if not new:
+                if offset and quiet_rounds < 4:  # only ones already deleted are still listed
+                    quiet_rounds += 1
+                    time.sleep(min(30, 5 * quiet_rounds))
+                    continue
+                break
+            quiet_rounds = 0
+            total = max(total, purged + len(new))
+            ids = [n["id"] for n in new]
+            attempted.update(ids)
+            names = {n["id"]: str(n.get("name") or "") for n in new}
+
+            def report(handled, part, base=purged, names=names):
+                checkpoint()
+                status_update(progress={"kind": "trash", "what": "purge", "done": base + handled, "total": total,
+                                        "current": names.get(part[0], "")})
+
+            done, gone, failed = _apply_in_batches(purge_nodes, ids, "Delete for good", on_batch=report,
+                                                   size=PURGE_BATCH_SIZE)
+            purged += len(done) + len(gone)
+            log.info(f"  {purged:,} item(s) deleted for good so far")
+    try:
+        left = _trash_count()
+    except (AmazonAuthError, StopRequested):
+        raise
+    except Exception:  # noqa: BLE001 - only for the message
+        left = 0
+    if purged:
+        REPORT.add("purged", f"{purged:,} photo(s), video(s), file(s) and folder(s)", "deleted for good")
+    if left:
+        log.warning(f"Amazon still lists {left:,} item(s) in the trash. Its listing can lag behind: "
+                    "empty the trash again in a few minutes if any are left.")
+    log.info(f"Deleted {purged:,} item(s) from the Amazon trash for good")
+    return purged, left
+
+
+def run_empty_trash(state: dict) -> int:
+    """Empty the Amazon trash: everything in it is deleted for good (Amazon's "Permanently
+    delete"). The dashboard only starts it after a typed confirmation. Preview only counts."""
+    if AUTH_MODE != "device":
+        raise NotSignedIn()
+    refresh_device_session()
+    set_steps(None)
+    status_update(phase="deleting")
+    status_update(force=True, progress={"kind": "trash", "what": "reading"})
+    if DRY_RUN:
+        counts = [_trash_page(f, 0)[1] for f in TRASH_FILTERS]
+        if counts[0]:
+            REPORT.add("purged", f"{counts[0]:,} photo(s), video(s) and other file(s)", "in the Amazon trash")
+        if counts[1]:
+            REPORT.add("purged", f"{counts[1]:,} folder(s)", "in the Amazon trash")
+        log.info(f"[dry-run] Would delete for good: {counts[0]:,} file(s) and {counts[1]:,} folder(s) in the "
+                 "Amazon trash. Nothing was changed.")
+        return EXIT_OK
+    purged, left = _empty_trash()
+    status_update(force=True, phase="finishing", summary={
+        "uploaded": 0, "deleted": purged, "skipped": 0, "deferred": 0, "errors": left,
+        "tracked": len(state["synced"]), "delete_blocked": False, "source_complete": True,
+        "delete_hints": [], "kept_on_amazon": 0, "albums_removed": 0})
+    return EXIT_ERROR if left else EXIT_OK
 
 
 def _trash_remaining_files(attempted: set, photos: int | None = None) -> tuple[int, int]:
@@ -5154,6 +5266,10 @@ def run() -> int:
         log.info(f"{APP_NAME} {__version__}: moving EVERYTHING on Amazon Photos to the Amazon trash"
                  + (" [DRY RUN]" if DRY_RUN else ""))
         return run_wipe_amazon(load_state())
+    if EMPTY_TRASH:
+        log.info(f"{APP_NAME} {__version__}: emptying the Amazon trash (for good)"
+                 + (" [DRY RUN]" if DRY_RUN else ""))
+        return run_empty_trash(load_state())
     if AMAZON_ALBUMS:
         log.info(f"{APP_NAME} {__version__}: making albums from the folders on Amazon"
                  + (" [DRY RUN]" if DRY_RUN else ""))

@@ -791,7 +791,7 @@ class Scheduler:
     # requests (called from HTTP threads)
 
     def request_now(self, dry_run, reason, download_only=False, resolve_only=False, repair=False, verify=False,
-                    amazon_albums=False, wipe=False, wipe_fresh=False):
+                    amazon_albums=False, wipe=False, wipe_fresh=False, wipe_purge=False, empty_trash=False):
         """Start a run as soon as possible. Returns 'queued' or 'busy'."""
         with self.cond:
             if self.stopping:
@@ -802,7 +802,7 @@ class Scheduler:
             self.pending = {"dry_run": dry_run, "reason": reason, "not_before": now, "first": now,
                             "download_only": download_only, "resolve_only": resolve_only, "repair": repair,
                             "verify": verify, "amazon_albums": amazon_albums, "wipe": wipe,
-                            "wipe_fresh": wipe_fresh}
+                            "wipe_fresh": wipe_fresh, "wipe_purge": wipe_purge, "empty_trash": empty_trash}
             self.cond.notify_all()
             return "queued"
 
@@ -884,6 +884,10 @@ class Scheduler:
             env["FORCE_WIPE_AMAZON"] = "true"
             if job.get("wipe_fresh"):
                 env["FORCE_WIPE_FRESH"] = "true"
+            if job.get("wipe_purge"):
+                env["FORCE_WIPE_PURGE"] = "true"
+        if job.get("empty_trash"):
+            env["FORCE_EMPTY_TRASH"] = "true"
         started = self.clock()
         with self.cond:
             if self.stopping:
@@ -914,6 +918,7 @@ class Scheduler:
                             "verify": bool(job.get("verify")),
                             "amazon_albums": bool(job.get("amazon_albums")),
                             "wipe": bool(job.get("wipe")),
+                            "empty_trash": bool(job.get("empty_trash")),
                             "pid": proc.pid}
         print(f"=== Sync run ({job['reason']}{', dry run' if job['dry_run'] else ''}{', download only' if job.get('download_only') else ''}{', resolve only' if job.get('resolve_only') else ''}{', re-upload missing' if job.get('repair') else ''}): "
               f"{_iso(started)} ===", flush=True)
@@ -1156,6 +1161,7 @@ def _write_private(path, data):
 # Labels for its categories: (after a run, after a dry run).
 REPORT_FILE_NAME = "run_report.json"
 WIPE_PHRASE = "DELETE EVERYTHING"  # typed to confirm Delete everything on Amazon
+TRASH_PHRASE = "EMPTY TRASH"  # typed to confirm Empty the Amazon trash (deletes for good)
 REPORT_LABELS = {
     "upload": ("New photos uploaded", "New photos to upload"),
     "update": ("Changed photos uploaded again", "Changed photos to upload again"),
@@ -1169,6 +1175,7 @@ REPORT_LABELS = {
     "albums": ("Album changes", "Album changes"),
     "albums_ok": ("Albums already complete", "Albums already complete"),
     "wiped": ("Moved to the Amazon trash", "To move to the Amazon trash"),
+    "purged": ("Deleted for good from the Amazon trash", "In the Amazon trash (would be deleted for good)"),
     "conflicts": ("New questions on the Conflicts tab", "New questions for the Conflicts tab"),
     "decisions": ("Conflict decisions applied", "Conflict decisions to apply"),
     "skipped": ("Skipped", "Skipped"),
@@ -2196,6 +2203,7 @@ class Dashboard:
                 "verify": bool(current.get("verify")),
                 "amazon_albums": bool(current.get("amazon_albums")),
                 "wipe": bool(current.get("wipe")),
+                "empty_trash": bool(current.get("empty_trash")),
                 "phase": phase, "progress": _clean_progress(progress),
                 "progress_at": progress_at,  # when the sync last reported (it does so at least every few s)
                 "activity": run_activity(log_tail),
@@ -2319,7 +2327,7 @@ def _clean_progress(progress):
                                       "folders", "files", "bytes", "total_bytes", "photos", "step", "round")
              if isinstance(progress.get(k), int) and not isinstance(progress.get(k), bool)}
     if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking", "verify", "wipe",
-                                "step"):
+                                "step", "trash"):
         clean["kind"] = progress["kind"]
     steps = progress.get("steps")
     if isinstance(steps, list) and 0 < len(steps) <= 12 and all(isinstance(x, str) for x in steps):
@@ -2690,7 +2698,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self.app.redact(self.app.metrics())
             return self._send(HTTPStatus.OK, body, "text/plain; version=0.0.4; charset=utf-8")
-        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/verify", "/api/amazon-albums", "/api/wipe-amazon", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/api/restore", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
+        if path in ("/api/trigger", "/api/sync", "/api/download", "/api/repair", "/api/verify", "/api/amazon-albums", "/api/wipe-amazon", "/api/empty-trash", "/api/amazon-rescan", "/api/log/clear", "/api/errors/clear", "/api/restore", "/logout") or path.startswith(("/api/amazon-login/", "/api/run/")):
             return self._error(HTTPStatus.METHOD_NOT_ALLOWED, "use POST", {"Allow": "POST, PUT" if path == "/api/trigger" else "POST"})
         return self._error(HTTPStatus.NOT_FOUND, "not found")
 
@@ -2818,14 +2826,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._log(HTTPStatus.BAD_REQUEST)
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": f"Type {WIPE_PHRASE} to confirm."})
             fresh = str(form.get("fresh", "")).lower() in ("1", "true", "yes", "on")
+            purge = str(form.get("purge", "")).lower() in ("1", "true", "yes", "on") and not dry
             result = self.app.scheduler.request_now(dry, "delete everything on Amazon" + (" (preview)" if dry else ""),
-                                                    wipe=True, wipe_fresh=fresh and not dry)
+                                                    wipe=True, wipe_fresh=fresh and not dry, wipe_purge=purge)
             self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
             if result == "queued":
                 if not dry:
-                    print(f"dashboard: DELETE EVERYTHING ON AMAZON confirmed{' (then start fresh)' if fresh else ''}",
-                          flush=True)
-                return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "dry_run": dry, "fresh": fresh and not dry})
+                    print(f"dashboard: DELETE EVERYTHING ON AMAZON confirmed{' (then start fresh)' if fresh else ''}"
+                          f"{' (then empty the trash)' if purge else ''}", flush=True)
+                return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "dry_run": dry, "fresh": fresh and not dry,
+                                                        "purge": purge})
+            return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
+        if path == "/api/empty-trash":
+            identity = self._authorized(form)
+            if identity is None:
+                return
+            dry = str(form.get("dry_run", "")).lower() in ("1", "true", "yes", "on")
+            if not dry and form.get("confirm") != TRASH_PHRASE:
+                self._log(HTTPStatus.BAD_REQUEST)
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": f"Type {TRASH_PHRASE} to confirm."})
+            result = self.app.scheduler.request_now(dry, "empty the Amazon trash" + (" (preview)" if dry else ""),
+                                                    empty_trash=True)
+            self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
+            if result == "queued":
+                if not dry:
+                    print("dashboard: EMPTY THE AMAZON TRASH confirmed", flush=True)
+                return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "dry_run": dry})
             return self._json(HTTPStatus.CONFLICT, {"status": result, "error": "a sync is already running or queued"})
         if path == "/api/amazon-albums":
             identity = self._authorized(form)

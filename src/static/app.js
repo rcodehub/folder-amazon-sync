@@ -387,7 +387,8 @@ function showFact(dd, show) {  // a <dt>/<dd> pair of a facts list
 initWipe({ postJSON, notify, refresh: () => refresh() });
 
 function runKind(run) {
-  return run.wipe ? "Delete everything on Amazon" : run.amazon_albums ? "Albums from Amazon folders"
+  return run.wipe ? "Delete everything on Amazon" : run.empty_trash ? "Empty the Amazon trash"
+    : run.amazon_albums ? "Albums from Amazon folders"
     : run.download_only ? "Download from Amazon"
     : run.resolve_only ? "Conflict decisions"
     : run.repair ? "Re-upload missing" : run.verify ? "Verify contents" : "Sync";
@@ -453,6 +454,7 @@ const UNITS = { upload: "photos", download: "photos", verify: "photos", listing:
 
 function unitOf(p) {
   if (p.kind === "wipe") return { albums: "albums", files: "files" }[p.what] || "items";
+  if (p.kind === "trash") return "items";
   if (p.kind === "albums" && p.what !== "make") return "albums";
   return UNITS[p.kind || "upload"] || "items";
 }
@@ -580,6 +582,11 @@ function renderProgress(run, serverTime) {
       text = p.total ? `Moving photos in no folder to the trash: ${num(p.done)} of ${num(p.total)}`
         : "Moving photos in no folder to the trash…";
     }
+  } else if (p.kind === "trash") {
+    if (p.total && p.what === "purge") bar(p.done, p.total); else indeterminate();
+    text = p.what === "purge" ? `Deleting the Amazon trash for good: ${num(p.done)} of ${num(p.total)}`
+      : `Looking at what is in the Amazon trash${p.total ? `: ${num(p.total)} item(s)` : ""}…`;
+    more = "Items deleted from the trash can't be restored.";
   } else if (p.kind === "albums" && p.what === "reading") {
     indeterminate();
     text = "Reading your Amazon library…";

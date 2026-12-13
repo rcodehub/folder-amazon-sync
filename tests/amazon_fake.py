@@ -90,6 +90,7 @@ class AmazonBackend:
         self.album_children = {}  # album node id -> set(node ids)
         self.trashed = set()
         self.trash_bodies = []
+        self.purge_bodies = []
         self.calls = []  # (method, url, body)
         self.fail_next = []  # (predicate(method, url), status, headers[, body])
         self.no_access = set()  # node ids another Amazon app owns: 403 APP_ID_DOES_NOT_HAVE_ACCESS
@@ -340,6 +341,23 @@ class AmazonBackend:
             if self.gzip_children:
                 raw = gzip.compress(json.dumps({"op": body["op"]}).encode())
                 return FakeResponse(raw, {"Content-Length": str(len(raw)), "Content-Encoding": "gzip"})
+            return FakeResponse({})
+        if method == "GET" and path == "trash":
+            params = parse_qs(parts.query)
+            found = self.generic_query(unquote(params["filters"][0]))
+            limit = int(params.get("limit", ["200"])[0])
+            offset = int(params.get("offset", ["0"])[0])
+            return FakeResponse({"count": len(found), "data": found[offset:offset + limit]})
+        if method == "POST" and path == "bulk/nodes/purge":
+            assert len(body["nodeIds"]) <= 50 and body["recurse"] == "false"
+            self.purge_bodies.append(body)
+            for n in body["nodeIds"]:
+                if n not in self.nodes:
+                    raise HTTPError(url, 404, "gone", {}, io.BytesIO(b"{}"))
+                assert self.nodes[n].get("status") == "TRASH", "only trashed nodes can be purged"
+            for n in body["nodeIds"]:
+                self.nodes[n]["status"] = "PURGED"
+                self.trashed.discard(n)
             return FakeResponse({})
         if method == "PATCH" and path == "trash":
             assert body["op"] == "add"

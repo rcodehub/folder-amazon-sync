@@ -483,6 +483,10 @@
             <ui-switch id="wipe-fresh" checked><ui-switch-thumb></ui-switch-thumb></ui-switch>
             <span>Then start fresh from my folder <span class="muted small">(the next sync uploads every photo again)</span></span>
           </label>
+          <label class="backup-option">
+            <ui-switch id="wipe-purge"><ui-switch-thumb></ui-switch-thumb></ui-switch>
+            <span>Then empty the Amazon trash <span class="muted small">(deletes for good: nothing can be restored)</span></span>
+          </label>
         </div>
         <div class="card-actions">
           <ui-button id="wipe-preview"><button type="button">Preview</button></ui-button>
@@ -491,7 +495,7 @@
             <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
             <ui-alert-dialog-content hidden>
               <ui-alert-dialog-title>Delete everything on Amazon Photos?</ui-alert-dialog-title>
-              <ui-alert-dialog-description>
+              <ui-alert-dialog-description id="wipe-description">
                 Every photo, video, album and folder on the account goes to the Amazon trash. This can't be undone
                 here; only by restoring from the Amazon trash on the website.
               </ui-alert-dialog-description>
@@ -503,6 +507,38 @@
               <div class="dialog-buttons">
                 <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
                 <ui-alert-dialog-close id="wipe-confirm" value="confirm" action><button type="button" data-variant="destructive" disabled>Delete everything</button></ui-alert-dialog-close>
+              </div>
+            </ui-alert-dialog-content>
+          </ui-alert-dialog>
+        </div>
+      </section>
+      <section class="panel danger-panel" aria-labelledby="trash-title">
+        <div>
+          <h3 id="trash-title">Empty the Amazon trash</h3>
+          <p class="muted small">
+            Deletes <strong>everything in the Amazon Photos trash for good</strong>, like selecting it all in the Trash
+            on the website and choosing Permanently delete, without the 5,000-at-a-time limit. Items deleted this way
+            can't be restored, and they free up your Amazon storage. Nothing outside the trash is touched.
+            <strong>Preview</strong> counts what is in the trash.
+          </p>
+        </div>
+        <div class="card-actions">
+          <ui-button id="trash-preview"><button type="button">Preview</button></ui-button>
+          <ui-button id="trash-open"><button type="button" data-variant="destructive">Empty the trash…</button></ui-button>
+          <ui-alert-dialog id="trash-dialog">
+            <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+            <ui-alert-dialog-content hidden>
+              <ui-alert-dialog-title>Empty the Amazon trash for good?</ui-alert-dialog-title>
+              <ui-alert-dialog-description>
+                Everything in the Amazon Photos trash is deleted permanently. Amazon can't restore it afterwards.
+              </ui-alert-dialog-description>
+              <label class="wipe-confirm">
+                <span>Type <code>EMPTY TRASH</code> to confirm</span>
+                <ui-input><input id="trash-phrase" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false"></ui-input>
+              </label>
+              <div class="dialog-buttons">
+                <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
+                <ui-alert-dialog-close id="trash-confirm" value="confirm" action><button type="button" data-variant="destructive" disabled>Empty the trash</button></ui-alert-dialog-close>
               </div>
             </ui-alert-dialog-content>
           </ui-alert-dialog>

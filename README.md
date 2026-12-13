@@ -19,7 +19,7 @@ Folder-Amazon-Sync backs up a photo folder or share to [Amazon Photos](https://w
 - **Verify contents:** compares every photo with its Amazon copy by checksum.
 - **Safety:** a dry run first, deletions go to the Amazon trash, and limits hold back mass deletions (an unmounted share never empties your Amazon library).
 - **Dashboard:** run now, pause and stop, live progress, a run summary listing every photo that was (or in a dry run would be) changed, the log, explained settings, themes and update notices.
-- **Backup and restore** of everything the app has learned, so a new container carries on without a full first run, and a guarded **Delete everything on Amazon** for a fresh start.
+- **Backup and restore** of everything the app has learned, so a new container carries on without a full first run, and a guarded **Delete everything on Amazon** and **Empty the Amazon trash** for a fresh start.
 - **Fast repeat runs:** the Amazon library is remembered, so later runs only ask what changed. Upload hours, a speed limit and parallel uploads are available.
 
 ## Quick start on Unraid

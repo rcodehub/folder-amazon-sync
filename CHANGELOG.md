@@ -10,6 +10,15 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.7.0] - 2026-12-13
+
+### Added
+- **Empty the Amazon trash** (Settings): deletes everything in the Amazon Photos trash for good,
+  without the website's 5,000-at-a-time limit. Preview counts it; the real one needs `EMPTY TRASH`
+  typed. Live progress, 50 items per request, and the trash is read again until it is empty.
+- **Delete everything on Amazon** can empty the trash as its last step (**Then empty the Amazon
+  trash**, off by default), so a fresh start doesn't trip over duplicates in the trash.
+
 ## [1.6.0] - 2026-12-13
 
 ### Added
