@@ -13,9 +13,11 @@ export function initWipe({ postJSON, notify, refresh }) {
       dry_run: dry ? "true" : "false", fresh: fresh() ? "true" : "false", confirm: dry ? "" : $("wipe-phrase").value.trim(),
     }).catch(() => ({ res: { status: 0 }, body: {} }));
     if (res.status === 202) {
+      // follow it in the status and progress area at the top of the page
+      window.scrollTo({ top: 0, behavior: "smooth" });
       notify(dry ? "Previewing" : "Deleting everything on Amazon",
-        dry ? "Nothing is changed. The Run summary (Status tab) lists everything that would go to the Amazon trash."
-          : "Everything goes to the Amazon trash. Follow it on the Status tab.", dry ? "success" : "warning");
+        dry ? "Nothing is changed. When it ends, the Run summary at the top lists everything that would go to the Amazon trash."
+          : "Everything goes to the Amazon trash. Follow it at the top of the page.", dry ? "success" : "warning");
     } else if (res.status === 409) notify("Already running", "Wait for the current run to finish.", "warning");
     else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
     refresh();

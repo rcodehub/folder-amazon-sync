@@ -10,6 +10,18 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.5.3] - 2026-12-12
+
+### Changed
+
+- "Albums per subfolder" is now **Make Amazon albums from my folders**, with clearer choices and
+  an explanation with an example for each: **No albums**, **One album per main folder**
+  (`2024/Beach/a.jpg` → "2024") and **One album per folder, sub-folders included**
+  (→ "2024 / Beach"). The prefix setting says what it does. The variable is still `FOLDER_ALBUMS`
+  and saved settings keep working.
+- Starting **Delete everything on Amazon** (or its Preview) scrolls the page to the status and
+  progress area at the top, so you can follow it.
+
 ## [1.5.2] - 2026-12-12
 
 ### Fixed

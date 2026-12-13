@@ -36,7 +36,7 @@ const INACTIVE_NOTE = {
   PRUNE_MODE: (v) => `Not used now: in ${modeName(v)}, photos deleted in your folder are not kept on Amazon.`,
   PRUNE_MAX_COUNT: () => "Used with clean-up above a number of files.",
   PRUNE_KEEP_RECENT_DAYS: () => "Used with clean-up after some days.",
-  FOLDER_ALBUM_PREFIX: () => "Used with albums per subfolder.",
+  FOLDER_ALBUM_PREFIX: () => "Used when Make Amazon albums from my folders is on.",
   TRANSFER_TIMEZONE: () => "Used with upload hours.",
   TWO_WAY_IGNORE_ALBUMS: () => "Used when album moves made on Amazon are followed.",
 };

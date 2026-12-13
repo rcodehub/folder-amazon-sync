@@ -265,13 +265,24 @@ SETTINGS_SCHEMA = (
     _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
        "Videos count against your Amazon storage unless your plan includes video.",
        options=[["IMAGE", "Photos"], ["IMAGE,VIDEO", "Photos and videos"], ["VIDEO", "Videos only"]]),
-    _s("FOLDER_ALBUMS", "sync", "Albums per subfolder", "choice", "off",
-       "Makes a real Amazon Photos album for each folder (what \"Create album\" from a folder does on the "
-       "Amazon website) and keeps it up to date. Top level: Photos/2024/Trip goes in album 2024. Full path: "
-       "album 2024 / Trip. An album you already made with the same name is used (photos are only added to it).",
-       options=[["off", "Off"], ["top", "One per top-level folder"], ["full", "One per folder path"]]),
+    _s("FOLDER_ALBUMS", "sync", "Make Amazon albums from my folders", "choice", "off",
+       "Real Amazon Photos albums (as \"Create album\" does on the Amazon website), made from the folders "
+       "in your photos folder and kept up to date by every sync: new photos are added, moved photos follow. "
+       "Photos lying directly in the photos folder get no album. An album you already have with the same "
+       "name is used, not duplicated.",
+       options=[["off", "No albums"], ["top", "One album per main folder"],
+                ["full", "One album per folder, sub-folders included"]],
+       option_help=[
+           "No albums are made from your folders.",
+           "One album for each folder directly inside your photos folder, named like it. Photos in its "
+           "sub-folders go into the same album. Example: 2024/Beach/a.jpg and 2024/Ski/b.jpg both go into "
+           "album \"2024\".",
+           "One album for every folder that holds photos, named after its whole path. Example: "
+           "2024/Beach/a.jpg goes into album \"2024 / Beach\", 2024/Ski/b.jpg into \"2024 / Ski\", "
+           "Family/c.jpg into \"Family\"."]),
     _s("FOLDER_ALBUM_PREFIX", "sync", "Album name prefix", "text", "",
-       "Optional text in front of every folder album name, e.g. NAS: ", max=100),
+       "Optional text in front of the name of every album made from your folders, e.g. \"NAS: \" makes "
+       "\"NAS: 2024\". Leave empty for the plain folder names.", max=100),
     _s("AP_ALBUM_NAME", "sync", "One album for everything", "text", "",
        "Optional. Every upload is also added to this album (created if missing).", max=200),
     _s("AP_PARENT_FOLDER", "sync", "Amazon folder", "text", "",
