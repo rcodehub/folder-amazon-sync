@@ -758,3 +758,23 @@ class TestSyncStatusFile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLiveStatus(unittest.TestCase):
+    def test_wipe_progress_and_steps_pass_through(self):
+        clean = dashboard._clean_progress({"kind": "wipe", "what": "items", "done": 3, "total": 9, "photos": 120,
+                                           "current": "P:/", "steps": ["A", "B"], "step": 2, "round": 1,
+                                           "junk": [1]})
+        self.assertEqual(clean, {"kind": "wipe", "what": "items", "done": 3, "total": 9, "photos": 120,
+                                 "current": "P:/", "steps": ["A", "B"], "step": 2, "round": 1})
+        self.assertNotIn("steps", dashboard._clean_progress({"steps": [1, 2]}))
+
+    def test_activity_is_this_runs_latest_lines(self):
+        lines = ["2026-12-13 10:00:00 [INFO] old run line",
+                 "2026-12-13 10:00:01 [INFO] Folder-Amazon-Sync 1.6.0: moving EVERYTHING",
+                 *[f"2026-12-13 10:00:{i:02d} [INFO] step {i}" for i in range(2, 9)],
+                 "2026-12-13 10:00:09 [WARNING] careful", "not a log line"]
+        out = dashboard.run_activity(lines)
+        self.assertEqual(len(out), 5)
+        self.assertEqual(out[-1], {"time": "10:00:09", "level": "warning", "text": "careful"})
+        self.assertNotIn("old run line", [x["text"] for x in dashboard.run_activity(lines, limit=50)])

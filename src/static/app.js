@@ -206,7 +206,7 @@ function render(s) {
       note.textContent = "(nothing is uploaded, downloaded, moved or deleted)";
       title.append(note);
     }
-    renderProgress(run);
+    renderProgress(run, s.server_time);
   }
 
   // last run
@@ -430,8 +430,114 @@ async function startSync(dryRun) {
   refresh();
 }
 
+// the live status box: steps, bar, the item being worked on, elapsed time, speed, time left,
+// when the run last reported, and its latest log lines
+const rate = { key: "", samples: [] };
+
+function speedOf(p) {  // items per second over the last two minutes of this step, or null
+  const key = `${p.kind}|${p.what}|${p.step}`;
+  const now = Date.now();
+  if (rate.key !== key) { rate.key = key; rate.samples = []; }
+  const last = rate.samples[rate.samples.length - 1];
+  if (typeof p.done !== "number") return null;
+  if (last && p.done < last.done) rate.samples = [];
+  if (!last || p.done !== last.done || now - last.t > 5000) rate.samples.push({ t: now, done: p.done });
+  rate.samples = rate.samples.filter((x) => now - x.t <= 120000);
+  const first = rate.samples[0];
+  const newest = rate.samples[rate.samples.length - 1];
+  const span = (newest.t - first.t) / 1000;
+  return span >= 8 && newest.done > first.done ? (newest.done - first.done) / span : null;
+}
+
+const UNITS = { upload: "photos", download: "photos", verify: "photos", listing: "items", albums: "folders" };
+
+function unitOf(p) {
+  if (p.kind === "wipe") return { albums: "albums", files: "files" }[p.what] || "items";
+  if (p.kind === "albums" && p.what !== "make") return "albums";
+  return UNITS[p.kind || "upload"] || "items";
+}
+
+function fmtSpeed(perSecond, unit) {
+  return perSecond >= 2 ? `${num(Math.round(perSecond))} ${unit}/s` : `${num(Math.round(perSecond * 60))} ${unit}/min`;
+}
+
+function renderLive(run, serverTime) {
+  const serverNow = Date.parse(serverTime) || Date.now();
+  const stats = [];
+  const started = Date.parse(run.started_at);
+  if (started) stats.push(["Running for", fmtDuration(Math.max(0, (serverNow - started) / 1000))]);
+  const p = run.progress || {};
+  const at = Date.parse(run.progress_at);
+  const age = at ? Math.max(0, (serverNow - at) / 1000) : null;
+  const speed = run.paused ? null : speedOf(p);
+  if (speed) {
+    stats.push(["Speed", fmtSpeed(speed, unitOf(p))]);
+    // no estimate while the run waits on Amazon: it would only be a guess
+    if (p.total && p.total > p.done && !(age >= 20)) stats.push(["Time left", `about ${fmtDuration((p.total - p.done) / speed)}`]);
+  }
+  if (p.kind === "wipe" && typeof p.photos === "number") stats.push(["On Amazon", `${num(p.photos)} photos and videos`]);
+  $("progress-stats").replaceChildren(...stats.map(([term, value]) => {
+    const div = document.createElement("div");
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    div.append(dt, dd);
+    return div;
+  }));
+
+  // heartbeat: the run writes its status every few seconds while it works
+  const live = $("progress-live");
+  const liveText = $("progress-live-text");
+  if (run.paused) {
+    live.dataset.state = "paused";
+    liveText.textContent = "Paused";
+  } else if (age == null) {
+    live.dataset.state = "live";
+    liveText.textContent = "Starting…";
+  } else if (age < 20) {
+    live.dataset.state = "live";
+    liveText.textContent = age < 3 ? "Live · updated just now" : `Live · updated ${Math.round(age)} s ago`;
+  } else {
+    live.dataset.state = "waiting";
+    liveText.textContent = `Waiting for Amazon · no news for ${fmtDuration(age)}`;
+  }
+
+  // steps
+  const stepper = $("progress-steps");
+  const steps = Array.isArray(p.steps) ? p.steps : [];
+  stepper.hidden = steps.length < 2;
+  stepper.replaceChildren(...steps.map((name, i) => {
+    const li = document.createElement("li");
+    li.textContent = name;
+    li.dataset.state = i + 1 < p.step ? "done" : i + 1 === p.step ? "active" : "todo";
+    if (i + 1 === p.step) li.setAttribute("aria-current", "step");
+    return li;
+  }));
+
+  // the item being worked on
+  const current = typeof p.current === "string" ? p.current.trim() : "";
+  $("progress-now").hidden = !current || p.kind === "scan";
+  $("progress-now-text").textContent = current;
+
+  // latest log lines of this run
+  const lines = Array.isArray(run.activity) ? run.activity : [];
+  $("progress-activity-box").hidden = !lines.length;
+  $("progress-activity").replaceChildren(...lines.map((line) => {
+    const li = document.createElement("li");
+    li.dataset.level = line.level;
+    const time = document.createElement("time");
+    time.textContent = line.time;
+    const text = document.createElement("span");
+    text.textContent = line.text;
+    li.append(time, text);
+    return li;
+  }));
+}
+
 // what a running sync is doing right now, with a bar where the total is known
-function renderProgress(run) {
+function renderProgress(run, serverTime) {
+  renderLive(run, serverTime);
   const p = run.progress || {};
   const progress = $("progress");
   const label = $("progress-label");
@@ -455,13 +561,31 @@ function renderProgress(run) {
       more = "Large libraries take a while. It is remembered, so later runs only read what changed.";
     }
   } else if (p.kind === "wipe") {
-    if (p.total) bar(p.done, p.total);
-    text = p.what === "albums" ? `Moving albums to the Amazon trash: ${num(p.done)} of ${num(p.total)}`
-      : `Moving everything on Amazon to the trash: ${num(p.done)} folders and files so far`;
+    if (p.total) bar(p.done, p.total); else indeterminate();
+    if (p.what === "reading") {
+      text = "Reading your Amazon library to see what is there…";
+    } else if (p.what === "listing") {
+      text = `Listing the top of Amazon Drive: ${num(p.done)} of ${num(p.total)}`;
+    } else if (p.what === "albums") {
+      text = `Moving albums to the Amazon trash: ${num(p.done)} of ${num(p.total)}`;
+      more = "Only the albums go here; their photos go with their folders next.";
+    } else if (p.what === "items") {
+      text = p.total ? `Moving folders and files at the top of Amazon Drive to the trash: ${num(p.done)} of ${num(p.total)}`
+        : "Moving folders and files at the top of Amazon Drive to the trash…";
+      more = "Each folder takes everything inside it along, so one folder can be thousands of photos.";
+    } else if (p.what === "searching") {
+      text = `Looking for photos that are in no folder${p.round > 1 ? ` (check ${p.round} of 5)` : ""}…`;
+      more = p.round > 1 ? "Amazon's search lags behind a little, so it checks again." : "";
+    } else {
+      text = p.total ? `Moving photos in no folder to the trash: ${num(p.done)} of ${num(p.total)}`
+        : "Moving photos in no folder to the trash…";
+    }
+  } else if (p.kind === "albums" && p.what === "reading") {
+    indeterminate();
+    text = "Reading your Amazon library…";
   } else if (p.kind === "albums" && p.total && p.what === "make") {
     bar(p.done, p.total);
     text = `Albums from Amazon folders: ${num(p.done)} of ${num(p.total)} folders`;
-    more = p.current ? `Now: ${p.current}` : "";
   } else if (p.kind === "albums" && p.total) {
     bar(p.done, p.total);
     text = `Reading your Amazon albums: ${num(p.done)} of ${num(p.total)}`;

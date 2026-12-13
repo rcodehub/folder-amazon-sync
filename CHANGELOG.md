@@ -10,6 +10,20 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.6.0] - 2026-12-13
+
+### Added
+- A livelier status box while a run works: named steps (Delete everything on Amazon and
+  Albums from Amazon folders), the photo, folder or album being worked on, time running, speed
+  and time left, a **Live** dot that says "Waiting for Amazon" when Amazon is slow to answer,
+  and the run's latest log lines.
+- Uploads, downloads and Verify show the file they are on.
+
+### Fixed
+- **Delete everything on Amazon** only ever showed "Working…": the dashboard dropped its
+  progress. It now counts albums, folders and files as they go to the trash, batch by batch
+  (and Pause or Stop take effect between batches).
+
 ## [1.5.4] - 2026-12-12
 
 ### Changed

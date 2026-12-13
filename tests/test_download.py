@@ -395,7 +395,7 @@ class TestDryRunAndDownloadOnly(DownloadCase):
         with patch("folder_sync.status_update", spy):
             self.sync()
         self.assertEqual(seen[0], {"kind": "download", "done": 0, "total": 1, "downloaded": 0,
-                                   "skipped": 0, "errors": 0})
+                                   "skipped": 0, "errors": 0, "current": "IMG_1.jpg"})
         self.assertEqual(seen[-1]["done"], 1)
         self.assertEqual(seen[-1]["downloaded"], 1)
 

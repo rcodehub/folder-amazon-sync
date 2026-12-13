@@ -1300,16 +1300,20 @@ def trash_nodes(node_ids: list[str]) -> None:
     })
 
 
-def _apply_in_batches(action, node_ids: list[str], what: str) -> tuple[set, set, set]:
+def _apply_in_batches(action, node_ids: list[str], what: str, on_batch=None) -> tuple[set, set, set]:
     """Run `action(batch)` in batches; on failure retry nodes one by one.
 
     Returns (done, gone, failed) node ID sets. "gone" means Amazon answered 404.
+    `on_batch(handled, batch)`, when given, is called before each batch with the number of
+    nodes handled so far (for progress).
     """
     done: set[str] = set()
     gone: set[str] = set()
     failed: set[str] = set()
     for i in range(0, len(node_ids), AMAZON_BATCH_SIZE):
         batch = node_ids[i:i + AMAZON_BATCH_SIZE]
+        if on_batch is not None:
+            on_batch(i, batch)
         try:
             action(batch)
             done.update(batch)
@@ -2101,6 +2105,25 @@ _STATUS: dict = {}
 _status_written = 0.0
 
 
+# the steps of a run with a few distinct stages (shown as a stepper on the dashboard); every
+# progress update carries them while set
+_STEPS: dict = {}
+
+
+def set_steps(names: list[str] | None, at: int = 1) -> None:
+    """Start the step list (names) at step `at` (1-based), or clear it with None."""
+    _STEPS.clear()
+    if names:
+        _STEPS.update(names=list(names), at=at)
+
+
+def step(at: int, **progress) -> None:
+    """Move to step `at` and report its starting progress right away."""
+    if _STEPS:
+        _STEPS["at"] = at
+    status_update(force=True, progress=progress or {"kind": "step"})
+
+
 def status_update(force: bool = False, **fields) -> None:
     """Merge fields into the run status and write it atomically (0600).
 
@@ -2109,6 +2132,8 @@ def status_update(force: bool = False, **fields) -> None:
     informational and must not break a sync.
     """
     global _status_written
+    if isinstance(fields.get("progress"), dict) and _STEPS:
+        fields["progress"] = {**fields["progress"], "steps": _STEPS["names"], "step": _STEPS["at"]}
     _STATUS.update(fields)
     now = time.monotonic()
     if not force and now - _status_written < 2:
@@ -2640,15 +2665,15 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
     budget = _VideoBudget()
     auth_error: AmazonAuthError | None = None
 
-    def progress(done: int) -> None:
+    def progress(done: int, current: str = "") -> None:
         status_update(phase="uploading", progress={
             "done": done, "total": len(jobs), "uploaded": totals["uploaded"],
-            "skipped": totals["skipped"], "errors": totals["errors"]})
+            "skipped": totals["skipped"], "errors": totals["errors"], "current": current})
 
     if UPLOAD_WORKERS == 1:
         for index, job in enumerate(jobs):
             checkpoint()
-            progress(index)
+            progress(index, job["rel"])
             if not transfer_window_open():
                 totals["deferred"] += len(jobs) - index
                 log.info(f"Upload window closed: {len(jobs) - index} upload(s) deferred to a later run")
@@ -2660,6 +2685,7 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
         with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS, thread_name_prefix="upload") as pool:
             queue = iter(enumerate(jobs))
             running: set = set()
+            future_rel: dict = {}
             stop = False
             finished = 0
             while True:
@@ -2681,7 +2707,9 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
                         auth_error, stop = e, True
                         break
                     if job is not None:
-                        running.add(pool.submit(run_job, job, parent_id))
+                        future = pool.submit(run_job, job, parent_id)
+                        future_rel[future] = job["rel"]
+                        running.add(future)
                 if not running:
                     break
                 done, running = wait(running, return_when=FIRST_COMPLETED)
@@ -2692,7 +2720,7 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
                         auth_error = auth_error or e
                         stop = True
                     finished += 1
-                    progress(finished)
+                    progress(finished, future_rel.get(future, ""))
         if auth_error is not None:
             raise auth_error
     totals["errors"] += flush_pending_album_adds(state)
@@ -3568,15 +3596,15 @@ class _Downloader:
                  + (" [DRY RUN]" if DRY_RUN else ""))
         totals = self.totals
 
-        def progress(done: int) -> None:
+        def progress(done: int, current: str = "") -> None:
             status_update(phase="downloading", progress={
                 "kind": "download", "done": done, "total": total, "downloaded": totals["downloaded"],
-                "skipped": totals["skipped"], "errors": totals["errors"]})
+                "skipped": totals["skipped"], "errors": totals["errors"], "current": current})
 
         try:
             for index, node in enumerate(todo):
                 checkpoint()
-                progress(index)
+                progress(index, str(node.get("name") or ""))
                 if not DRY_RUN and not transfer_window_open():
                     left = total - index
                     totals["skipped"] += left
@@ -4457,7 +4485,8 @@ def verify_contents(state: dict, scan: _Scan) -> dict:
     for i, rel in enumerate(todo):
         checkpoint()
         status_update(phase="verifying", progress={"kind": "verify", "done": i, "total": len(todo),
-                                                   "bytes": done_bytes, "total_bytes": total_bytes})
+                                                   "bytes": done_bytes, "total_bytes": total_bytes,
+                                                   "current": rel})
         info = scan.present[rel]
         done_bytes += info["size"]
         node_id = synced[rel]
@@ -4837,8 +4866,14 @@ def run_wipe_amazon(state: dict) -> int:
         raise NotSignedIn()
     refresh_device_session()
     root_id = get_root_id()
+    if DRY_RUN:
+        set_steps(["Read your Amazon library", "List what would be deleted"])
+    else:
+        set_steps(["Read your Amazon library", "Albums", "Folders and files", "Photos in no folder"])
     status_update(phase="listing")
-    albums = [a for ids in _albums_by_name().values() for a in ids]
+    step(1, kind="wipe", what="reading")
+    by_name = _albums_by_name()
+    albums = sorted(((name, a) for name, ids in by_name.items() for a in ids), key=lambda na: na[0].lower())
     try:
         photos = len(get_listing())
     except (AmazonAuthError, StopRequested):
@@ -4848,9 +4883,12 @@ def run_wipe_amazon(state: dict) -> int:
         photos = None
     if DRY_RUN:
         top, offset = [], 0
+        step(2, kind="wipe", what="listing", photos=photos)
         while offset < AMAZON_MAX_OFFSET:
             checkpoint()
             data, count = _root_children_page(root_id, offset)
+            status_update(progress={"kind": "wipe", "what": "listing", "done": offset + len(data), "total": count,
+                                    "photos": photos})
             top += [n for n in data if n.get("status", "AVAILABLE") == "AVAILABLE"]
             offset += len(data)
             if not data or offset >= count:
@@ -4877,9 +4915,11 @@ def run_wipe_amazon(state: dict) -> int:
         return EXIT_OK
     errors = trashed = 0
     status_update(phase="deleting")
-    for i, album_id in enumerate(albums, 1):
+    step(2, kind="wipe", what="albums", done=0, total=len(albums), photos=photos)
+    for i, (name, album_id) in enumerate(albums, 1):
         checkpoint()
-        status_update(progress={"kind": "wipe", "what": "albums", "done": i - 1, "total": len(albums)})
+        status_update(progress={"kind": "wipe", "what": "albums", "done": i - 1, "total": len(albums),
+                                "current": name, "photos": photos})
         try:
             trash_album(album_id)
             trashed += 1
@@ -4888,16 +4928,20 @@ def run_wipe_amazon(state: dict) -> int:
         except Exception as e:  # noqa: BLE001
             errors += 1
             log.error(f"  Album {album_id} could not be moved to the trash: {e}")
-    for name, ids in sorted(_albums_by_name().items(), key=lambda kv: kv[0].lower()):
+    for name in sorted(by_name, key=str.lower):
         REPORT.add("wiped", f"Album: {name}", "")
     log.info(f"Moved {trashed} album(s) to the Amazon trash")
     attempted: set[str] = set()
     top_trashed = files_trashed = 0
+    top_total = None  # what the top of Amazon Drive held when this step started
+    step(3, kind="wipe", what="items", done=0, photos=photos)
     for _round in range(10000):
         checkpoint()
         batch, offset = [], 0
         while offset < AMAZON_MAX_OFFSET and len(batch) < 500:
             data, count = _root_children_page(root_id, offset)
+            if top_total is None:
+                top_total = count
             batch += [n for n in data if n.get("status", "AVAILABLE") == "AVAILABLE" and n.get("id")
                       and n["id"] not in attempted and n["id"] != root_id]
             offset += len(data)
@@ -4907,8 +4951,16 @@ def run_wipe_amazon(state: dict) -> int:
             break
         ids = [n["id"] for n in batch]
         attempted.update(ids)
-        status_update(progress={"kind": "wipe", "what": "items", "done": top_trashed, "total": None})
-        done, _gone, failed = _apply_in_batches(trash_nodes, ids, "Move to the Amazon trash")
+        names = {n["id"]: f"{n.get('name')}/" if n.get("kind") == "FOLDER" else str(n.get("name")) for n in batch}
+        top_total = max(top_total or 0, top_trashed + len(ids))
+
+        def report(handled, part, base=top_trashed, names=names):
+            checkpoint()
+            folders = [names[i] for i in part if names[i].endswith("/")]
+            status_update(progress={"kind": "wipe", "what": "items", "done": base + handled, "total": top_total,
+                                    "photos": photos, "current": ", ".join((folders or [names[part[0]]])[:3])})
+
+        done, _gone, failed = _apply_in_batches(trash_nodes, ids, "Move to the Amazon trash", on_batch=report)
         errors += len(failed)
         top_trashed += len(done)
         for n in batch:
@@ -4923,7 +4975,8 @@ def run_wipe_amazon(state: dict) -> int:
         REPORT.add("wiped", f"{files_trashed:,} file(s) at the top of Amazon Drive", "")
     # photos in no folder (the phone app keeps some outside the Drive folders), and anything a
     # folder didn't take with it: every file still available, found by search, trashed by ID
-    loose_trashed, left = _trash_remaining_files(attempted)
+    step(4, kind="wipe", what="files", done=0, photos=photos)
+    loose_trashed, left = _trash_remaining_files(attempted, photos)
     errors += left
     if loose_trashed:
         REPORT.add("wiped", f"{loose_trashed:,} photo(s) and file(s) in no folder", "")
@@ -4944,13 +4997,14 @@ def run_wipe_amazon(state: dict) -> int:
 WIPE_FILES_FILTER = "kind:(FILE*) AND status:(AVAILABLE*)"
 
 
-def _trash_remaining_files(attempted: set) -> tuple[int, int]:
+def _trash_remaining_files(attempted: set, photos: int | None = None) -> tuple[int, int]:
     """Trash every file Amazon's search still lists as available. Amazon's search can lag behind
     a trash for a while, so it asks again a few times. Returns (trashed, still listed)."""
     trashed = 0
     for round_no in range(1, 6):
         checkpoint()
-        status_update(progress={"kind": "wipe", "what": "files", "done": trashed, "total": None})
+        status_update(progress={"kind": "wipe", "what": "searching", "done": trashed, "round": round_no,
+                                "photos": photos})
         nodes = [n for n in list_nodes_windowed(WIPE_FILES_FILTER)
                  if isinstance(n, dict) and n.get("id") and n.get("status", "AVAILABLE") == "AVAILABLE"]
         new = [n["id"] for n in nodes if n["id"] not in attempted]
@@ -4964,7 +5018,15 @@ def _trash_remaining_files(attempted: set) -> tuple[int, int]:
             break
         attempted.update(new)
         log.info(f"  {len(new)} more file(s) not inside a folder: moving them to the trash")
-        done, _gone, failed = _apply_in_batches(trash_nodes, new, "Move to the Amazon trash")
+        names = {n["id"]: str(n.get("name")) for n in nodes}
+        total = trashed + len(new)
+
+        def report(handled, part, base=trashed, names=names, total=total):
+            checkpoint()
+            status_update(progress={"kind": "wipe", "what": "files", "done": base + handled, "total": total,
+                                    "current": names.get(part[0], ""), "photos": photos})
+
+        done, _gone, failed = _apply_in_batches(trash_nodes, new, "Move to the Amazon trash", on_batch=report)
         trashed += len(done)
     try:
         left = _node_count(WIPE_FILES_FILTER)
@@ -5003,7 +5065,9 @@ def run_amazon_folder_albums(state: dict) -> int:
     if AUTH_MODE != "device":
         raise NotSignedIn()
     refresh_device_session()
+    set_steps(["Read your Amazon library", "Preview albums" if DRY_RUN else "Make albums"])
     status_update(phase="listing")
+    step(1, kind="albums", what="reading")
     listing = get_listing()  # photos and videos (SYNC_TYPES), each with its parent folders
     skip = {get_root_id()}
     if (state.get("parent_folder") or {}).get("id"):
@@ -5028,6 +5092,7 @@ def run_amazon_folder_albums(state: dict) -> int:
     albums = _albums_by_name()
     errors = made = filled = 0
     total = len(by_name)
+    step(2, kind="albums", what="make", done=0, total=total)
     for i, (name, photos) in enumerate(sorted(by_name.items(), key=lambda kv: kv[0].lower()), 1):
         checkpoint()
         status_update(phase="albums", progress={"kind": "albums", "what": "make", "done": i - 1, "total": total,
@@ -5522,6 +5587,7 @@ def main(argv: list[str] | tuple = ()) -> int:
 
     _setup_logging()
     REPORT.reset()
+    set_steps(None)  # a new run starts without the previous run's steps
     log.addHandler(REPORT)
     previous_signals = install_control_signals()
     _STATUS.clear()

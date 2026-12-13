@@ -197,7 +197,11 @@ the dashboard shows the `Error:` line from the sync's output instead.
 ```jsonc
 {
   "server_time": "…", "running": false, "stopping": false,
-  "current_run": null,       // {"started_at", "trigger", "dry_run", "download_only", "phase", "progress"}
+  "current_run": null,       // {"started_at", "trigger", "dry_run", "download_only", "phase", "progress",
+                             //  "progress_at" (when the sync last wrote its status),
+                             //  "activity" ([{"time", "level", "text"}]: this run's newest 5 log lines)}
+                             // progress may carry "current" (item being worked on) and, for runs with
+                             // stages (Delete everything, Albums from Amazon folders), "steps" + "step" (1-based)
   "last_run": {"started_at", "finished_at", "duration_seconds", "exit_code", "result",
                "result_text", "trigger", "dry_run", "download_only", "summary"},
   "next_run_at": "…", "interval_hours": 6,

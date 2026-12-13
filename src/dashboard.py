@@ -1311,6 +1311,25 @@ def read_log_tail(state_dir, lines=200, max_bytes=256 * 1024):
     return text[-lines:]
 
 
+_ANY_LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:,\d+)? \[([A-Z]+)\] (.*)$")
+_RUN_START = re.compile(r"^Folder-Amazon-Sync [\w.+-]+: ")
+
+
+def run_activity(log_lines, limit=5):
+    """The newest log lines of the run in progress (after its start line), newest last:
+    [{time, level, text}], for the live status box."""
+    out = []
+    for line in reversed(log_lines):
+        m = _ANY_LOG_LINE.match(line)
+        if not m:
+            continue
+        if _RUN_START.match(m.group(3)):
+            break
+        if len(out) < limit:
+            out.append({"time": m.group(1)[11:], "level": m.group(2).lower(), "text": m.group(3).strip()[:300]})
+    return out[::-1]
+
+
 _LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:,\d+)? \[(ERROR|WARNING)\] (.*)$")
 
 
@@ -2138,9 +2157,11 @@ class Dashboard:
             # forced by the Dry run button, or the Dry run setting: the sync says which once started
             reported = file_status.get("dry_run") if file_pid == current["pid"] else None
             current_dry = bool(current["dry_run"]) or (bool(reported) if reported is not None else dry_setting)
+        progress_at = None
         if running and file_pid == current["pid"] and file_status.get("state") == "running":
             progress = file_status.get("progress")
             phase = file_status.get("phase")
+            progress_at = file_status.get("updated_at") if isinstance(file_status.get("updated_at"), str) else None
 
         last_run = None
         if last is not None:
@@ -2176,6 +2197,8 @@ class Dashboard:
                 "amazon_albums": bool(current.get("amazon_albums")),
                 "wipe": bool(current.get("wipe")),
                 "phase": phase, "progress": _clean_progress(progress),
+                "progress_at": progress_at,  # when the sync last reported (it does so at least every few s)
+                "activity": run_activity(log_tail),
                 # asked for on the dashboard / reached by the sync at a safe point
                 "pause_requested": bool(current.get("paused")),
                 "paused": bool(current.get("paused")) and bool(file_status.get("paused")),
@@ -2293,10 +2316,14 @@ def _clean_progress(progress):
     if not isinstance(progress, dict):
         return None
     clean = {k: progress[k] for k in ("done", "total", "uploaded", "downloaded", "skipped", "errors",
-                                      "folders", "files", "bytes", "total_bytes")
+                                      "folders", "files", "bytes", "total_bytes", "photos", "step", "round")
              if isinstance(progress.get(k), int) and not isinstance(progress.get(k), bool)}
-    if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking", "verify"):
+    if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking", "verify", "wipe",
+                                "step"):
         clean["kind"] = progress["kind"]
+    steps = progress.get("steps")
+    if isinstance(steps, list) and 0 < len(steps) <= 12 and all(isinstance(x, str) for x in steps):
+        clean["steps"] = [x[:80] for x in steps]
     for key in ("what", "current"):
         if isinstance(progress.get(key), str):
             clean[key] = progress[key][:300]

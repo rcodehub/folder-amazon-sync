@@ -53,13 +53,23 @@
   </p>
 
   <section class="card" id="progress-card" hidden aria-labelledby="progress-title">
-    <h2 id="progress-title">Sync running</h2>
+    <div class="progress-head">
+      <h2 id="progress-title">Sync running</h2>
+      <span class="live" id="progress-live" data-state="live" title="When the run last reported"><span class="live-dot" aria-hidden="true"></span><span id="progress-live-text">Live</span></span>
+    </div>
+    <ol class="stepper" id="progress-steps" aria-label="Steps" hidden></ol>
     <ui-progress id="progress">
       <ui-progress-label id="progress-label">Starting…</ui-progress-label>
       <ui-progress-value></ui-progress-value>
       <ui-progress-track><ui-progress-indicator></ui-progress-indicator></ui-progress-track>
     </ui-progress>
+    <p class="progress-now" id="progress-now" hidden><span class="muted">Now:</span> <span id="progress-now-text"></span></p>
+    <dl class="progress-stats" id="progress-stats"></dl>
     <p class="muted" id="progress-detail"></p>
+    <details class="activity" id="progress-activity-box" open hidden>
+      <summary>Latest activity</summary>
+      <ol class="activity-list" id="progress-activity" aria-live="off"></ol>
+    </details>
     <div class="card-actions run-controls">
       <ui-button id="btn-pause"><button type="button">Pause</button></ui-button>
       <ui-button id="btn-stop"><button type="button" data-variant="destructive">Stop</button></ui-button>

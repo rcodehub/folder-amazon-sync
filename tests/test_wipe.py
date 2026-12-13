@@ -1,6 +1,7 @@
 """Delete everything on Amazon: everything to the Amazon trash, typed confirmation, fresh start."""
 import json
 import sys
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,6 +74,42 @@ class TestWipe(WipeCase):
         self.run_sync(FORCE_WIPE_AMAZON="true", FORCE_WIPE_FRESH="true")
         self.assertTrue(all(b["op"] == "add" for b in self.backend.trash_bodies))
         self.assertTrue(all(n["status"] == "TRASH" for n in self.backend.nodes.values() if n["id"] != "root"))
+
+
+class TestWipeProgress(WipeCase):
+    """The live status box gets named steps, counts and the folder being moved."""
+
+    def progress_while(self, **env):
+        seen = []
+        real = folder_sync.status_update
+
+        def record(force=False, **fields):
+            real(force=force, **fields)
+            if isinstance(fields.get("progress"), dict) and fields["progress"].get("kind") == "wipe":
+                seen.append(dict(folder_sync._STATUS["progress"]))
+
+        with mock.patch.object(folder_sync, "status_update", record):
+            self.assertEqual(self.run_sync(FORCE_WIPE_AMAZON="true", **env), folder_sync.EXIT_OK, self.output)
+        return seen
+
+    def test_steps_counts_and_current_folder(self):
+        seen = self.progress_while()
+        self.assertEqual(seen[0]["steps"], ["Read your Amazon library", "Albums", "Folders and files",
+                                            "Photos in no folder"])
+        self.assertEqual(sorted({p["step"] for p in seen}), [1, 2, 3, 4])
+        albums = [p for p in seen if p.get("what") == "albums" and p.get("current")]
+        self.assertTrue(albums and all(p["total"] == 2 for p in albums))
+        self.assertIn("My album", {p["current"] for p in albums})
+        items = [p for p in seen if p.get("what") == "items" and p.get("current")]
+        self.assertTrue(items)
+        self.assertIn("P:/", items[0]["current"])
+        self.assertTrue(all(p["total"] >= p["done"] for p in items))
+        self.assertTrue(all(isinstance(p.get("photos"), int) for p in seen if p["step"] > 1))
+
+    def test_preview_has_its_own_steps(self):
+        seen = self.progress_while(FORCE_DRY_RUN="true")
+        self.assertEqual(seen[-1]["steps"], ["Read your Amazon library", "List what would be deleted"])
+        self.assertEqual(seen[-1]["step"], 2)
 
 
 class TestWipeApi(DashboardCase):
