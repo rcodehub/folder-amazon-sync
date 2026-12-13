@@ -556,13 +556,21 @@ class TestScheduler(unittest.TestCase):
         t.join(5)
         self.assertFalse(t.is_alive())
 
-    def test_first_run_immediately_and_interval(self):
+    def test_nothing_runs_at_start_first_sync_one_interval_later(self):
         s = self.make([sys.executable, "-c", "pass"], SYNC_INTERVAL_HOURS="2")
+        self.assertAlmostEqual(s.next_run, time.time() + 7200, delta=30)
         t = threading.Thread(target=s.loop, daemon=True)
         t.start()
+        time.sleep(1.5)
+        self.assertIsNone(s.snapshot()["last"])  # the container's start started nothing
+        self.assertIsNone(s.snapshot()["current"])
+        self.assertEqual(s.runs_started, 0)
+        with s.cond:  # the interval has passed
+            s.next_run = time.time()
+            s.cond.notify_all()
         self.assertTrue(wait_for(lambda: s.snapshot()["last"] is not None))
-        self.assertAlmostEqual(s.next_run, time.time() + 7200, delta=30)
         self.assertEqual(s.snapshot()["last"]["reason"], "schedule")
+        self.assertAlmostEqual(s.next_run, time.time() + 7200, delta=30)
         s.stop()
         t.join(5)
 
@@ -582,6 +590,7 @@ class TestScheduler(unittest.TestCase):
         s = self.make([sys.executable, "-c", code])
         t = threading.Thread(target=s.loop, daemon=True)
         t.start()
+        s.request_now(False, "sync button")
         self.assertTrue(wait_for(lambda: s.snapshot()["current"] is not None))
         time.sleep(0.5)  # let the child install its handler
         started = time.time()
@@ -597,6 +606,7 @@ class TestScheduler(unittest.TestCase):
         s = self.make([sys.executable, "-c", code])
         t = threading.Thread(target=s.loop, daemon=True)
         t.start()
+        s.request_now(False, "sync button")
         self.assertTrue(wait_for(lambda: s.snapshot()["current"] is not None))
         time.sleep(0.3)  # let the child install its handler
         s.stop(grace=0.5)
@@ -627,11 +637,22 @@ class TestProcessSigterm(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+        secret = "s" * 40
         env = {"VERSION_CHECK": "false", "PATH": os.environ.get("PATH", ""), "STATE_DIR": str(data), "DASHBOARD_PORT": str(port),
-               "DASHBOARD_BIND": "127.0.0.1", "FAKE_SLEEP": "60", "FAKE_MARKER": str(tmp / "runs.txt")}
+               "DASHBOARD_BIND": "127.0.0.1", "FAKE_SLEEP": "60", "FAKE_MARKER": str(tmp / "runs.txt"),
+               "WEBHOOK_SECRET": secret, "WEBHOOK_DEBOUNCE_SECONDS": "0"}
         proc = subprocess.Popen([sys.executable, str(app / "dashboard.py")], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
+            def trigger():  # nothing runs at start: a webhook starts one
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                    conn.request("POST", "/api/trigger", body=b"{}", headers={
+                        "Authorization": f"Bearer {secret}", "Content-Type": "application/json"})
+                    return conn.getresponse().status in (200, 202)
+                except OSError:
+                    return False
+            self.assertTrue(wait_for(trigger, timeout=10))
             self.assertTrue(wait_for(lambda: (tmp / "runs.txt").exists(), timeout=10))
 
             def healthy():

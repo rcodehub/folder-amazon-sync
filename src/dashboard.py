@@ -744,7 +744,9 @@ class Scheduler:
         self.command = list(command)
         self.config = config
         self.clock = clock
-        self.scheduled_from = None  # when the current interval started (end of the last real run)
+        # when the current interval started: the container's start, then the end of the last real run.
+        # Nothing runs when the container starts; the first scheduled sync is one interval later.
+        self.scheduled_from = clock()
         self.env = dict(os.environ if env is None else env)
         for name in DASHBOARD_ONLY_VARS:
             self.env.pop(name, None)
@@ -754,7 +756,7 @@ class Scheduler:
         self.current = None  # dict for the running sync
         self.last = None  # dict for the last finished sync (this process)
         self.pending = None  # requested run: {"dry_run", "reason", "not_before", "first"}
-        self.next_run = clock()  # first scheduled run right away, like the shell loop
+        self.next_run = self.scheduled_from + self.interval
         self.stopping = False
         self.output = deque(maxlen=200)  # last lines printed by the current/last run
         self.runs_started = 0

@@ -10,6 +10,14 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.5.1] - 2026-12-12
+
+### Changed
+
+- Nothing runs when the container starts (an update, a restart, Unraid starting up). The first
+  scheduled sync now comes one interval after the start instead of right away; Sync now, the
+  other Run now actions, signing in to Amazon and webhooks still start runs when asked.
+
 ## [1.5.0] - 2026-12-12
 
 ### Added

@@ -126,7 +126,7 @@ normal runs download as well.
 Status also carries `conflicts_open` (read from `conflicts.json`), `resolve_only` next to `download_only`,
 and the summary keys `conflicts` and `conflicts_resolved`; metrics add `folder_sync_conflicts_open`.
 
-After "Sign in to Amazon" succeeds, a sync is queued right away (trigger `sign-in`).
+Nothing runs when the container starts: the first scheduled sync is one interval (`SYNC_INTERVAL_HOURS`) after the start, then one interval after each real run. After "Sign in to Amazon" succeeds, a sync is queued right away (trigger `sign-in`).
 
 ## `status.json`
 
