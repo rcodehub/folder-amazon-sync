@@ -155,7 +155,8 @@ EXIT_STOPPED = 4  # the user stopped the run on the dashboard; what was done is 
 SOURCE_DIR: Path = Path("/photos")
 EXCLUDE_PATTERNS: list[str] = []
 MIN_FILE_AGE_SECONDS: float = 120
-FOLDER_ALBUMS: str = "off"
+FOLDER_ALBUMS: str = "full"
+MIRROR_FOLDERS: bool = True  # put each photo into the Amazon folder matching its folder (else one flat folder)
 FOLDER_ALBUM_PREFIX: str = ""
 AP_HEADERS: dict[str, str] = {}
 AMAZON_DRIVE_URL: str = ""
@@ -289,7 +290,7 @@ NO_ACCESS_CODE = "APP_ID_DOES_NOT_HAVE_ACCESS"
 SETTINGS_FILE_NAME = "settings.json"
 SETTING_KEYS = (
     "DRY_RUN", "TWO_WAY_SYNC", *DELETE_RULE_KEYS, "TWO_WAY_FOLLOW_ALBUMS", "TWO_WAY_IGNORE_ALBUMS",
-    "TWO_WAY_DOWNLOAD_WAIT_DAYS", "DOWNLOAD_SAME_NAME", "SYNC_TYPES", "FOLDER_ALBUMS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
+    "TWO_WAY_DOWNLOAD_WAIT_DAYS", "DOWNLOAD_SAME_NAME", "SYNC_TYPES", "FOLDER_ALBUMS", "MIRROR_FOLDERS", "FOLDER_ALBUM_PREFIX", "AP_ALBUM_NAME", "AP_PARENT_FOLDER",
     "SYNC_INTERVAL_HOURS",
     "MAX_DELETE_COUNT", "MAX_DELETE_FRACTION", "ALLOW_EMPTY_FOLDER", "AP_DELETE_MODE",
     "PRUNE_MODE", "PRUNE_MAX_COUNT", "PRUNE_KEEP_RECENT_DAYS",
@@ -431,7 +432,7 @@ def _parse_exclude_patterns(value: str) -> list[str]:
 
 def _configure() -> None:
     """Read env vars and set up module-level config. Called once from main()."""
-    global SOURCE_DIR, EXCLUDE_PATTERNS, MIN_FILE_AGE_SECONDS, FOLDER_ALBUMS, FOLDER_ALBUM_PREFIX
+    global SOURCE_DIR, EXCLUDE_PATTERNS, MIN_FILE_AGE_SECONDS, FOLDER_ALBUMS, FOLDER_ALBUM_PREFIX, MIRROR_FOLDERS
     global AP_HEADERS, AMAZON_DRIVE_URL, AMAZON_CONTENT_URL, AP_ALBUM_NAME, DELETE_MODE, DRY_RUN
     global SYNC_MODE, PRUNE_MODE, PRUNE_MAX_COUNT, PRUNE_KEEP_RECENT_DAYS
     global MAX_DELETE_FRACTION, MAX_DELETE_COUNT, MAX_FILE_BYTES, SYNC_TYPES
@@ -449,7 +450,8 @@ def _configure() -> None:
     SOURCE_DIR = Path(os.path.normpath(source))
     EXCLUDE_PATTERNS = _parse_exclude_patterns(_env("EXCLUDE_PATTERNS", "") or "")
     MIN_FILE_AGE_SECONDS = _env_number("MIN_FILE_AGE_SECONDS", 120)
-    FOLDER_ALBUMS = (_env("FOLDER_ALBUMS", "off") or "off").lower()
+    FOLDER_ALBUMS = (_env("FOLDER_ALBUMS", "full") or "full").lower()
+    MIRROR_FOLDERS = _env_bool("MIRROR_FOLDERS", True)
     if FOLDER_ALBUMS not in FOLDER_ALBUM_MODES:
         raise ConfigError("FOLDER_ALBUMS must be 'off', 'top' or 'full'")
     FOLDER_ALBUM_PREFIX = _env("FOLDER_ALBUM_PREFIX", "") or ""
@@ -898,7 +900,10 @@ def _empty_state() -> dict:
             "pending_album_add": [], "adopted_nodes": [],
             "first_added": {}, "last_seen": {},
             "parent_folder": None, "mirror_albums": {}, "remote_known": [], "album_sources": {},
-            "conflicts": {}, "local_only": [], "verify_ok": {}, "album_seen": {}}
+            "conflicts": {}, "local_only": [], "verify_ok": {}, "album_seen": {},
+            # MIRROR_FOLDERS: {"<folder path>": "<Amazon folder id>"} of the folders made or
+            # found for it, and {"<node>": "<folder path it sits in>"} of the photos placed
+            "remote_folders": {}, "placed": {}}
 
 
 def _dict_field(data: dict, key: str) -> dict:
@@ -951,6 +956,8 @@ def _load_state() -> dict:
             if entry.get("owned") is False:
                 state["mirror_albums"][key]["owned"] = False
     state["remote_known"] = [n for n in data.get("remote_known") or [] if isinstance(n, str)]
+    state["remote_folders"] = {k: v for k, v in _dict_field(data, "remote_folders").items() if isinstance(v, str)}
+    state["placed"] = {k: v for k, v in _dict_field(data, "placed").items() if isinstance(v, str)}
     state["album_sources"] = {k: v for k, v in _dict_field(data, "album_sources").items() if isinstance(v, str)}
     state["local_only"] = [r for r in data.get("local_only") or [] if isinstance(r, str)]
     state["album_seen"] = {k: sorted(x for x in v if isinstance(x, str)) for k, v in _dict_field(data, "album_seen").items()
@@ -2173,7 +2180,7 @@ REPORT_VERSION = 1
 REPORT_MAX_ITEMS = 20000  # per category; the counts stay exact
 REPORT_CATEGORIES = (
     "upload", "update", "adopted", "moved", "download", "linked", "album_move", "reupload",
-    "wiped", "purged", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
+    "wiped", "purged", "folders", "placed", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
 
 
 class _RunReport(logging.Handler):
@@ -2585,6 +2592,164 @@ def plan_jobs(state: dict, scan: _Scan) -> tuple[list[dict], int]:
     return jobs, refreshed
 
 
+PLACED_ELSEWHERE = "\u0000elsewhere"  # state["placed"]: a photo in a folder that isn't ours (left alone)
+
+
+class _FolderTree:
+    """MIRROR_FOLDERS: the Amazon folders that match the photos folder's sub-folders, under
+    `base` (AP_PARENT_FOLDER, or the top of Amazon Drive). Each one is found by name or created
+    when first needed; their IDs are kept in state["remote_folders"] and checked once per run.
+    In a dry run nothing is created: a missing folder is reported and gives None."""
+
+    def __init__(self, state: dict, base: str | None):
+        self.state = state
+        self.base = base
+        self.checked: set[str] = set()
+        self.missing: set[str] = set()
+
+    def folder(self, path: str) -> str | None:
+        if not path:
+            return self.base
+        known = self.state["remote_folders"].get(path)
+        if known and known in self.checked:
+            return known
+        if path in self.missing:
+            return None
+        parent_path, _, name = path.rpartition("/")
+        parent = self.folder(parent_path)
+        if parent is None:
+            self.missing.add(path)
+            if DRY_RUN:
+                REPORT.add("folders", path)
+            return None
+        if known:
+            node = get_node(known)
+            if _available(node, "FOLDER") and node.get("name") == name and parent in (node.get("parents") or []):
+                self.checked.add(known)
+                return known
+            log.info(f"Amazon folder '{path}' ({known}) is gone, moved or renamed - looking it up again")
+        folder_id = self._find(parent, name)
+        if folder_id is None:
+            if DRY_RUN:
+                log.info(f"[dry-run] Would create the Amazon folder '{path}'")
+                REPORT.add("folders", path)
+                self.missing.add(path)
+                return None
+            try:
+                created = ap_write("POST", "nodes", {"kind": "FOLDER", "name": name, "parents": [parent]})
+            except AmazonError as e:
+                # Amazon compares names without case: a folder that differs only in case is taken
+                folder_id = self._find(parent, name, any_case=True) if e.code == 409 else None
+                if folder_id is None:
+                    raise
+            else:
+                folder_id = created.get("id")
+                if not isinstance(folder_id, str) or not folder_id:
+                    raise AmazonError(200, "folder creation reply without node id")
+                log.info(f"Created the Amazon folder '{path}'")
+                REPORT.add("folders", path)
+        self.state["remote_folders"][path] = folder_id
+        self.checked.add(folder_id)
+        return folder_id
+
+    @staticmethod
+    def _find(parent: str, name: str, any_case: bool = False) -> str | None:
+        same = (lambda a: a.lower() == name.lower()) if any_case else (lambda a: a == name)
+        matches = [n for n in list_nodes(f"kind:FOLDER AND parents:{parent} AND name:{_escape_filter(name)}")
+                   if _available(n, "FOLDER") and same(str(n.get("name") or "")) and n.get("id")
+                   and parent in (n.get("parents") or [parent])]
+        matches.sort(key=lambda n: (str(n.get("createdDate") or ""), n["id"]))  # the oldest, every time
+        return matches[0]["id"] if matches else None
+
+
+def move_node(node_id: str, from_id: str, to_id: str) -> None:
+    """Move a node from one Amazon folder into another (Amazon Drive's Move)."""
+    ap_write("POST", f"nodes/{quote(to_id, safe='')}/children", {"fromParent": from_id, "childId": node_id})
+
+
+def place_in_folders(state: dict, tree: _FolderTree) -> int:
+    """MIRROR_FOLDERS: move tracked photos that aren't in the Amazon folder of their folder there
+    (photos uploaded flat by older versions, and photos moved to another folder locally).
+    Only photos in the upload folder or in a folder made for this are moved; a photo found
+    anywhere else (an identical copy adopted from another upload) is left where it is.
+    Returns the number of errors."""
+    placed = state["placed"]
+    synced = {rel: node for rel, node in state["synced"].items() if "#replaced-" not in rel}
+    for node in [n for n in placed if n not in set(synced.values())]:
+        del placed[node]
+    folder_ids = {path: fid for path, fid in state["remote_folders"].items()}
+
+    def folder_id(path: str) -> str | None:
+        return tree.base if not path else folder_ids.get(path)
+
+    todo: list[tuple[str, str, str]] = []  # rel, node, the folder it is in now
+    unknown: list[tuple[str, str]] = []
+    for rel, node in sorted(synced.items()):
+        want, have = rel.rpartition("/")[0], placed.get(node)
+        if have == want or have == PLACED_ELSEWHERE:
+            continue
+        if have is None or folder_id(have) is None:
+            unknown.append((rel, node))
+        else:
+            todo.append((rel, node, folder_id(have)))
+    if unknown:
+        try:
+            listing = get_listing()
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:  # noqa: BLE001 - placing can wait for the next run
+            log.warning(f"Could not read the Amazon library to put photos into their folders: {e}")
+            listing = None
+        if listing is not None:
+            ours = {fid for fid in [tree.base, *folder_ids.values()] if fid}
+            for rel, node in unknown:
+                parents = (listing.get(node) or {}).get("parents") or []
+                if not parents:
+                    continue  # not listed (yet): next run
+                want = rel.rpartition("/")[0]
+                if folder_id(want) in parents:
+                    placed[node] = want
+                    continue
+                now_in = next((p for p in parents if p in ours), None)
+                if now_in is None:
+                    placed[node] = PLACED_ELSEWHERE
+                else:
+                    todo.append((rel, node, now_in))
+    if not todo:
+        save_state(state)
+        return 0
+    log.info(f"{len(todo):,} photo(s) to {'move' if not DRY_RUN else 'be moved'} into their Amazon folders")
+    errors = 0
+    for i, (rel, node, now_in) in enumerate(todo):
+        checkpoint()
+        want = rel.rpartition("/")[0]
+        status_update(phase="placing", progress={"kind": "placing", "done": i, "total": len(todo), "current": rel})
+        where = want or "the top folder"
+        if DRY_RUN:
+            tree.folder(want)  # reports the folders that would be made
+            REPORT.add("placed", rel, f"into {where}")
+            continue
+        try:
+            target = tree.folder(want)
+            if target != now_in:
+                move_node(node, now_in, target)
+        except (AmazonAuthError, StopRequested):
+            save_state(state)
+            raise
+        except Exception as e:  # noqa: BLE001 - one photo failing must not stop the others
+            log.error(f"  Moving {rel} into the Amazon folder '{where}' failed: {e}")
+            REPORT.add("errors", rel, f"move into its Amazon folder: {e}")
+            errors += 1
+            continue
+        placed[node] = want
+        REPORT.add("placed", rel, f"into {where}")
+        if i % 50 == 49:
+            save_state(state)
+    save_state(state)
+    log.info(f"Put {len(todo) - errors:,} photo(s) into their Amazon folders")
+    return errors
+
+
 def run_job(job: dict, parent_id: str) -> dict:
     """Upload one file. Never raises; touches no state."""
     try:
@@ -2651,6 +2816,8 @@ def _apply(state: dict, out: dict, totals: dict, budget: _VideoBudget) -> None:
     elif rel not in REPORT.reuploads:
         REPORT.add("upload", rel)
     synced[rel] = node_id
+    if job.get("folder") is not None and how != "adopted":
+        state["placed"][node_id] = job["folder"]  # uploaded straight into its Amazon folder
     state["files"][rel] = {"size": info["size"], "mtime_ns": info["mtime_ns"], "md5": out["md5"]}
     state["last_seen"][rel] = _now_iso()
     if AP_ALBUM_NAME:
@@ -2666,7 +2833,7 @@ def _apply(state: dict, out: dict, totals: dict, budget: _VideoBudget) -> None:
         totals["errors"] += flush_pending_album_adds(state)
 
 
-def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
+def transfer(state: dict, jobs: list[dict], parent_id: str | None, tree: "_FolderTree | None" = None) -> dict:
     """Run the upload jobs, UPLOAD_WORKERS at a time.
 
     Workers only read and upload; every state change, save and album link
@@ -2677,6 +2844,24 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
     totals = {"uploaded": 0, "skipped": 0, "deferred": 0, "errors": 0}
     budget = _VideoBudget()
     auth_error: AmazonAuthError | None = None
+
+    def target(job: dict) -> str | None:
+        """The Amazon folder this upload goes into (MIRROR_FOLDERS: its own folder, made if
+        needed), or None when that folder can't be had (the job is then skipped as an error)."""
+        if tree is None:
+            return parent_id
+        folder = job["rel"].rpartition("/")[0]
+        try:
+            folder_id = tree.folder(folder)
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:  # noqa: BLE001 - one folder failing must not stop the others
+            log.error(f"  Amazon folder '{folder}' for {job['rel']}: {e}")
+            totals["errors"] += 1
+            REPORT.add("errors", job["rel"], f"Amazon folder: {e}")
+            return None
+        job["folder"] = folder
+        return folder_id
 
     def progress(done: int, current: str = "") -> None:
         status_update(phase="uploading", progress={
@@ -2691,9 +2876,12 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
                 totals["deferred"] += len(jobs) - index
                 log.info(f"Upload window closed: {len(jobs) - index} upload(s) deferred to a later run")
                 break
+            folder_id = target(job)
+            if folder_id is None and not DRY_RUN:
+                continue
             job = _admit(job, budget, totals)
             if job is not None:
-                _apply(state, run_job(job, parent_id), totals, budget)
+                _apply(state, run_job(job, folder_id), totals, budget)
     else:
         with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS, thread_name_prefix="upload") as pool:
             queue = iter(enumerate(jobs))
@@ -2715,12 +2903,15 @@ def transfer(state: dict, jobs: list[dict], parent_id: str | None) -> dict:
                         stop = True
                         break
                     try:
+                        folder_id = target(job)
+                        if folder_id is None and not DRY_RUN:
+                            continue
                         job = _admit(job, budget, totals)
                     except AmazonAuthError as e:
                         auth_error, stop = e, True
                         break
                     if job is not None:
-                        future = pool.submit(run_job, job, parent_id)
+                        future = pool.submit(run_job, job, folder_id)
                         future_rel[future] = job["rel"]
                         running.add(future)
                 if not running:
@@ -5365,8 +5556,11 @@ def run() -> int:
              + (f", {moves} moved or renamed" if moves else "") + " file(s) to sync")
 
     tracked_before = len(state["synced"])  # deletion brake base, excluding this run's uploads
-    totals = transfer(state, jobs, parent_id)
+    tree = _FolderTree(state, parent_id) if MIRROR_FOLDERS else None
+    totals = transfer(state, jobs, parent_id, tree)
     errors += totals["errors"]
+    if tree is not None:
+        errors += place_in_folders(state, tree)
     totals["deferred"] += scan.settling
 
     # Refresh the timestamps used by age-based pruning

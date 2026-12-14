@@ -91,6 +91,7 @@ class AmazonBackend:
         self.trashed = set()
         self.trash_bodies = []
         self.purge_bodies = []
+        self.moves = []
         self.calls = []  # (method, url, body)
         self.fail_next = []  # (predicate(method, url), status, headers[, body])
         self.no_access = set()  # node ids another Amazon app owns: 403 APP_ID_DOES_NOT_HAVE_ACCESS
@@ -320,6 +321,15 @@ class AmazonBackend:
             if not node:
                 raise HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
             return FakeResponse(node)
+        if method == "POST" and path.startswith("nodes/") and path.endswith("/children"):
+            target, child = path.split("/")[1], body["childId"]
+            assert self.nodes[target]["kind"] == "FOLDER", "moves go into folders"
+            node = self.nodes.get(child)
+            if node is None or body["fromParent"] not in (node.get("parents") or []):
+                raise HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
+            node["parents"] = [target if p == body["fromParent"] else p for p in node["parents"]]
+            self.moves.append((child, body["fromParent"], target))
+            return FakeResponse(node)
         if method == "POST" and path == "nodes":
             if body["kind"] == "FOLDER":
                 node = {"id": f"folder{len(self.nodes)}", "name": body["name"], "kind": "FOLDER",
@@ -478,7 +488,9 @@ class FolderTestCase(unittest.TestCase):
         self.state_dir.mkdir()
         self.backend = AmazonBackend()
         self.sleeps = []
-        self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir), "AP_TLD": "de"}
+        self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir), "AP_TLD": "de",
+                    # the defaults before 1.8.0 (most tests are about those); folder tests set their own
+                    "MIRROR_FOLDERS": "false", "FOLDER_ALBUMS": "off"}
         self.device_file = self.state_dir / folder_sync.DEVICE_FILE_NAME
         self.write_device()
 

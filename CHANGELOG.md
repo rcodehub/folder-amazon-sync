@@ -10,6 +10,19 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.8.0] - 2026-12-14
+
+### Added
+- **Keep my folders on Amazon** (`MIRROR_FOLDERS`, on by default): every photo goes into an Amazon
+  Drive folder that matches its folder (made when needed, an existing one is used). Photos
+  uploaded flat before are moved into their folders by the next sync, without uploading them
+  again; a photo moved to another folder here moves on Amazon too. Identical copies found in
+  folders of your own are left where they are.
+
+### Changed
+- **Make Amazon albums from my folders** now starts at **One album per folder, sub-folders
+  included** for new installs (it was off). An existing setting is kept.
+
 ## [1.7.0] - 2026-12-13
 
 ### Added

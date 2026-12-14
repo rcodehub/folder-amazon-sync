@@ -455,6 +455,7 @@ const UNITS = { upload: "photos", download: "photos", verify: "photos", listing:
 function unitOf(p) {
   if (p.kind === "wipe") return { albums: "albums", files: "files" }[p.what] || "items";
   if (p.kind === "trash") return "items";
+  if (p.kind === "placing") return "photos";
   if (p.kind === "albums" && p.what !== "make") return "albums";
   return UNITS[p.kind || "upload"] || "items";
 }
@@ -582,6 +583,10 @@ function renderProgress(run, serverTime) {
       text = p.total ? `Moving photos in no folder to the trash: ${num(p.done)} of ${num(p.total)}`
         : "Moving photos in no folder to the trash…";
     }
+  } else if (p.kind === "placing") {
+    bar(p.done, p.total);
+    text = `Putting photos into their Amazon folders: ${num(p.done)} of ${num(p.total)}`;
+    more = "Photos uploaded before are moved into the folder that matches theirs; nothing is uploaded again.";
   } else if (p.kind === "trash") {
     if (p.total && p.what === "purge") bar(p.done, p.total); else indeterminate();
     text = p.what === "purge" ? `Deleting the Amazon trash for good: ${num(p.done)} of ${num(p.total)}`

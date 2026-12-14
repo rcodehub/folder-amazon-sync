@@ -16,6 +16,8 @@ const HEADLINE = [
   ["reupload", "uploaded {n} photo{s} again that were gone from Amazon", "upload {n} photo{s} again that are gone from Amazon"],
   ["download", "downloaded {n} photo{s} from Amazon", "download {n} photo{s} from Amazon"],
   ["delete_amazon", "deleted {n} photo{s} on Amazon", "delete {n} photo{s} on Amazon"],
+  ["placed", "moved {n} photo{s} into their Amazon folder", "move {n} photo{s} into their Amazon folder"],
+  ["folders", "made {n} Amazon folder{s}", "make {n} Amazon folder{s}"],
   ["album_move", "moved {n} photo{s} to follow albums", "move {n} photo{s} to follow albums"],
   ["moved", "kept the Amazon copy of {n} moved photo{s}", "keep the Amazon copy of {n} moved photo{s}"],
   ["conflicts", "found {n} new question{s} for the Conflicts tab", "ask {n} new question{s} on the Conflicts tab"],

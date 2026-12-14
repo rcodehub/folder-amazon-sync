@@ -267,7 +267,12 @@ SETTINGS_SCHEMA = (
     _s("SYNC_TYPES", "sync", "What to upload", "choice", "IMAGE",
        "Videos count against your Amazon storage unless your plan includes video.",
        options=[["IMAGE", "Photos"], ["IMAGE,VIDEO", "Photos and videos"], ["VIDEO", "Videos only"]]),
-    _s("FOLDER_ALBUMS", "sync", "Make Amazon albums from my folders", "choice", "off",
+    _s("MIRROR_FOLDERS", "sync", "Keep my folders on Amazon", "bool", "true",
+       "Puts every photo into an Amazon Drive folder with the same name and place as its folder here, "
+       "making the folders as needed (in the Amazon folder below, if set). Photos moved to another folder "
+       "here are moved on Amazon too, and photos uploaded before this was on are moved into their folders "
+       "by the next sync. Off: every photo goes into one folder."),
+    _s("FOLDER_ALBUMS", "sync", "Make Amazon albums from my folders", "choice", "full",
        "Real Amazon Photos albums (as \"Create album\" does on the Amazon website), made from the folders "
        "in your photos folder and kept up to date by every sync: new photos are added, moved photos follow. "
        "Photos lying directly in the photos folder get no album. An album you already have with the same "
@@ -288,7 +293,8 @@ SETTINGS_SCHEMA = (
     _s("AP_ALBUM_NAME", "sync", "One album for everything", "text", "",
        "Optional. Every upload is also added to this album (created if missing).", max=200),
     _s("AP_PARENT_FOLDER", "sync", "Amazon folder", "text", "",
-       "Optional. Upload into this folder instead of the top level. Changing it only affects new uploads.",
+       "Optional. Upload into this folder (with your folders inside it) instead of the top level. "
+       "Changing it only affects new uploads.",
        max=200),
     # Deletion safety (applies to every deletion on Amazon, in both modes)
     _s("MAX_DELETE_COUNT", "delete", "Most deletions per run", "int", "50",
@@ -1170,6 +1176,8 @@ REPORT_LABELS = {
     "download": ("Downloaded from Amazon", "To download from Amazon"),
     "linked": ("Linked to identical copies", "To link to identical copies"),
     "album_move": ("Moved in your folder to follow albums", "To move in your folder to follow albums"),
+    "folders": ("Amazon folders made", "Amazon folders to make"),
+    "placed": ("Moved into their Amazon folder", "To move into their Amazon folder"),
     "reupload": ("Uploaded again (gone from Amazon)", "To upload again (gone from Amazon)"),
     "delete_amazon": ("Deleted on Amazon", "To delete on Amazon"),
     "albums": ("Album changes", "Album changes"),
@@ -2327,7 +2335,7 @@ def _clean_progress(progress):
                                       "folders", "files", "bytes", "total_bytes", "photos", "step", "round")
              if isinstance(progress.get(k), int) and not isinstance(progress.get(k), bool)}
     if progress.get("kind") in ("upload", "download", "scan", "listing", "albums", "checking", "verify", "wipe",
-                                "step", "trash"):
+                                "step", "trash", "placing"):
         clean["kind"] = progress["kind"]
     steps = progress.get("steps")
     if isinstance(steps, list) and 0 < len(steps) <= 12 and all(isinstance(x, str) for x in steps):
