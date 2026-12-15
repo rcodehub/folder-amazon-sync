@@ -499,6 +499,7 @@ class FolderTestCase(unittest.TestCase):
         self.state_dir.mkdir()
         self.backend = AmazonBackend()
         self.sleeps = []
+        self.clock = 1000.0
         self.env = {"SOURCE_DIR": str(self.src), "STATE_DIR": str(self.state_dir), "AP_TLD": "de",
                     # the defaults before 1.8.0 (most tests are about those); folder tests set their own
                     "MIRROR_FOLDERS": "false", "FOLDER_ALBUMS": "off"}
@@ -520,11 +521,16 @@ class FolderTestCase(unittest.TestCase):
         os.utime(path, (mtime, mtime))
         return path
 
+    def _fake_sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.clock += seconds
+
     def run_sync(self, **env):
         env = rules_env({**self.env, **env})
         with patch.dict(os.environ, env, clear=True), \
                 patch("folder_sync.urlopen", self.backend), \
-                patch("folder_sync.time.sleep", self.sleeps.append), \
+                patch("folder_sync.time.sleep", self._fake_sleep), \
+                patch("folder_sync._clock", lambda: self.clock), \
                 patch("sys.stdout", new_callable=io.StringIO) as out, \
                 patch("sys.stderr", new_callable=io.StringIO) as err:
             code = folder_sync.main()

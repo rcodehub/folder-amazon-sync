@@ -41,6 +41,7 @@ import logging.handlers
 import math
 import mimetypes
 import os
+import random
 import re
 import shutil
 import signal
@@ -141,7 +142,8 @@ SKIPPED_DIRS = frozenset({"@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN",
 # Amazon calls that are safe to repeat (reads, and set-style PATCHes on album
 # children / trash) are retried on these statuses with exponential backoff.
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
-RETRY_MAX_DELAY = 60.0
+RETRY_MAX_DELAY = 300.0  # longest single wait while Amazon is busy
+BUSY_GIVE_UP_SECONDS = 20 * 60  # Amazon busy this long without a single answer: stop the run
 PRUNE_MODES = ("none", "max_count", "keep_recent", "both")
 
 EXIT_OK = 0
@@ -1001,6 +1003,11 @@ class StopRequested(BaseException):
     """The user stopped the run. BaseException so `except Exception` handlers let it pass."""
 
 
+class AmazonUnavailable(StopRequested):
+    """Amazon kept answering "busy" (HTTP 429/5xx) for BUSY_GIVE_UP_SECONDS: the run stops the
+    way a Stop does (everything done so far is kept) and the next run carries on."""
+
+
 _PAUSE = threading.Event()
 _STOP = threading.Event()
 _ACTIVE_STATE: dict | None = None  # the state being worked on, saved when the run is stopped
@@ -1069,17 +1076,99 @@ def _retry_after(e: HTTPError) -> float | None:
         return None
 
 
+_clock = time.monotonic  # the busy governor's clock (tests drive it)
+
+
+class _Busy:
+    """When Amazon answers "busy" (HTTP 429 or 5xx) the whole run slows down, not just the one
+    request: every request waits until Amazon's cool-down is over, the waits grow while it
+    stays busy (5 s, 10 s, 20 s … up to 5 minutes, or what Amazon's Retry-After asks), requests
+    are spaced out for a while afterwards, and after BUSY_GIVE_UP_SECONDS without a single
+    answer the run stops cleanly (AmazonUnavailable)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.level = 0          # how busy: 0 = fine
+        self.until = 0.0        # no request before this (monotonic)
+        self.since = None       # first "busy" answer of this stretch (monotonic)
+        self.calm = 0           # answers in a row since the last "busy"
+        self.last = 0.0         # time of the last request (for spacing)
+        self.shown = False
+
+    def before(self) -> None:
+        while True:
+            with self.lock:
+                now = _clock()
+                gap = 0.5 * self.level  # space requests out while Amazon recovers
+                wait = max(self.until - now, self.last + gap - now if self.level else 0.0)
+                if wait <= 0:
+                    self.last = now
+                    return
+            _sleep_checked(min(wait, 5.0))
+
+    def busy(self, code: int, retry_after: float | None) -> float:
+        with self.lock:
+            now = _clock()
+            if self.since is None:
+                self.since = now
+            if now - self.since >= BUSY_GIVE_UP_SECONDS:
+                raise AmazonUnavailable()
+            self.level = min(self.level + 1, 8)
+            self.calm = 0
+            if retry_after is not None:  # Amazon said how long
+                delay = min(RETRY_MAX_DELAY, retry_after)
+            else:  # 5 s, 10 s, 20 s … spread a little so parallel uploads don't return together
+                delay = min(RETRY_MAX_DELAY, 5.0 * 2 ** (self.level - 1)) * random.uniform(0.85, 1.15)
+            self.until = max(self.until, now + delay)
+            self.shown = True
+        status_update(force=True, amazon_busy={"code": code, "wait": round(delay), "level": self.level,
+                                               "since": _now_iso()})
+        return delay
+
+    def ok(self) -> None:
+        if not self.level and not self.shown:
+            return
+        with self.lock:
+            self.since = None
+            self.calm += 1
+            if self.calm >= 25 and self.level:  # calm again: space requests less and less
+                self.level -= 1
+                self.calm = 0
+            clear, self.shown = self.shown, False
+        if clear:  # the dashboard's "Amazon is busy" notice goes; the slower pace stays a while
+            status_update(force=True, amazon_busy=None)
+
+
+BUSY = _Busy()
+
+
+def _sleep_checked(seconds: float) -> None:
+    """Sleep, but let a Stop on the dashboard through (from the main thread)."""
+    end = _clock() + seconds
+    while (left := end - _clock()) > 0:
+        if threading.current_thread() is threading.main_thread():
+            checkpoint()
+        time.sleep(min(left, 1.0))
+
+
 def _amazon_call(url: str, *, data=None, method: str | None = None,
-                 headers: dict | None = None, timeout: int = 30) -> bytes:
-    # Only requests that are safe to repeat are retried: reads, and PATCHes that
-    # add/remove a set of members. Uploads and album creation are never repeated
+                 headers: dict | None = None, timeout: int = 30, repeatable: bool | None = None) -> bytes:
+    # Only requests that are safe to repeat are retried: reads, PATCHes that add/remove a set
+    # of members, and calls that say so (moves). Uploads and album creation are never repeated
     # here (a lost reply may hide a write that already happened).
-    repeatable = method in (None, "GET") or (method == "PATCH" and isinstance(data, bytes))
+    if repeatable is None:
+        repeatable = method in (None, "GET") or (method == "PATCH" and isinstance(data, bytes))
     attempt = 0
     while True:
+        BUSY.before()
         try:
-            return _request(url, headers={**AP_HEADERS, **(headers or {})},
-                            data=data, method=method, timeout=timeout)
+            raw = _request(url, headers={**AP_HEADERS, **(headers or {})},
+                           data=data, method=method, timeout=timeout)
+            BUSY.ok()
+            return raw
         except HTTPError as e:
             body = _error_body(e)
             if e.code == 403 and NO_ACCESS_CODE in body:
@@ -1087,13 +1176,14 @@ def _amazon_call(url: str, *, data=None, method: str | None = None,
             if e.code in (401, 403) or 300 <= e.code < 400:
                 # 3xx: Amazon sends expired sessions to the sign-in page
                 raise AmazonAuthError(e.code, body) from None
-            if not (repeatable and e.code in RETRY_STATUSES and attempt < AMAZON_MAX_RETRIES):
-                raise AmazonError(e.code, body) from None
-            delay = _retry_after(e)
-            delay = min(RETRY_MAX_DELAY, delay if delay is not None else 2.0 ** attempt)
-            attempt += 1
-            log.warning(f"Amazon answered HTTP {e.code}; retry {attempt}/{AMAZON_MAX_RETRIES} in {delay:g}s")
-            time.sleep(delay)
+            if e.code in RETRY_STATUSES:
+                delay = BUSY.busy(e.code, _retry_after(e))  # the whole run waits (see _Busy)
+                if repeatable and attempt < AMAZON_MAX_RETRIES:
+                    attempt += 1
+                    log.warning(f"Amazon is busy (HTTP {e.code}); waiting {delay:.0f}s, then retry "
+                                f"{attempt}/{AMAZON_MAX_RETRIES}")
+                    continue
+            raise AmazonError(e.code, body) from None
 
 
 def ap_get(path: str, extra_params: str = "") -> dict:
@@ -1102,7 +1192,7 @@ def ap_get(path: str, extra_params: str = "") -> dict:
     return json.loads(raw) if raw.strip() else {}
 
 
-def ap_write(method: str, path: str, body: dict) -> dict:
+def ap_write(method: str, path: str, body: dict, repeatable: bool | None = None) -> dict:
     """JSON write request, shaped like the amazon-photos library sends it."""
     payload = json.dumps({**body, "resourceVersion": "V2", "ContentType": "JSON"}).encode()
     raw = _amazon_call(
@@ -1110,6 +1200,7 @@ def ap_write(method: str, path: str, body: dict) -> dict:
         data=payload,
         method=method,
         headers={"Content-Type": "application/json"},
+        repeatable=repeatable,
     )
     return json.loads(raw) if raw.strip() else {}
 
@@ -1316,7 +1407,7 @@ PURGE_BATCH_SIZE = 50  # nodes per permanent delete (what the amazon-photos libr
 
 def purge_nodes(node_ids: list[str]) -> None:
     """Delete trashed nodes for good (Amazon's "Permanently delete" in the Trash). No way back."""
-    ap_write("POST", "bulk/nodes/purge", {"recurse": "false", "nodeIds": node_ids})
+    ap_write("POST", "bulk/nodes/purge", {"recurse": "false", "nodeIds": node_ids}, repeatable=True)
 
 
 def _apply_in_batches(action, node_ids: list[str], what: str, on_batch=None,
@@ -2665,7 +2756,16 @@ class _FolderTree:
 
 def move_node(node_id: str, from_id: str, to_id: str) -> None:
     """Move a node from one Amazon folder into another (Amazon Drive's Move)."""
-    ap_write("POST", f"nodes/{quote(to_id, safe='')}/children", {"fromParent": from_id, "childId": node_id})
+    try:
+        # safe to repeat: a move that already happened only fails to find the node in from_id
+        ap_write("POST", f"nodes/{quote(to_id, safe='')}/children", {"fromParent": from_id, "childId": node_id},
+                 repeatable=True)
+    except AmazonError as e:
+        if isinstance(e, AmazonAuthError) or e.code not in (404, 409):
+            raise
+        node = get_node(node_id)  # did an earlier try get through (its reply lost to a "busy")?
+        if not (node and to_id in (node.get("parents") or [])):
+            raise
 
 
 def place_in_folders(state: dict, tree: _FolderTree) -> int:
@@ -3892,8 +3992,10 @@ def _open_content_url(url: str):
     the signed link in the Location header is fetched by a second, cookie-less request."""
     attempt = 0
     while True:
+        BUSY.before()
         try:
             resp = urlopen(Request(url, headers=dict(AP_HEADERS)), timeout=60)
+            BUSY.ok()
         except HTTPError as e:
             location = e.headers.get("Location") if e.headers else None
             if e.code in (301, 302, 303, 307, 308) and location:
@@ -3909,13 +4011,13 @@ def _open_content_url(url: str):
                 raise AmazonNoAccess(e.code, body) from None
             if e.code in (401, 403) or 300 <= e.code < 400:
                 raise AmazonAuthError(e.code, body) from None
-            if e.code in RETRY_STATUSES and attempt < AMAZON_MAX_RETRIES:
-                delay = _retry_after(e)
-                delay = min(RETRY_MAX_DELAY, delay if delay is not None else 2.0 ** attempt)
-                attempt += 1
-                log.warning(f"Amazon answered HTTP {e.code}; retry {attempt}/{AMAZON_MAX_RETRIES} in {delay:g}s")
-                time.sleep(delay)
-                continue
+            if e.code in RETRY_STATUSES:
+                delay = BUSY.busy(e.code, _retry_after(e))
+                if attempt < AMAZON_MAX_RETRIES:
+                    attempt += 1
+                    log.warning(f"Amazon is busy (HTTP {e.code}); waiting {delay:.0f}s, then retry "
+                                f"{attempt}/{AMAZON_MAX_RETRIES}")
+                    continue
             raise AmazonError(e.code, body) from None
         return resp  # 200: the content itself
 
@@ -5933,6 +6035,7 @@ def main(argv: list[str] | tuple = ()) -> int:
     _setup_logging()
     REPORT.reset()
     set_steps(None)  # a new run starts without the previous run's steps
+    BUSY.reset()
     _ALBUM_CHECKED.clear()
     log.addHandler(REPORT)
     previous_signals = install_control_signals()
@@ -5942,6 +6045,17 @@ def main(argv: list[str] | tuple = ()) -> int:
     code = EXIT_ERROR
     try:
         code = run()
+    except AmazonUnavailable:
+        if _ACTIVE_STATE is not None and not DRY_RUN:
+            try:
+                save_state(_ACTIVE_STATE)
+            except Exception as e:  # noqa: BLE001
+                log.error(f"Could not save the state: {e}")
+        log.error(f"Amazon kept answering \"busy\" for {BUSY_GIVE_UP_SECONDS // 60} minutes, so this run stopped. "
+                  "Everything done so far is kept; the next run carries on. If it keeps happening, Amazon may be "
+                  "having trouble (or limiting this account for a while): try again later.")
+        REPORT.add("errors", "Amazon was unavailable", f"stopped after {BUSY_GIVE_UP_SECONDS // 60} minutes of busy answers")
+        code = EXIT_ERROR
     except StopRequested:
         if _ACTIVE_STATE is not None and not DRY_RUN:
             try:

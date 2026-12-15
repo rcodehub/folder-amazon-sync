@@ -494,9 +494,16 @@ function renderLive(run, serverTime) {
   // heartbeat: the run writes its status every few seconds while it works
   const live = $("progress-live");
   const liveText = $("progress-live-text");
+  const busy = run.amazon_busy;
+  const busyLeft = busy ? (Date.parse(busy.since) + busy.wait * 1000 - serverNow) / 1000 : null;
   if (run.paused) {
     live.dataset.state = "paused";
     liveText.textContent = "Paused";
+  } else if (busy) {
+    live.dataset.state = "waiting";
+    liveText.textContent = busyLeft > 1
+      ? `Amazon is busy (HTTP ${busy.code}) · trying again in ${fmtDuration(busyLeft)}`
+      : `Amazon is busy (HTTP ${busy.code}) · trying again…`;
   } else if (age == null) {
     live.dataset.state = "live";
     liveText.textContent = "Starting…";

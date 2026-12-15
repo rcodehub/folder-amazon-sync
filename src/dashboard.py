@@ -340,7 +340,9 @@ SETTINGS_SCHEMA = (
        "Optional. New videos wait once Amazon reports this much video storage in use.",
        min=0.1, max=1000000, step=1, optional=True),
     _s("AMAZON_MAX_RETRIES", "speed", "Retries when Amazon is busy", "int", "3",
-       "0 to 10. Uploads themselves are never repeated.", min=0, max=10),
+       "0 to 10, per request. When Amazon answers \"busy\" (HTTP 429 or 5xx) the whole run waits, longer "
+       "each time (up to 5 minutes), and stops after 20 minutes of only busy answers; the next run carries on. "
+       "Uploads themselves are never repeated.", min=0, max=10),
     # Amazon
     _s("AP_TLD", "amazon", "Amazon site", "choice", "com",
        "The Amazon site your account belongs to. To change it, sign out of Amazon first, then sign in again.",
@@ -2232,11 +2234,15 @@ class Dashboard:
             # forced by the Dry run button, or the Dry run setting: the sync says which once started
             reported = file_status.get("dry_run") if file_pid == current["pid"] else None
             current_dry = bool(current["dry_run"]) or (bool(reported) if reported is not None else dry_setting)
-        progress_at = None
+        progress_at = amazon_busy = None
         if running and file_pid == current["pid"] and file_status.get("state") == "running":
             progress = file_status.get("progress")
             phase = file_status.get("phase")
             progress_at = file_status.get("updated_at") if isinstance(file_status.get("updated_at"), str) else None
+            busy = file_status.get("amazon_busy")
+            if isinstance(busy, dict) and all(isinstance(busy.get(k), int) for k in ("code", "wait")) \
+                    and isinstance(busy.get("since"), str):
+                amazon_busy = {"code": busy["code"], "wait": busy["wait"], "since": busy["since"][:40]}
 
         last_run = None
         if last is not None:
@@ -2275,6 +2281,7 @@ class Dashboard:
                 "phase": phase, "progress": _clean_progress(progress),
                 "progress_at": progress_at,  # when the sync last reported (it does so at least every few s)
                 "activity": run_activity(log_tail),
+                "amazon_busy": amazon_busy,  # Amazon answered "busy": the run waits {code, wait (s), since}
                 # asked for on the dashboard / reached by the sync at a safe point
                 "pause_requested": bool(current.get("paused")),
                 "paused": bool(current.get("paused")) and bool(file_status.get("paused")),

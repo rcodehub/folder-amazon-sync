@@ -201,7 +201,8 @@ the dashboard shows the `Error:` line from the sync's output instead.
   "server_time": "…", "running": false, "stopping": false,
   "current_run": null,       // {"started_at", "trigger", "dry_run", "download_only", "phase", "progress",
                              //  "progress_at" (when the sync last wrote its status),
-                             //  "activity" ([{"time", "level", "text"}]: this run's newest 5 log lines)}
+                             //  "activity" ([{"time", "level", "text"}]: this run's newest 5 log lines),
+                             //  "amazon_busy" (null, or {"code", "wait" (s), "since"} while Amazon answers busy)}
                              // progress may carry "current" (item being worked on) and, for runs with
                              // stages (Delete everything, Albums from Amazon folders), "steps" + "step" (1-based)
   "last_run": {"started_at", "finished_at", "duration_seconds", "exit_code", "result",

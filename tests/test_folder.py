@@ -1,6 +1,8 @@
 """Folder-Amazon-Sync: scanning, uploads, changes, moves, deletions, albums, limits."""
 
 import json
+from unittest.mock import patch
+import re
 import os
 import sys
 import time
@@ -543,7 +545,29 @@ class TestLimits(FolderTestCase):
         self.put("a.jpg")
         self.backend.fail_next = [(lambda m, u: m == "GET" and "isRoot" in u, 503, {"Retry-After": "3"})]
         self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
-        self.assertEqual(self.sleeps, [3.0])
+        self.assertGreaterEqual(sum(self.sleeps), 3.0)  # Amazon's Retry-After, then requests spaced out
+        self.assertIn("Amazon is busy (HTTP 503); waiting 3s, then retry 1/3", self.output)
+
+    def test_busy_amazon_slows_the_whole_run_and_waits_longer_each_time(self):
+        for i in range(6):
+            self.put(f"p{i}.jpg", f"photo {i}".encode())
+        busy = lambda m, u: m == "GET"  # noqa: E731
+        self.backend.fail_next = [(busy, 503, {}), (busy, 503, {}), (busy, 503, {})]
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)
+        waits = [float(w) for w in re.findall(r"waiting (\d+)s, then retry", self.output)]
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(waits[0] < waits[1] < waits[2], waits)  # about 5, 10, 20 s
+        self.assertEqual(len(self.state()["synced"]), 6)
+
+    def test_amazon_busy_for_too_long_stops_the_run_cleanly(self):
+        self.put("a.jpg")
+        self.put("b.jpg", b"other")
+        self.backend.fail_next = [(lambda m, u: "isRoot" not in u, 503, {})] * 200  # every answer "busy"
+        with patch.object(folder_sync, "BUSY_GIVE_UP_SECONDS", 120):
+            code = self.run_sync()
+        self.assertEqual(code, folder_sync.EXIT_ERROR, self.output)
+        self.assertIn("kept answering \"busy\" for 2 minutes, so this run stopped", self.output)
+        self.assertNotIn("Done.", self.output)  # it stopped instead of going through every photo
 
     def test_auth_error(self):
         self.put("a.jpg")

@@ -253,3 +253,13 @@ class TestNamesAndDuplicates(MirrorCase):
         nodes = set(self.state()["synced"].values())
         self.assertEqual(len(nodes), 1, self.state()["synced"])  # one photo on Amazon
         self.assertEqual(self.backend.moves, [])  # stays with its first copy, never shuffled
+
+
+class TestBusyAmazon(MirrorCase):
+    def test_a_move_answered_busy_is_retried(self):
+        self.put("Trip/a.jpg")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)  # flat
+        self.backend.fail_next = [(lambda m, u: m == "POST" and u.split("?")[0].endswith("/children"), 503, {})]
+        self.assertEqual(self.run_sync(**ON), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.where(), {"Trip/a.jpg": "Trip"})
+        self.assertIn("Amazon is busy (HTTP 503)", self.output)

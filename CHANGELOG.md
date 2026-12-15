@@ -10,6 +10,20 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.9.1] - 2026-12-15
+
+### Fixed
+- When Amazon answered "busy" (HTTP 503 and the like, for example while the first sync after
+  1.8 moved many photos into folders), each request retried after only 1, 2 and 4 seconds and
+  the run went on at full speed, so many photos failed. Now the whole run waits, longer each
+  time (5 s up to 5 minutes, or what Amazon's Retry-After asks), then goes on more slowly for
+  a while. Folder moves and emptying the trash are retried too.
+- After 20 minutes of only busy answers the run stops cleanly (everything done so far is
+  kept) instead of going through every photo with errors; the next run carries on.
+
+### Added
+- The status box says "Amazon is busy (HTTP 503) · trying again in …" while a run waits.
+
 ## [1.9.0] - 2026-12-15
 
 ### Added
