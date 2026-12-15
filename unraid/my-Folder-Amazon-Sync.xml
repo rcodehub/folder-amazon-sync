@@ -21,8 +21,11 @@
 Create the Data folder with owner 99:100, set the Photos folder, start the container, open the WebUI, set a password and click "Sign in to Amazon". New installs start with a dry run.[br][br]
 [b]Security[/b][br]
 Do NOT expose the dashboard to the internet (no port forwarding, reverse proxy or tunnel); use a VPN for remote access. It holds your Amazon sign-in and can delete photos on Amazon.[br][br]
-In active development: updates can come often. Amazon Photos has no public API; this uses the endpoints of Amazon's own apps and may stop working if Amazon changes them. Keep another backup.</Overview>
+In active development: updates can come often. Amazon Photos has no public API; this uses the endpoints of Amazon's own apps and may stop working if Amazon changes them. Keep another backup. Start with an empty Amazon Photos library if you can: matching an existing library has had little testing and can move photos into new folders and albums.</Overview>
   <Changes>
+### 1.9.0 (2026-12-15)
+- New: click the version number in the dashboard to see what is new in each version.
+- Note: start with an empty Amazon Photos library if you can (matching an existing library has had little testing).
 ### 1.8.2 (2026-12-15)
 - Fix: sub-folder albums failed (Amazon refuses "/" in names); they are now named "Folder › Sub-folder".
 - Fix: photos with identical copies in several folders no longer fail to move on every sync.

@@ -6,6 +6,7 @@ import { initConflicts } from "/static/conflicts.js";
 import { initBackup } from "/static/backup.js";
 import { initSummary } from "/static/summary.js";
 import { initWipe } from "/static/wipe.js";
+import { initChangelog } from "/static/changelog.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -385,6 +386,7 @@ function showFact(dd, show) {  // a <dt>/<dd> pair of a facts list
   if (dd.previousElementSibling) dd.previousElementSibling.hidden = !show;
 }
 initWipe({ postJSON, notify, refresh: () => refresh() });
+initChangelog();
 
 function runKind(run) {
   return run.wipe ? "Delete everything on Amazon" : run.empty_trash ? "Empty the Amazon trash"

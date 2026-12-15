@@ -10,6 +10,17 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.9.0] - 2026-12-15
+
+### Added
+- **What's new:** click the version number next to the name for the version history, newest
+  first, with the installed version marked. It comes from the changelog in the image, so it
+  works without internet access.
+
+### Docs
+- New note: start with an empty Amazon Photos library if you can. Matching an existing library
+  has had little real-world testing; the guide says what it changes and how to try it safely.
+
 ## [1.8.2] - 2026-12-15
 
 ### Fixed

@@ -1395,6 +1395,66 @@ def read_version():
     return "unknown"
 
 
+_CHANGELOG_CACHE: dict = {}
+_CHANGELOG_HEAD = re.compile(r"^## \[(\d+\.\d+\.\d+)\](?: - (\d{4}-\d\d-\d\d))?\s*$")
+
+
+def parse_changelog(text):
+    """CHANGELOG.md -> [{"version", "date", "groups": [{"title", "items": [text]}]}], newest
+    first. Bullets that continue over several lines are joined; markdown stays (the page
+    renders bold, code and links itself)."""
+    versions, group, item, para = [], None, None, False
+    for line in text.splitlines():
+        head = _CHANGELOG_HEAD.match(line)
+        if head:
+            versions.append({"version": head.group(1), "date": head.group(2) or "", "groups": []})
+            group = item = None
+            continue
+        if not versions:
+            continue
+        if line.startswith("## "):  # anything else at that level ends the versions
+            break
+        if line.startswith("### "):
+            group = {"title": line[4:].strip()[:60], "items": []}
+            versions[-1]["groups"].append(group)
+            item = None
+            continue
+        bullet = re.match(r"^[-*] (.*)$", line)
+        if bullet:
+            if group is None:
+                group = {"title": "", "items": []}
+                versions[-1]["groups"].append(group)
+            group["items"].append(bullet.group(1).strip())
+            item = len(group["items"]) - 1
+        elif line.strip() and item is not None and (line.startswith((" ", "\t")) or para):
+            group["items"][item] = f"{group['items'][item]} {line.strip()}"
+        elif not line.strip():
+            para = False  # a blank line ends a paragraph
+            continue
+        elif group is not None and not line.startswith(("|", "#")):  # a paragraph counts as one item
+            group["items"].append(line.strip())
+            item, para = len(group["items"]) - 1, True
+            continue
+        else:
+            item = None
+        para = False
+    return versions
+
+
+def read_changelog():
+    """The changelog shipped next to the code (image) or at the repo root, parsed; cached."""
+    for candidate in (APP_DIR / "CHANGELOG.md", APP_DIR.parent / "CHANGELOG.md"):
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if _CHANGELOG_CACHE.get("key") != (str(candidate), mtime):
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+            _CHANGELOG_CACHE.update(key=(str(candidate), mtime), versions=parse_changelog(text))
+        return _CHANGELOG_CACHE["versions"]
+    return []
+
+
 def _version_tuple(text):
     m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(text or "").strip())
     return tuple(int(g) for g in m.groups()) if m else None
@@ -2654,6 +2714,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/backup":
             return self._backup()
+        if path == "/api/changelog":
+            if self._require_auth() is None:
+                return
+            return self._json(HTTPStatus.OK, {"current": self.app.version.current, "versions": read_changelog()})
         if path in ("/api/report", "/api/report.csv"):
             if self._require_auth() is None:
                 return

@@ -8,6 +8,9 @@ Folder-Amazon-Sync backs up a photo folder or share to [Amazon Photos](https://w
 > [!CAUTION]
 > **Never expose the dashboard to the internet.** It is made for your home network: it can change settings, delete photos on Amazon and holds your Amazon sign-in. Don't forward its port on your router or publish it through a reverse proxy, tunnel or similar. For access from outside, use a VPN (for example WireGuard or Tailscale) into your network. Set a dashboard password even on your LAN.
 
+> [!IMPORTANT]
+> **Start with an empty Amazon Photos library if you can.** Matching an existing library (photos, folders and albums already on Amazon) has had little real-world testing, and it can move photos into new folders and add them to albums of yours. See [Starting with an existing Amazon library](docs/guide.md#starting-with-an-existing-amazon-library).
+
 **Coming soon to Unraid Community Applications.** Folder-Amazon-Sync is in active development, so updates can come often. Each one is listed in [CHANGELOG.md](CHANGELOG.md) and shown in the dashboard and in Unraid.
 
 ## Features

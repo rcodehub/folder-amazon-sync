@@ -778,3 +778,50 @@ class TestLiveStatus(unittest.TestCase):
         self.assertEqual(len(out), 5)
         self.assertEqual(out[-1], {"time": "10:00:09", "level": "warning", "text": "careful"})
         self.assertNotIn("old run line", [x["text"] for x in dashboard.run_activity(lines, limit=50)])
+
+
+class TestChangelog(unittest.TestCase):
+    def test_parse(self):
+        text = """# Changelog
+
+Intro text.
+
+## [1.2.0] - 2026-12-15
+
+### Added
+- **Bold** feature with `code`,
+  continued on the next line.
+- Second.
+
+### Fixed
+- A fix.
+
+## [1.1.0] - 2026-12-01
+- No group.
+
+## Links
+- not a version
+"""
+        self.assertEqual(dashboard.parse_changelog(text), [
+            {"version": "1.2.0", "date": "2026-12-15", "groups": [
+                {"title": "Added", "items": ["**Bold** feature with `code`, continued on the next line.", "Second."]},
+                {"title": "Fixed", "items": ["A fix."]}]},
+            {"version": "1.1.0", "date": "2026-12-01", "groups": [{"title": "", "items": ["No group."]}]}])
+
+    def test_the_real_changelog_parses_and_ships_in_the_image(self):
+        root = Path(__file__).resolve().parent.parent
+        versions = dashboard.parse_changelog((root / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertEqual(versions[0]["version"], (root / "VERSION").read_text().strip())
+        self.assertTrue(all(v["groups"] and all(g["items"] for g in v["groups"]) for v in versions), versions[:3])
+        self.assertIn("CHANGELOG.md", (root / "Dockerfile").read_text())
+
+
+class TestChangelogApi(DashboardCase):
+    def test_needs_login_and_lists_versions(self):
+        code, _, _ = self.request("GET", "/api/changelog")
+        self.assertIn(code, (302, 401))
+        code, _, body = self.request("GET", "/api/changelog", self.login())
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(data["current"], dashboard.read_version())
+        self.assertEqual(data["versions"][0]["version"], data["current"])

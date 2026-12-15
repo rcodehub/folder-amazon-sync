@@ -14,7 +14,7 @@ RUN apk upgrade --no-cache \
     && chmod 700 /data
 
 WORKDIR /app
-COPY VERSION src/folder_sync.py src/dashboard.py entrypoint.sh ./
+COPY VERSION CHANGELOG.md src/folder_sync.py src/dashboard.py entrypoint.sh ./
 # static/ holds the dashboard page and the vendored @ui-sdk/web browser bundle (Apache-2.0)
 COPY src/static ./static
 RUN chmod 0755 entrypoint.sh && chmod 0644 VERSION folder_sync.py dashboard.py \

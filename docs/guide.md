@@ -2,6 +2,21 @@
 
 The details behind the [README](../README.md). The dashboard's API, status fields and security model are in [dashboard.md](dashboard.md).
 
+## Starting with an existing Amazon library
+
+Folder-Amazon-Sync is tested most with an **empty Amazon Photos library**, and that is the recommended start. Matching a library that already holds photos, folders and albums has had little real-world testing, so there can be surprises. Nothing in your folder is deleted without your choice and nothing on Amazon is deleted in backup mode unless you choose it, so the risk is mostly a mess to tidy up rather than lost photos. But that mess can take a long time to undo:
+
+- Photos already on Amazon are matched by content and not uploaded again. With **Keep my folders on Amazon** on, a matched photo at the top of Amazon Drive is **moved** into the folder that matches yours. Photos in folders of your own are left where they are.
+- With **Make Amazon albums from my folders** on, an album of yours with the same name as a folder is used, and photos are added to it.
+- **Two-way sync** downloads every photo that is only on Amazon into your folder, sorted by album. On a large library that can be a lot of files and disk space.
+
+To start fresh: download anything you want to keep, then use **Delete everything on Amazon** with **Then empty the Amazon trash** (Settings). If you connect an existing library anyway:
+
+1. Back it up first, or make sure you could rebuild it.
+2. Start in **backup** mode, not two-way sync.
+3. Turn **Keep my folders on Amazon** and **Make Amazon albums from my folders** off if Amazon's folders and albums must stay as they are.
+4. Run a **Dry run** and read the Run summary (especially **To move into their Amazon folder** and the album lines) before the first real sync.
+
 ## What a sync does
 
 - Uploads new files and files whose content changed. Files still being copied in (changed within **Wait for new files**, `MIN_FILE_AGE_SECONDS`, default 120) wait for the next run.
@@ -111,7 +126,7 @@ When deletions are held back, the run still uploads, ends with exit code 2, and 
 ## Dashboard
 
 - **Schedule:** nothing runs when the container starts (an update or a restart of Unraid starts nothing); the first sync is one **Sync every (hours)** later, or when you start one.
-- **Run now:** **Sync now** and **Dry run** (changes nothing) up top; under **More actions**, **Download from Amazon** (once), **Re-upload missing**, **Verify contents** and **Albums from Amazon folders**, each with one line on what it does. The **Last run** counters show only until a Run summary exists, and the **Amazon storage** card appears once Amazon reports usage. While a run works, the status box shows its steps (for runs that have them), a bar, the photo, folder or album being worked on, how long it has run, its speed and the time left, a **Live** dot that turns into "Waiting for Amazon" when Amazon is slow to answer, and the run's latest log lines. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
+- **Run now:** **Sync now** and **Dry run** (changes nothing) up top; under **More actions**, **Download from Amazon** (once), **Re-upload missing**, **Verify contents** and **Albums from Amazon folders**, each with one line on what it does. The **Last run** counters show only until a Run summary exists, and the **Amazon storage** card appears once Amazon reports usage. Click the version number next to the name to see **What's new**: the version history that came with your release (newest six first, the rest one click away). While a run works, the status box shows its steps (for runs that have them), a bar, the photo, folder or album being worked on, how long it has run, its speed and the time left, a **Live** dot that turns into "Waiting for Amazon" when Amazon is slow to answer, and the run's latest log lines. **Pause** waits after the current step, **Resume** carries on, **Stop** ends the run at the next safe point and keeps everything done so far (forcibly after 5 minutes).
 - **Progress:** folders and files scanned, the Amazon library read, albums, uploads and downloads.
 - **Run summary:** after every run, what it did (or, in a dry run, would do): a sentence, the folder scan, and an expandable list per kind of change with every photo (uploads, moves, downloads, deletions on Amazon, album changes, new conflicts, skipped, held back, errors, warnings). **Download full list (CSV)** has them all.
 - **Recent errors** (with **Clear list**) and **Log** (last 300 lines with a divider per run; **Clear log**).

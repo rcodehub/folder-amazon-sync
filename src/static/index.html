@@ -20,7 +20,21 @@
     <div class="brand-row">
       <span class="logo" aria-hidden="true"></span>
       <h1>Folder-Amazon-Sync</h1>
-      <span class="version" id="app-version"></span>
+      <ui-dialog id="changelog-dialog">
+        <ui-dialog-trigger>
+          <button type="button" class="version-button" id="app-version" title="What's new: version history"></button>
+        </ui-dialog-trigger>
+        <ui-dialog-backdrop hidden></ui-dialog-backdrop>
+        <ui-dialog-content hidden class="changelog-dialog">
+          <ui-dialog-title>What's new</ui-dialog-title>
+          <ui-dialog-description id="changelog-intro">Version history of Folder-Amazon-Sync.</ui-dialog-description>
+          <div class="changelog-list" id="changelog-list" tabindex="0" aria-label="Versions"><p class="muted">Loading…</p></div>
+          <div class="dialog-buttons">
+            <a class="text-link small" href="https://github.com/rcodehub/folder-amazon-sync/releases" target="_blank" rel="noopener noreferrer">All releases on GitHub ↗</a>
+            <ui-dialog-close><button type="button">Close</button></ui-dialog-close>
+          </div>
+        </ui-dialog-content>
+      </ui-dialog>
       <span class="mode-badge" id="mode-badge" hidden></span>
       <span class="mode-badge dry-badge" id="dry-badge" hidden title="Nothing is uploaded, downloaded, moved or deleted">Dry run</span>
     </div>
