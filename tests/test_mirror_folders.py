@@ -134,3 +134,102 @@ class TestMoveExistingUploads(MirrorCase):
         self.assertEqual(self.state()["synced"]["2024/a.jpg"], node)  # adopted, not uploaded again
         self.assertEqual(self.folder_path(node), "P:")  # and left where it is
         self.assertEqual(self.backend.moves, [])
+
+
+class TestFolderAlbumsAfterWipe(MirrorCase):
+    """The user's case: Delete everything (albums go to the trash), then a fresh sync with
+    One album per folder. Same-named albums in the trash must never be used."""
+
+    ALBUMS = {"FOLDER_ALBUMS": "full", **ON}
+
+    def album_of(self, rel):
+        node = self.state()["synced"][rel]
+        return [a for a, kids in self.backend.album_children.items() if node in kids]
+
+    def check(self, stale):
+        old = self.backend.add_album("(CONCERT) 2016 - Pitbull")
+        self.backend.nodes[old]["status"] = "TRASH"
+        self.backend.stale_album_search = stale
+        self.put("(CONCERT) 2016 - Pitbull/IMG_3853.JPG")
+        self.put("2024/Beach/a.jpg")
+        self.assertEqual(self.run_sync(**self.ALBUMS), folder_sync.EXIT_OK, self.output)
+        for rel, name in (("(CONCERT) 2016 - Pitbull/IMG_3853.JPG", "(CONCERT) 2016 - Pitbull"),
+                          ("2024/Beach/a.jpg", "2024 / Beach")):
+            albums = self.album_of(rel)
+            self.assertEqual(len(albums), 1, (rel, albums, self.output))
+            self.assertNotEqual(albums[0], old)
+            self.assertEqual(self.backend.nodes[albums[0]]["status"], "AVAILABLE")
+            self.assertEqual(self.backend.nodes[albums[0]]["name"], name)
+
+    def test_trashed_album_listed_with_its_status(self):
+        self.check(None)
+
+    def test_trashed_album_still_listed_as_available(self):
+        self.check("AVAILABLE")
+
+    def test_trashed_album_listed_without_a_status(self):
+        self.check("-")
+
+
+class TestUsersUpgradePath(MirrorCase):
+    """Flat uploads from an older version, old albums in the trash (Delete everything), then
+    1.8 with One album per folder: one sync puts everything right, the next changes nothing."""
+
+    def run_case(self, **mode):
+        b = self.backend
+        self.put("(CONCERT) 2016 - Pitbull/IMG_3853.JPG")
+        self.put("(CONCERT) 2016 - Pitbull/IMG_3854.JPG")
+        self.put("(BIRTHDAY) 2023 - Manny's 18th/a.jpg")
+        self.put("2024/Beach/b.jpg")
+        self.put("loose.jpg")
+        self.assertEqual(self.run_sync(**mode), folder_sync.EXIT_OK, self.output)  # old: flat, no albums
+        for name in ("(CONCERT) 2016 - Pitbull", "(BIRTHDAY) 2023 - Manny's 18th"):
+            b.nodes[b.add_album(name)]["status"] = "TRASH"
+        b.stale_album_search = "AVAILABLE"
+        env = {"FOLDER_ALBUMS": "full", "MIRROR_FOLDERS": "true", **mode}
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        synced = self.state()["synced"]
+        self.assertEqual(self.where(), {
+            "(CONCERT) 2016 - Pitbull/IMG_3853.JPG": "(CONCERT) 2016 - Pitbull",
+            "(CONCERT) 2016 - Pitbull/IMG_3854.JPG": "(CONCERT) 2016 - Pitbull",
+            "(BIRTHDAY) 2023 - Manny's 18th/a.jpg": "(BIRTHDAY) 2023 - Manny's 18th",
+            "2024/Beach/b.jpg": "2024/Beach", "loose.jpg": ""})
+        live = {n["name"]: b.album_children[n["id"]] for n in b.nodes.values()
+                if n["kind"] == "VISUAL_COLLECTION" and n["status"] == "AVAILABLE"}
+        self.assertEqual(live, {
+            "(CONCERT) 2016 - Pitbull": {synced["(CONCERT) 2016 - Pitbull/IMG_3853.JPG"],
+                                         synced["(CONCERT) 2016 - Pitbull/IMG_3854.JPG"]},
+            "(BIRTHDAY) 2023 - Manny's 18th": {synced["(BIRTHDAY) 2023 - Manny's 18th/a.jpg"]},
+            "2024 / Beach": {synced["2024/Beach/b.jpg"]}})
+        report = self.report()
+        self.assertEqual(len({i[0] for i in report["albums"]["items"]}), 3)
+        self.assertEqual(len(report["placed"]["items"]), 4)
+        # the next sync has nothing to do on Amazon
+        b.calls.clear()
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(b.amazon_writes(), [])
+
+    def test_backup_mode(self):
+        self.run_case()
+
+    def test_two_way_mode(self):
+        self.run_case(TWO_WAY_SYNC="true")
+
+
+class TestRepairsAFailedRun(MirrorCase):
+    def test_albums_recorded_as_trashed_ones_are_made_again(self):
+        """What 1.8.0 saved when it used a trashed album: the next sync makes a new one."""
+        b = self.backend
+        self.put("Trip/a.jpg")
+        env = {"FOLDER_ALBUMS": "full", **ON}
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        state = self.state()
+        album = state["mirror_albums"]["Trip"]["node_id"]
+        b.nodes[album]["status"] = "TRASH"  # as if the photos had gone into a trashed album
+        state["mirror_albums"]["Trip"]["owned"] = False
+        (self.state_dir / "state.json").write_text(json.dumps(state))
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        new = self.state()["mirror_albums"]["Trip"]["node_id"]
+        self.assertNotEqual(new, album)
+        self.assertEqual(b.nodes[new]["status"], "AVAILABLE")
+        self.assertEqual(b.album_children[new], {self.state()["synced"]["Trip/a.jpg"]})

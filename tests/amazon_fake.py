@@ -92,6 +92,7 @@ class AmazonBackend:
         self.trash_bodies = []
         self.purge_bodies = []
         self.moves = []
+        self.stale_album_search = None  # "AVAILABLE" or "-" (no status field): see query()
         self.calls = []  # (method, url, body)
         self.fail_next = []  # (predicate(method, url), status, headers[, body])
         self.no_access = set()  # node ids another Amazon app owns: 403 APP_ID_DOES_NOT_HAVE_ACCESS
@@ -409,8 +410,14 @@ class AmazonBackend:
         if ("createdDate:" in filters or "contentType:" in filters or filters.endswith("status:AVAILABLE")
                 or filters.endswith("status:(AVAILABLE*)")):
             return self.generic_query(filters)
-        if filters == "kind:VISUAL_COLLECTION":
-            return [n for n in self.nodes.values() if n["kind"] == "VISUAL_COLLECTION"]
+        if filters.startswith("kind:VISUAL_COLLECTION"):
+            found = [n for n in self.nodes.values() if n["kind"] == "VISUAL_COLLECTION"]
+            if self.stale_album_search:  # Amazon's search lags behind a trash: still "AVAILABLE", or no status
+                found = [{**n, "status": self.stale_album_search} if self.stale_album_search != "-" else
+                         {k: v for k, v in n.items() if k != "status"} for n in found]
+            if "status:(AVAILABLE*)" in filters:
+                found = [n for n in found if n.get("status", "AVAILABLE") == "AVAILABLE"]
+            return found
         if filters == "kind:FOLDER":
             return [n for n in self.nodes.values() if n["kind"] == "FOLDER"]
         m = re.fullmatch(r"kind:FILE AND contentProperties\.md5:(\w+)", filters)

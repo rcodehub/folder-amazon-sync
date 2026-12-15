@@ -2939,12 +2939,34 @@ def _albums_by_name() -> dict:
     global _USER_ALBUMS
     if _USER_ALBUMS is None:
         by_name: dict[str, list] = {}
-        nodes = [n for n in list_nodes("kind:VISUAL_COLLECTION")
+        nodes = [n for n in list_nodes("kind:VISUAL_COLLECTION AND status:(AVAILABLE*)")
                  if n.get("status", "AVAILABLE") == "AVAILABLE" and n.get("id") and n.get("name")]
         for n in sorted(nodes, key=lambda n: n.get("createdDate", "")):
             by_name.setdefault(n["name"], []).append(n["id"])
         _USER_ALBUMS = by_name
     return _USER_ALBUMS
+
+
+_ALBUM_CHECKED: dict = {}  # album id -> really available (read once per run)
+
+
+def _live_albums(name: str, skip=()) -> list[str]:
+    """The albums named `name` that really are available, oldest first. Amazon's search lags
+    behind (an album moved to the trash a moment ago can still be listed as available, or
+    listed without a status), so each one is read on its own before it is used: photos added
+    to an album in the trash would never be seen."""
+    live = []
+    for album_id in _albums_by_name().get(name, []):
+        if album_id in skip:
+            continue
+        if album_id not in _ALBUM_CHECKED:
+            node = get_node(album_id)
+            _ALBUM_CHECKED[album_id] = _available(node, "VISUAL_COLLECTION") and node.get("name") == name
+            if not _ALBUM_CHECKED[album_id]:
+                log.info(f"Album '{name}' ({album_id}) is in the trash or gone - not used")
+        if _ALBUM_CHECKED[album_id]:
+            live.append(album_id)
+    return live
 
 
 def _mirror_album_name(key: str, _unused: str = "") -> str:
@@ -3038,7 +3060,7 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
             # Amazon): photos are added to it, but it is never renamed, emptied or deleted
             used = {e.get("node_id") for e in mirrors.values()}
             try:
-                same = [a for a in _albums_by_name().get(name, []) if a not in used]
+                same = _live_albums(name, skip=used)
             except AmazonAuthError:
                 raise
             except Exception as e:  # noqa: BLE001 - then a new album is made, as before
@@ -3118,6 +3140,9 @@ def sync_mirror_albums(state: dict, target_albums: list[tuple[str, str]], src: _
             REPORT.add("albums", name, f"+{len(to_add)} photos, −{len(to_remove)} photos")
         entry["members"] = sorted(members)
         save_state(state)
+    if target_albums:
+        log.info(f"Folder albums: {len(target_albums)} folder(s) checked"
+                 + (f", {errors} error(s)" if errors else ", all up to date"))
     return errors, blocked
 
 
@@ -5392,7 +5417,6 @@ def run_amazon_folder_albums(state: dict) -> int:
             continue
         by_name.setdefault(name, set()).update(photos)  # folders with the same name share one album
     log.info(f"{len(by_name)} folder(s) with photos on Amazon")
-    albums = _albums_by_name()
     errors = made = filled = 0
     total = len(by_name)
     step(2, kind="albums", what="make", done=0, total=total)
@@ -5400,7 +5424,7 @@ def run_amazon_folder_albums(state: dict) -> int:
         checkpoint()
         status_update(phase="albums", progress={"kind": "albums", "what": "make", "done": i - 1, "total": total,
                                                 "current": name})
-        existing = (albums.get(name) or [None])[0]
+        existing = (_live_albums(name) or [None])[0]
         try:
             if existing:
                 have = {m["id"] for m in album_members(existing) if m.get("id")}
@@ -5423,7 +5447,8 @@ def run_amazon_folder_albums(state: dict) -> int:
                     log.info(f"  [dry-run] Would make album '{name}' with {len(photos)} photo(s)")
                     continue
                 album_id = create_album(name)
-                albums.setdefault(name, []).append(album_id)
+                _albums_by_name().setdefault(name, []).append(album_id)
+                _ALBUM_CHECKED[album_id] = True
                 done, _gone, failed = _apply_in_batches(
                     lambda ids: album_children(album_id, "add", ids), sorted(photos), f"Add to album '{name}'")
                 errors += len(failed)
@@ -5898,6 +5923,7 @@ def main(argv: list[str] | tuple = ()) -> int:
     _setup_logging()
     REPORT.reset()
     set_steps(None)  # a new run starts without the previous run's steps
+    _ALBUM_CHECKED.clear()
     log.addHandler(REPORT)
     previous_signals = install_control_signals()
     _STATUS.clear()

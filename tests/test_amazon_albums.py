@@ -39,6 +39,19 @@ class AlbumsCase(FolderTestCase):
 
 
 class TestAmazonFolderAlbums(AlbumsCase):
+    def test_a_same_named_album_in_the_trash_is_not_used(self):
+        old = self.backend.add_album("Trip")
+        self.backend.nodes[old]["status"] = "TRASH"
+        self.backend.stale_album_search = "AVAILABLE"  # search still lists it as available
+        trip2 = self.backend.add_folder("Trip", parent=self.bday)  # same name: shares the album
+        p5 = self.backend.add_remote("d.jpg", PHOTO + b"5", parent=trip2)
+        self.assertEqual(self.run_albums(), folder_sync.EXIT_OK, self.output)
+        live = [n["id"] for n in self.backend.nodes.values()
+                if n["kind"] == "VISUAL_COLLECTION" and n["name"] == "Trip" and n["status"] == "AVAILABLE"]
+        self.assertEqual(len(live), 1)
+        self.assertEqual(self.backend.album_children[live[0]], {self.p3, p5})
+        self.assertEqual(self.backend.album_children[old], set())
+
     def test_preview_changes_nothing(self):
         self.assertEqual(self.run_albums(FORCE_DRY_RUN="true"), folder_sync.EXIT_OK, self.output)
         self.assertEqual(self.backend.exchanges, 1)  # the preview signs in too

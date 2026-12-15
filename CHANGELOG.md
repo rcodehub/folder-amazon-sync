@@ -10,6 +10,16 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.8.1] - 2026-12-14
+
+### Fixed
+- Albums from your folders (and **Albums from Amazon folders**) could put photos into an album
+  of the same name that was in the Amazon trash, for example after **Delete everything on
+  Amazon**: Amazon's search can still list a trashed album as available for a while. Every
+  album is now read on its own before it is used, and only available ones are; a new album is
+  made otherwise. The next sync moves photos out of such albums into new ones on its own.
+- Each sync logs how many folder albums it checked.
+
 ## [1.8.0] - 2026-12-14
 
 ### Added
