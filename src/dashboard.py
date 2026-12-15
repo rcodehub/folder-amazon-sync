@@ -285,7 +285,7 @@ SETTINGS_SCHEMA = (
            "sub-folders go into the same album. Example: 2024/Beach/a.jpg and 2024/Ski/b.jpg both go into "
            "album \"2024\".",
            "One album for every folder that holds photos, named after its whole path. Example: "
-           "2024/Beach/a.jpg goes into album \"2024 / Beach\", 2024/Ski/b.jpg into \"2024 / Ski\", "
+           "2024/Beach/a.jpg goes into album \"2024 › Beach\", 2024/Ski/b.jpg into \"2024 › Ski\", "
            "Family/c.jpg into \"Family\"."]),
     _s("FOLDER_ALBUM_PREFIX", "sync", "Album name prefix", "text", "",
        "Optional text in front of the name of every album made from your folders, e.g. \"NAS: \" makes "

@@ -10,6 +10,15 @@ Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-on
 history goes back to the original
 [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.8.2] - 2026-12-15
+
+### Fixed
+- Albums for sub-folders failed with "HTTP 400 … is an invalid node name": Amazon refuses "/" in
+  names. Sub-folder albums are now named like `2016 - Hawaii › Maui` (was `2016 - Hawaii / Maui`).
+- A photo with identical copies in several folders is one photo on Amazon. Each copy tried to
+  move it into its own folder, so every sync logged a failed move (HTTP 404). It now stays in
+  the folder of one of its copies; its albums still include it for every folder.
+
 ## [1.8.1] - 2026-12-14
 
 ### Fixed

@@ -92,7 +92,8 @@ class AmazonBackend:
         self.trash_bodies = []
         self.purge_bodies = []
         self.moves = []
-        self.stale_album_search = None  # "AVAILABLE" or "-" (no status field): see query()
+        self.stale_album_search = None
+        self.reject_slash_names = False  # Amazon refuses "/" in names (HTTP 400 invalid node name)  # "AVAILABLE" or "-" (no status field): see query()
         self.calls = []  # (method, url, body)
         self.fail_next = []  # (predicate(method, url), status, headers[, body])
         self.no_access = set()  # node ids another Amazon app owns: 403 APP_ID_DOES_NOT_HAVE_ACCESS
@@ -331,6 +332,9 @@ class AmazonBackend:
             node["parents"] = [target if p == body["fromParent"] else p for p in node["parents"]]
             self.moves.append((child, body["fromParent"], target))
             return FakeResponse(node)
+        if method in ("POST", "PATCH") and self.reject_slash_names and "/" in str((body or {}).get("name", "")):
+            msg = json.dumps({"message": f"{body['name']} is an invalid node name."}).encode()
+            raise HTTPError(url, 400, "bad", {}, io.BytesIO(msg))
         if method == "POST" and path == "nodes":
             if body["kind"] == "FOLDER":
                 node = {"id": f"folder{len(self.nodes)}", "name": body["name"], "kind": "FOLDER",

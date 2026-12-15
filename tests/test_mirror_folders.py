@@ -154,7 +154,7 @@ class TestFolderAlbumsAfterWipe(MirrorCase):
         self.put("2024/Beach/a.jpg")
         self.assertEqual(self.run_sync(**self.ALBUMS), folder_sync.EXIT_OK, self.output)
         for rel, name in (("(CONCERT) 2016 - Pitbull/IMG_3853.JPG", "(CONCERT) 2016 - Pitbull"),
-                          ("2024/Beach/a.jpg", "2024 / Beach")):
+                          ("2024/Beach/a.jpg", "2024 › Beach")):
             albums = self.album_of(rel)
             self.assertEqual(len(albums), 1, (rel, albums, self.output))
             self.assertNotEqual(albums[0], old)
@@ -200,7 +200,7 @@ class TestUsersUpgradePath(MirrorCase):
             "(CONCERT) 2016 - Pitbull": {synced["(CONCERT) 2016 - Pitbull/IMG_3853.JPG"],
                                          synced["(CONCERT) 2016 - Pitbull/IMG_3854.JPG"]},
             "(BIRTHDAY) 2023 - Manny's 18th": {synced["(BIRTHDAY) 2023 - Manny's 18th/a.jpg"]},
-            "2024 / Beach": {synced["2024/Beach/b.jpg"]}})
+            "2024 › Beach": {synced["2024/Beach/b.jpg"]}})
         report = self.report()
         self.assertEqual(len({i[0] for i in report["albums"]["items"]}), 3)
         self.assertEqual(len(report["placed"]["items"]), 4)
@@ -233,3 +233,23 @@ class TestRepairsAFailedRun(MirrorCase):
         self.assertNotEqual(new, album)
         self.assertEqual(b.nodes[new]["status"], "AVAILABLE")
         self.assertEqual(b.album_children[new], {self.state()["synced"]["Trip/a.jpg"]})
+
+
+class TestNamesAndDuplicates(MirrorCase):
+    def test_sub_folder_album_names_have_no_slash(self):
+        self.backend.reject_slash_names = True
+        self.put("2016 - Hawaii - (October 2016)/Maui-Haleakala Summit/a.jpg")
+        self.assertEqual(self.run_sync(FOLDER_ALBUMS="full", **ON), folder_sync.EXIT_OK, self.output)
+        names = [n["name"] for n in self.backend.nodes.values() if n["kind"] == "VISUAL_COLLECTION"]
+        self.assertEqual(names, ["2016 - Hawaii - (October 2016) › Maui-Haleakala Summit"])
+
+    def test_the_same_photo_in_two_folders_is_not_moved_back_and_forth(self):
+        self.put("a.jpg", b"same")
+        self.assertEqual(self.run_sync(**ON), folder_sync.EXIT_OK, self.output)
+        self.put("Trip/a.jpg", b"same")  # copies added later are matched to that upload
+        self.put("Trip/Day 1/a.jpg", b"same")
+        for _ in range(3):
+            self.assertEqual(self.run_sync(**ON), folder_sync.EXIT_OK, self.output)
+        nodes = set(self.state()["synced"].values())
+        self.assertEqual(len(nodes), 1, self.state()["synced"])  # one photo on Amazon
+        self.assertEqual(self.backend.moves, [])  # stays with its first copy, never shuffled

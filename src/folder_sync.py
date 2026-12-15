@@ -2616,6 +2616,7 @@ class _FolderTree:
         if path in self.missing:
             return None
         parent_path, _, name = path.rpartition("/")
+        name = name.replace("\\", "-")  # Amazon refuses "\\" in names
         parent = self.folder(parent_path)
         if parent is None:
             self.missing.add(path)
@@ -2682,12 +2683,19 @@ def place_in_folders(state: dict, tree: _FolderTree) -> int:
     def folder_id(path: str) -> str | None:
         return tree.base if not path else folder_ids.get(path)
 
+    # one Amazon photo can stand for identical copies in several folders here (Amazon keeps one):
+    # it stays in the folder of any of them, and only its first copy decides where it goes
+    rels_of: dict[str, list[str]] = {}
+    for rel, node in sorted(synced.items()):
+        rels_of.setdefault(node, []).append(rel)
     todo: list[tuple[str, str, str]] = []  # rel, node, the folder it is in now
     unknown: list[tuple[str, str]] = []
-    for rel, node in sorted(synced.items()):
-        want, have = rel.rpartition("/")[0], placed.get(node)
-        if have == want or have == PLACED_ELSEWHERE:
+    for node, rels in rels_of.items():
+        wants = [rel.rpartition("/")[0] for rel in rels]
+        have = placed.get(node)
+        if have in wants or have == PLACED_ELSEWHERE:
             continue
+        rel = rels[0]
         if have is None or folder_id(have) is None:
             unknown.append((rel, node))
         else:
@@ -2706,9 +2714,9 @@ def place_in_folders(state: dict, tree: _FolderTree) -> int:
                 parents = (listing.get(node) or {}).get("parents") or []
                 if not parents:
                     continue  # not listed (yet): next run
-                want = rel.rpartition("/")[0]
-                if folder_id(want) in parents:
-                    placed[node] = want
+                already = [w for w in (r.rpartition("/")[0] for r in rels_of[node]) if folder_id(w) in parents]
+                if already:
+                    placed[node] = already[0]
                     continue
                 now_in = next((p for p in parents if p in ours), None)
                 if now_in is None:
@@ -2970,7 +2978,9 @@ def _live_albums(name: str, skip=()) -> list[str]:
 
 
 def _mirror_album_name(key: str, _unused: str = "") -> str:
-    name = "".join(ch for ch in f"{FOLDER_ALBUM_PREFIX}{key.replace('/', ' / ')}" if ch.isprintable()).strip()
+    # Amazon refuses "/" (and "\\") in names: sub-folders are joined with " › "
+    name = "".join(ch for ch in f"{FOLDER_ALBUM_PREFIX}{key.replace('/', ' › ')}" if ch.isprintable())
+    name = name.replace("/", "-").replace("\\", "-").strip()
     return name[:200] or f"Folder {file_uid(key)[:8]}"
 
 

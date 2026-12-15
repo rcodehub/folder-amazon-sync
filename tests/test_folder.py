@@ -378,8 +378,8 @@ class TestFolderAlbums(FolderTestCase):
 
     def test_full_path_albums_with_prefix(self):
         self.run_sync(FOLDER_ALBUMS="full", FOLDER_ALBUM_PREFIX="NAS: ")
-        self.assertEqual(set(self.album_names()), {"NAS: 2024 / Beach", "NAS: 2024 / Ski", "NAS: Family"})
-        self.assertEqual(self.members("NAS: 2024 / Beach"), {"2024/Beach/a.jpg", "2024/Beach/b.jpg"})
+        self.assertEqual(set(self.album_names()), {"NAS: 2024 › Beach", "NAS: 2024 › Ski", "NAS: Family"})
+        self.assertEqual(self.members("NAS: 2024 › Beach"), {"2024/Beach/a.jpg", "2024/Beach/b.jpg"})
 
     def test_combined_album_and_folder_albums(self):
         self.run_sync(FOLDER_ALBUMS="top", AP_ALBUM_NAME="Everything")
@@ -428,7 +428,7 @@ class TestFolderAlbums(FolderTestCase):
         node = self.state()["synced"]["2024/Beach/a.jpg"]
         (self.src / "2024/Beach/a.jpg").unlink()
         self.assertEqual(self.run_sync(FOLDER_ALBUMS="full", SYNC_MODE="mirror"), folder_sync.EXIT_OK, self.output)
-        self.assertNotIn(node, self.backend.album_children[self.album_names()["2024 / Beach"]])
+        self.assertNotIn(node, self.backend.album_children[self.album_names()["2024 › Beach"]])
         self.assertIn(node, self.backend.trashed)
 
 
