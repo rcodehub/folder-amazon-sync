@@ -24,7 +24,7 @@ Do NOT expose the dashboard to the internet (no port forwarding, reverse proxy o
 In active development: updates can come often. Amazon Photos has no public API; this uses the endpoints of Amazon's own apps and may stop working if Amazon changes them. Keep another backup. Start with an empty Amazon Photos library if you can: matching an existing library has had little testing and can move photos into new folders and albums.</Overview>
   <Changes>
 ### 1.9.2 (2026-12-15)
-- The image can also be published on Docker Hub (for the Last Update date in Community Applications). Nothing changes for installs.
+- Release workflow tidy-up. Nothing changes for installs.
 ### 1.9.1 (2026-12-15)
 - Fix: when Amazon answers "busy" (HTTP 503) the whole run now waits and slows down instead of failing photos; it stops cleanly after 20 busy minutes.
 - The status box shows when Amazon is busy.

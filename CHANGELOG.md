@@ -12,10 +12,8 @@ history goes back to the original
 
 ## [1.9.2] - 2026-12-15
 
-### Added
-- Releases can also be pushed to Docker Hub (`docker.io/rcodehub/folder-amazon-sync`, same
-  tags as ghcr.io) when the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets are set, so
-  Community Applications can show a Last Update date. Nothing changes for installs.
+### Changed
+- Release workflow tidy-up (the image stays on ghcr.io only). Nothing changes for installs.
 
 ## [1.9.1] - 2026-12-15
 
