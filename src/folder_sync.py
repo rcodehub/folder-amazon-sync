@@ -1382,7 +1382,7 @@ def album_members(album_id: str) -> list[dict]:
 
 
 def trash_album(album_id: str) -> None:
-    """Move an (already emptied) album to the trash. recurse=false: never its photos."""
+    """Move an (already emptied) album or folder to the trash. recurse=false: never its photos."""
     ap_write("PATCH", "trash", {
         "recurse": "false",
         "op": "add",
@@ -2271,7 +2271,7 @@ REPORT_VERSION = 1
 REPORT_MAX_ITEMS = 20000  # per category; the counts stay exact
 REPORT_CATEGORIES = (
     "upload", "update", "adopted", "moved", "download", "linked", "album_move", "reupload",
-    "wiped", "purged", "folders", "placed", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
+    "wiped", "purged", "folders", "folders_removed", "placed", "delete_amazon", "albums", "albums_ok", "conflicts", "decisions", "skipped", "held_back", "errors", "warnings")
 
 
 class _RunReport(logging.Handler):
@@ -2855,6 +2855,49 @@ def place_in_folders(state: dict, tree: _FolderTree) -> int:
             save_state(state)
     save_state(state)
     log.info(f"Put {len(todo) - errors:,} photo(s) into their Amazon folders")
+    return errors
+
+
+def remove_empty_folders(state: dict, scan: "_Scan") -> int:
+    """MIRROR_FOLDERS: an Amazon folder made for a folder that is gone here goes to the Amazon
+    trash once it is empty there (deepest first, so a parent can follow its last sub-folder).
+    A folder that still holds anything (photos kept on Amazon, or added there) stays.
+    Returns the number of errors."""
+    folders = state["remote_folders"]
+    alive = set()
+    for rel in list(scan.present) + list(scan.wanted):
+        parts = rel.split("/")[:-1]
+        alive.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    errors = 0
+    for path in sorted(folders, key=lambda p: (-p.count("/"), p)):
+        if path in alive or (Path(SOURCE_DIR) / path).is_dir():
+            continue
+        checkpoint()
+        folder_id = folders[path]
+        try:
+            node = get_node(folder_id)
+            if not _available(node, "FOLDER"):
+                if not DRY_RUN:
+                    del folders[path]
+                continue
+            if any((c.get("status") or "AVAILABLE") == "AVAILABLE" for c in album_members(folder_id)):
+                log.info(f"Amazon folder '{path}': its folder is gone here, but it still holds files, so it stays")
+                continue
+            if DRY_RUN:
+                log.info(f"[dry-run] Would move the empty Amazon folder '{path}' to the trash (its folder is gone)")
+                REPORT.add("folders_removed", path)
+                continue
+            trash_album(folder_id)  # recurse=false: only the (empty) folder itself, never what is in it
+        except (AmazonAuthError, StopRequested):
+            raise
+        except Exception as e:  # noqa: BLE001 - one folder must not stop the others
+            log.error(f"Amazon folder '{path}' could not be removed: {e}")
+            errors += 1
+            continue
+        del folders[path]
+        save_state(state)
+        log.info(f"Moved the empty Amazon folder '{path}' to the trash (its folder is gone)")
+        REPORT.add("folders_removed", path)
     return errors
 
 
@@ -5763,11 +5806,17 @@ def run() -> int:
             synced = state["synced"]
 
     albums_removed = 0
-    if (SYNC_MODE == "mirror" and FOLDER_ALBUMS != "off" and scan.complete
-            and not delete_blocked and not empty_folder_held):
-        albums_removed, album_errors, held = remove_gone_albums(state, {key for key, _ in targets})
+    if FOLDER_ALBUMS != "off" and scan.complete and not delete_blocked and not empty_folder_held:
+        # albums of folders that are gone here: in mirror mode they go; otherwise they keep the
+        # photos still kept on Amazon and lose the ones moved to another folder
+        synced = state["synced"]
+        current_nodes = frozenset(synced[a] for rels in scan.album_members.values() for a in rels if a in synced)
+        albums_removed, album_errors, held = remove_gone_albums(
+            state, {key for key, _ in targets}, current_nodes, whole=SYNC_MODE == "mirror")
         errors += album_errors
         delete_blocked = delete_blocked or held
+    if MIRROR_FOLDERS and scan.complete and not delete_blocked and not empty_folder_held:
+        errors += remove_empty_folders(state, scan)
 
     dl = {"downloaded": 0, "bytes": 0, "skipped": 0, "errors": 0}
     if TWO_WAY_SYNC:
@@ -5808,12 +5857,18 @@ def run() -> int:
     return EXIT_OK
 
 
-def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
-    """Mirror mode: remove the folder albums whose folder is gone. Returns (removed, errors, held).
+def remove_gone_albums(state: dict, current_keys: set, current_nodes: frozenset = frozenset(),
+                       whole: bool = True) -> tuple[int, int, bool]:
+    """Remove the folder albums whose folder is gone. Returns (removed, errors, held).
 
     Only albums this tool created. An album that holds photos added on Amazon by hand is
     kept (only our photos leave it). Our remaining photos are taken out first and the empty
     album is trashed without recursion, so no photo is ever trashed by this step.
+    `whole` (mirror mode): everything in such an album goes. Otherwise (photos deleted here
+    are kept on Amazon, or asked about first) an album stays while it still holds photos of
+    its folder that are kept on Amazon; only photos now in another folder's album
+    (`current_nodes`: moved here) are taken out of it, and once nothing kept is left the
+    album goes too.
     """
     mirrors = state["mirror_albums"]
     gone = sorted(key for key in mirrors if key not in current_keys)
@@ -5858,6 +5913,23 @@ def remove_gone_albums(state: dict, current_keys: set) -> tuple[int, int, bool]:
             continue
         ours = set(entry.get("members") or [])
         member_ids = {m.get("id") for m in members if m.get("id")}
+        kept = (ours & member_ids) - current_nodes
+        if not whole and kept:
+            moved = sorted(ours & member_ids & current_nodes)
+            if moved and DRY_RUN:
+                REPORT.add("albums", name, f"−{len(moved)} photos (moved to another folder)")
+            elif moved:
+                done, _gone, failed = _apply_in_batches(
+                    lambda ids, album_id=album_id: album_children(album_id, "remove", ids), moved,
+                    f"Take moved photos out of album '{name}'")
+                errors += len(failed)
+                entry["members"] = sorted(ours - done)
+                save_state(state)
+                if done:
+                    REPORT.add("albums", name, f"−{len(done)} photos (moved to another folder)")
+            log.info(f"Folder album '{name}': its folder is gone, but {len(kept)} of its photo(s) are kept on "
+                     "Amazon, so the album stays")
+            continue
         foreign = member_ids - ours
         if foreign:
             log.info(f"Folder album '{name}': its folder is gone, but it holds {len(foreign)} photo(s) added "

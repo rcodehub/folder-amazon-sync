@@ -263,3 +263,117 @@ class TestBusyAmazon(MirrorCase):
         self.assertEqual(self.run_sync(**ON), folder_sync.EXIT_OK, self.output)
         self.assertEqual(self.where(), {"Trip/a.jpg": "Trip"})
         self.assertIn("Amazon is busy (HTTP 503)", self.output)
+
+
+class TestMoveOutThenDeleteFolder(MirrorCase):
+    """The user's case: one photo moved from Old to New, the rest of Old deleted here (asked
+    about on the Conflicts tab, decided "delete on Amazon"). Afterwards the moved photo must be
+    only in New (folder and album), and Old's album and Amazon folder must be gone."""
+
+    def run_case(self, **mode):
+        b = self.backend
+        env = {"FOLDER_ALBUMS": "full", "MIRROR_FOLDERS": "true", **mode}
+        self.put("Old/keep.jpg", b"the moved one")
+        self.put("Old/x.jpg", b"x")
+        self.put("Old/y.jpg", b"y")
+        self.put("Other/z.jpg", b"z")
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        moved = self.state()["synced"]["Old/keep.jpg"]
+        old_album = self.state()["mirror_albums"]["Old"]["node_id"]
+        old_folder = self.state()["remote_folders"]["Old"]
+        (self.src / "New").mkdir()
+        (self.src / "Old/keep.jpg").rename(self.src / "New/keep.jpg")
+        (self.src / "Old/x.jpg").unlink()
+        (self.src / "Old/y.jpg").unlink()
+        (self.src / "Old").rmdir()
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        conflicts = json.loads((self.state_dir / "conflicts.json").read_text())["conflicts"]
+        self.assertEqual(sorted(c["rel"] for c in conflicts), ["Old/x.jpg", "Old/y.jpg"])
+        (self.state_dir / "conflict_decisions.json").write_text(json.dumps(
+            {"version": 1, "decisions": {c["id"]: "delete_on_amazon" for c in conflicts}}))
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.state()["synced"]["New/keep.jpg"], moved)  # not uploaded again
+        self.assertEqual(self.folder_path(moved), "New")
+        live = {n["name"]: b.album_children[n["id"]] for n in b.nodes.values()
+                if n["kind"] == "VISUAL_COLLECTION" and n["status"] == "AVAILABLE"}
+        self.assertEqual(set(live), {"New", "Other"}, live)
+        self.assertEqual(live["New"], {moved})
+        self.assertNotEqual(b.nodes[old_album]["status"], "AVAILABLE")
+        self.assertNotIn("Old", self.state()["mirror_albums"])
+        self.assertNotEqual(b.nodes[old_folder]["status"], "AVAILABLE")  # the empty folder is gone
+        self.assertNotIn("Old", self.state()["remote_folders"])
+        live_folders = sorted(n["name"] for n in b.nodes.values() if n.get("kind") == "FOLDER"
+                              and n["id"] != "root" and n.get("status", "AVAILABLE") == "AVAILABLE")
+        self.assertEqual(live_folders, ["New", "Other"])
+        # and a further sync changes nothing
+        b.calls.clear()
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(b.amazon_writes(), [])
+
+    def test_backup_mode_asking(self):
+        self.run_case(BACKUP_LOCAL_DELETE="ask")
+
+    def test_two_way_mode(self):
+        self.run_case(TWO_WAY_SYNC="true")
+
+    def setup_old(self, **env):
+        self.put("Old/keep.jpg", b"the moved one")
+        self.put("Old/x.jpg", b"x")
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        return (self.state()["synced"]["Old/keep.jpg"], self.state()["synced"]["Old/x.jpg"],
+                self.state()["mirror_albums"]["Old"]["node_id"], self.state()["remote_folders"]["Old"])
+
+    def empty_old(self):
+        (self.src / "New").mkdir()
+        (self.src / "Old/keep.jpg").rename(self.src / "New/keep.jpg")
+        (self.src / "Old/x.jpg").unlink()
+        (self.src / "Old").rmdir()
+
+    def test_while_asking_the_album_keeps_only_the_photos_waiting_for_a_decision(self):
+        env = {"FOLDER_ALBUMS": "full", "MIRROR_FOLDERS": "true", "BACKUP_LOCAL_DELETE": "ask"}
+        moved, x, album, folder = self.setup_old(**env)
+        self.empty_old()
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.album_children[album], {x})  # the moved photo left it
+        self.assertEqual(self.backend.nodes[album]["status"], "AVAILABLE")
+        self.assertEqual(self.backend.nodes[folder]["status"], "AVAILABLE")  # x is still in it
+
+    def test_keep_rule_keeps_album_and_folder_of_kept_photos(self):
+        env = {"FOLDER_ALBUMS": "full", "MIRROR_FOLDERS": "true", "BACKUP_LOCAL_DELETE": "keep"}
+        moved, x, album, folder = self.setup_old(**env)
+        self.empty_old()
+        for _ in range(2):
+            self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.album_children[album], {x})
+        self.assertEqual(self.folder_path(x), "Old")
+        self.assertEqual(self.backend.nodes[folder]["status"], "AVAILABLE")
+        self.assertEqual(self.folder_path(moved), "New")
+
+    def test_a_folder_holding_something_added_on_amazon_stays(self):
+        env = {"MIRROR_FOLDERS": "true", "BACKUP_LOCAL_DELETE": "delete"}
+        self.put("Old/a.jpg", b"a")
+        self.put("other.jpg", b"o")
+        self.run_sync(**env)
+        folder = self.state()["remote_folders"]["Old"]
+        self.backend.add_remote("mine.jpg", b"added on amazon", parent=folder)
+        (self.src / "Old/a.jpg").unlink()
+        (self.src / "Old").rmdir()
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertEqual(self.backend.nodes[folder]["status"], "AVAILABLE")
+        self.assertIn("it still holds files, so it stays", self.output)
+
+    def test_emptied_folder_goes_in_the_same_run_but_not_in_a_dry_run(self):
+        env = {"MIRROR_FOLDERS": "true", "BACKUP_LOCAL_DELETE": "delete"}
+        self.put("Old/Sub/a.jpg", b"a")
+        self.put("other.jpg", b"o")
+        self.run_sync(**env)
+        folders = dict(self.state()["remote_folders"])
+        (self.src / "Old/Sub/a.jpg").unlink()
+        (self.src / "Old/Sub").rmdir()
+        (self.src / "Old").rmdir()
+        self.assertEqual(self.run_sync(DRY_RUN="true", **env), folder_sync.EXIT_OK, self.output)
+        self.assertTrue(all(self.backend.nodes[f]["status"] == "AVAILABLE" for f in folders.values()))
+        self.assertEqual(self.run_sync(**env), folder_sync.EXIT_OK, self.output)
+        self.assertTrue(all(self.backend.nodes[f]["status"] == "TRASH" for f in folders.values()))
+        self.assertEqual([i[0] for i in self.report()["folders_removed"]["items"]], ["Old/Sub", "Old"])
+        self.assertEqual(self.state()["remote_folders"], {})

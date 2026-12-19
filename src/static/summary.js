@@ -18,6 +18,7 @@ const HEADLINE = [
   ["delete_amazon", "deleted {n} photo{s} on Amazon", "delete {n} photo{s} on Amazon"],
   ["placed", "moved {n} photo{s} into their Amazon folder", "move {n} photo{s} into their Amazon folder"],
   ["folders", "made {n} Amazon folder{s}", "make {n} Amazon folder{s}"],
+  ["folders_removed", "removed {n} empty Amazon folder{s}", "remove {n} empty Amazon folder{s}"],
   ["album_move", "moved {n} photo{s} to follow albums", "move {n} photo{s} to follow albums"],
   ["moved", "kept the Amazon copy of {n} moved photo{s}", "keep the Amazon copy of {n} moved photo{s}"],
   ["conflicts", "found {n} new question{s} for the Conflicts tab", "ask {n} new question{s} on the Conflicts tab"],

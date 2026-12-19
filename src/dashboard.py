@@ -1179,6 +1179,7 @@ REPORT_LABELS = {
     "linked": ("Linked to identical copies", "To link to identical copies"),
     "album_move": ("Moved in your folder to follow albums", "To move in your folder to follow albums"),
     "folders": ("Amazon folders made", "Amazon folders to make"),
+    "folders_removed": ("Empty Amazon folders moved to the trash", "Empty Amazon folders to move to the trash"),
     "placed": ("Moved into their Amazon folder", "To move into their Amazon folder"),
     "reupload": ("Uploaded again (gone from Amazon)", "To upload again (gone from Amazon)"),
     "delete_amazon": ("Deleted on Amazon", "To delete on Amazon"),
