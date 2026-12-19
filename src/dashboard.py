@@ -3225,6 +3225,10 @@ def main():
         config = Config()
     except OSError as e:
         print(f"Error: cannot write the settings file: {e}", file=sys.stderr)
+        if isinstance(e, PermissionError):
+            print(f"The Data folder ({os.environ.get('STATE_DIR', '/data')}) must be writable by the container's "
+                  f"user ({os.getuid()}:{os.getgid()}). On Unraid: chown 99:100 /mnt/user/appdata/folder-amazon-sync, "
+                  "then start the container again.", file=sys.stderr)
         return 1
     except ConfigError as e:
         print(f"Error: {e}", file=sys.stderr)

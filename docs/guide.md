@@ -2,6 +2,10 @@
 
 The details behind the [README](../README.md). The dashboard's API, status fields and security model are in [dashboard.md](dashboard.md).
 
+## Amazon sign-in
+
+Signing in on the dashboard registers Folder-Amazon-Sync once as a device on your Amazon account ("<first name>'s Audible for iPhone"); before every run it gets a fresh session from that, so nothing expires. The sign-in is kept in `/data/amazon_device.json` and gives full access to your Amazon account: keep the Data folder private, and remove the device in your Amazon account if you stop using the app. To switch to another Amazon site (.com, .de …), sign out on the dashboard, change **Amazon site**, and sign in again. Without the dashboard: `docker exec -it Folder-Amazon-Sync python3 /app/folder_sync.py amazon-login`.
+
 ## Starting with an existing Amazon library
 
 Folder-Amazon-Sync is tested most with an **empty Amazon Photos library**, and that is the recommended start. Matching a library that already holds photos, folders and albums has had little real-world testing, so there can be surprises. Nothing in your folder is deleted without your choice and nothing on Amazon is deleted in backup mode unless you choose it, so the risk is mostly a mess to tidy up rather than lost photos. But that mess can take a long time to undo:
@@ -155,6 +159,10 @@ Settings live in `/data/settings.json` and are changed on the Settings tab; the 
 **Container variables only** (rarely needed): `DASHBOARD_PASSWORD` (starting password, copied in once), `DASHBOARD_ALLOWED_HOSTS` (extra names an open dashboard answers to, e.g. a reverse proxy), `DASHBOARD=false` (no dashboard: a plain timer loop), `DASHBOARD_PORT`, `RUN_ONCE=true` (one sync, then exit), `AP_CONTENT_URL`, `SOURCE_DIR`, `STATE_DIR`, and the webhook (`WEBHOOK_SECRET` of 32+ characters, then `POST /api/trigger` with `Authorization: Bearer <secret>`; `WEBHOOK_DEBOUNCE_SECONDS`, default 90). Any variable can be read from a file with `<NAME>_FILE`.
 
 **Exit codes:** 0 success · 1 errors (configuration, unreadable folder, failed uploads) · 2 deletions held back · 3 not signed in to Amazon · 4 stopped on the dashboard.
+
+## Versions and image tags
+
+Nothing updates by itself: Unraid shows an available update (apply it on the **Docker** tab) and the dashboard says **Update available**. Image tags on `ghcr.io/rcodehub/folder-amazon-sync`: `latest` (what the Unraid template uses), each version such as `1.9.3`, and `main`.
 
 ## Releasing (maintainers)
 

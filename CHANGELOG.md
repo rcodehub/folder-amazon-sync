@@ -1,14 +1,23 @@
 # Changelog
 
-All notable changes to Folder-Amazon-Sync. Every release that is published raises the
-version in `VERSION` and adds a section here; CI refuses to publish otherwise (see
-"Releases" in the README). The same summary goes into `<Changes>` in
-`unraid/my-Folder-Amazon-Sync.xml`, which Community Applications shows.
+All notable changes to Folder-Amazon-Sync, which backs up a folder of photos to Amazon Photos.
+Every published release raises the version in `VERSION` and adds a section here; CI refuses to
+publish otherwise (see "Releasing" in [docs/guide.md](docs/guide.md)). The same summary goes
+into `<Changes>` in `unraid/my-Folder-Amazon-Sync.xml`, which Community Applications shows.
 
-Folder-Amazon-Sync backs up a local folder to Amazon Photos. It is the folder-only edition of
-[rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), and its git
-history goes back to the original
-[vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
+The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
+[rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
+Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
+
+## [1.9.4] - 2026-12-19
+
+### Changed
+- README rewritten around backing up folders and installing from Community Applications (the
+  manual template download is gone); sign-in details and image tags moved to the guide.
+- Unraid description: folders rebuilt on Amazon Drive with an album each, and the Data folder
+  command right in the requirements.
+- If the Data folder isn't writable, the container's log now says how to fix it
+  (`chown 99:100 /mnt/user/appdata/folder-amazon-sync`).
 
 ## [1.9.3] - 2026-12-19
 

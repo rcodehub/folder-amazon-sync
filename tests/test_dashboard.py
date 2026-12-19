@@ -301,10 +301,10 @@ class TestTrigger(DashboardCase):
         self.assertIsNone(self.scheduler.pending)
 
     def test_accepts_any_body_and_put(self):
-        immich = {"type": "AssetV1", "trigger": "AssetCreate",
+        payload = {"type": "AssetV1", "trigger": "AssetCreate",  # what a photo app might send
                   "data": {"asset": {"id": "6d4a5c2e-1111-2222-3333-444455556666",
                                      "originalFileName": "/secret/path/IMG.jpg", "ocr": "x" * 100000}}}
-        status, _, body = self.trigger(body=json.dumps(immich))
+        status, _, body = self.trigger(body=json.dumps(payload))
         self.assertEqual(status, 202)
         self.assertEqual(json.loads(body)["status"], "accepted")
         self.assertEqual(self.trigger(body=b"not json at all")[0], 202)
