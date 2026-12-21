@@ -9,6 +9,14 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.9.5] - 2026-12-21
+
+### Added
+- Every release is also copied to Docker Hub (`docker.io/rcodehub/folder-amazon-sync`, the
+  version and `latest`) right after it is published: the same image as on ghcr.io, not a
+  rebuild. It runs separately, so a Docker Hub problem never affects a release. Nothing
+  changes for installs.
+
 ## [1.9.4] - 2026-12-19
 
 ### Changed

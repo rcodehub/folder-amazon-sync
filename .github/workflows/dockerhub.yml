@@ -1,0 +1,107 @@
+name: Copy release to Docker Hub
+
+# After every successful "Publish release" run, the image it published on ghcr.io
+# (ghcr.io/rcodehub/folder-amazon-sync:<version>) is copied to Docker Hub as
+# docker.io/rcodehub/folder-amazon-sync:<version> and :latest. It is the same image
+# (same digest, amd64 and arm64), not a rebuild.
+#
+# Needs the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub
+# access token with Read & Write). Without them it does nothing. It runs on its own,
+# so a Docker Hub problem never affects the release or the ghcr.io image.
+#
+# "Run workflow" on the Actions tab copies the latest release (or a version you enter),
+# for example to catch up after a failed copy.
+#
+# (A release created by a workflow doesn't trigger "release published" in other
+# workflows, so this follows the publish workflow itself.)
+
+on:
+  workflow_run:
+    workflows: ["Publish release"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to copy, e.g. 1.9.4 (empty: the latest release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: dockerhub
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      # secrets can't be tested in `if:`; empty when not set
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      INPUT_VERSION: ${{ github.event.inputs.version }}
+      RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Which version
+        id: version
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "No DOCKERHUB_USERNAME / DOCKERHUB_TOKEN secrets: nothing to do"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$RUN_SHA" ]; then
+            # the version that publish run released: VERSION at the commit it built
+            version=$(gh api "repos/$GITHUB_REPOSITORY/contents/VERSION?ref=$RUN_SHA" --jq .content | base64 -d | tr -d '[:space:]')
+          elif [ -n "$INPUT_VERSION" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            version="${version#v}"
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a version: '$version'"
+            exit 1
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          # an older version copied by hand doesn't move :latest back
+          if [ "${latest#v}" = "$version" ] || [ -n "$RUN_SHA" ]; then echo "LATEST=true" >> "$GITHUB_ENV"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "SOURCE=ghcr.io/${GITHUB_REPOSITORY,,}:$version" >> "$GITHUB_ENV"
+          echo "TARGET=docker.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "Copying version $version"
+
+      - if: steps.version.outputs.skip != 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - if: steps.version.outputs.skip != 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - if: steps.version.outputs.skip != 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      - name: Copy ghcr.io → Docker Hub (same image, all platforms)
+        if: steps.version.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker buildx imagetools inspect "$SOURCE" > /dev/null
+          tags=(--tag "$TARGET:$VERSION")
+          if [ "$LATEST" = "true" ]; then tags+=(--tag "$TARGET:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$SOURCE"
+          docker buildx imagetools inspect "$TARGET:$VERSION"
+          echo "### Copied to Docker Hub" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$TARGET:$VERSION\`$([ "$LATEST" = "true" ] && echo ' and :latest') (from \`$SOURCE\`)" >> "$GITHUB_STEP_SUMMARY"
