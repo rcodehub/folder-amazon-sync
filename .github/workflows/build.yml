@@ -4,6 +4,11 @@ name: Publish release
 # (ghcr.io/rcodehub/folder-amazon-sync:<version>, :latest, :main) and a GitHub
 # release v<version> with its CHANGELOG.md section. A version that was already
 # published is refused, so every publish has a higher version number.
+#
+# After the push, the "scan" job checks that exact image (by digest) with Trivy and
+# shows the findings on the run page and the Security tab. It only reports: it never
+# fails the publish. trivy-action is pinned to a full commit SHA, never a tag (its tags
+# were rewritten to malware in March 2026); tests/test_release.py enforces that.
 
 on:
   push:
@@ -43,6 +48,8 @@ jobs:
   publish:
     needs: check
     runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: write   # tag + GitHub release
       packages: write   # ghcr.io image
@@ -67,6 +74,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -89,3 +97,61 @@ jobs:
           python3 scripts/release_check.py notes > notes.md
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Folder-Amazon-Sync $VERSION" --notes-file notes.md --latest
+
+  scan:
+    needs: publish
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true   # report only: a scan problem never marks the publish as failed
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Image just published (by digest)
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}@${DIGEST}" >> "$GITHUB_ENV"
+
+      - name: Scan the published image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: sarif
+          output: trivy-results.sarif
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH,MEDIUM
+          limit-severities-for-sarif: true   # SARIF ignores `severity` without this
+          exit-code: '0'
+
+      - name: Summary on the run page
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os
+          image = os.environ.get("IMAGE", "")
+          if not os.path.exists("trivy-results.sarif"):
+              print(f"### Trivy: no results (the scan of `{image}` did not finish; see the log)")
+              raise SystemExit(0)
+          run = json.load(open("trivy-results.sarif"))["runs"][0]
+          rules = run["tool"]["driver"].get("rules", [])
+          sevs = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+          rows = []
+          for r in run.get("results", []):
+              tags = rules[r["ruleIndex"]].get("properties", {}).get("tags", []) if "ruleIndex" in r else []
+              lines = dict(l.split(": ", 1) for l in r["message"]["text"].splitlines() if ": " in l)
+              rows.append((next((t for t in tags if t in sevs), "?"), r["ruleId"], lines.get("Package", ""),
+                           lines.get("Installed Version", ""), lines.get("Fixed Version", "")))
+          print(f"### Trivy: {len(rows)} finding(s) with a fix available (medium and up)\n")
+          print(f"Image: `{image}`\n")
+          if rows:
+              print("| Severity | Vulnerability | Package | Installed | Fixed in |\n|---|---|---|---|---|")
+              for row in sorted(rows, key=lambda x: (sevs.index(x[0]) if x[0] in sevs else 9, x[2])):
+                  print("| " + " | ".join(row) + " |")
+          PY
+
+      - name: Show the results on the Security tab
+        uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image

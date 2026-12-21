@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import re
 import shutil
 import tempfile
 import unittest
@@ -104,3 +105,20 @@ class ReadmeTest(unittest.TestCase):
                 self.assertTrue(release_check.readme_problems(f"# App\n\n{heading}\n- thing\n"))
         # ordinary headings and version numbers in text are fine
         self.assertEqual(release_check.readme_problems("# App\n\n## Versions and updates\nTags like 1.0.0.\n"), [])
+
+
+class TestWorkflowPins(unittest.TestCase):
+    """aquasecurity/trivy-action's tags were rewritten to malware in March 2026: it may only be
+    referenced by a full 40-character commit SHA, in every workflow."""
+
+    def test_trivy_action_is_pinned_to_a_commit_sha(self):
+        workflows = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        refs = []
+        for path in sorted(workflows.glob("*.y*ml")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                m = re.search(r"aquasecurity/trivy-action@(\S+)", line)
+                if m:
+                    refs.append((path.name, m.group(1)))
+        self.assertTrue(refs, "the publish workflow should scan the image with trivy-action")
+        for name, ref in refs:
+            self.assertRegex(ref, r"^[0-9a-f]{40}$", f"{name}: trivy-action@{ref} must be a full commit SHA")

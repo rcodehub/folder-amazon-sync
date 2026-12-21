@@ -9,6 +9,13 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.9.6] - 2026-12-21
+
+### Added
+- Every published image is scanned for known vulnerabilities (Trivy); the findings are shown
+  on the release run and the repository's Security tab. Report only, nothing changes for
+  installs.
+
 ## [1.9.5] - 2026-12-21
 
 ### Added

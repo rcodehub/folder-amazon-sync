@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # GitHub Actions, including the SHA-pinned aquasecurity/trivy-action: Dependabot proposes
+  # the new commit SHA (with the version in the comment) when a release comes out
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
