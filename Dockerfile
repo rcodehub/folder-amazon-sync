@@ -10,7 +10,9 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 #   curses, dbm, bz2, lzma, ctypes, decimal's C part, xml/expat), with those extension modules;
 # - libheif's AVIF decoder (dav1d): browsers show AVIF themselves, only HEIC is converted;
 # - the package manager and tools only needed while building (apk-tools, musl-utils, ...).
+# scripts/slim-image.sh does the removing (apk won't remove what python3 lists as dependencies);
 # tests/test_image_slim.py keeps the list in step with the app's imports; CI checks the image.
+COPY scripts/slim-image.sh /tmp/slim-image.sh
 RUN apk upgrade --no-cache \
     && apk add --no-cache python3 tzdata heif-thumbnailer libheif-libde265 \
     && addgroup -S -g 10001 app \
@@ -25,11 +27,8 @@ RUN apk upgrade --no-cache \
              "$py"/lib-dynload/_dbm.* "$py"/lib-dynload/_gdbm.* "$py"/lib-dynload/_bz2.* \
              "$py"/lib-dynload/_lzma.* "$py"/lib-dynload/_ctypes* "$py"/lib-dynload/_decimal.* \
              "$py"/lib-dynload/pyexpat.* "$py"/lib-dynload/_elementtree.* \
-    && apk del --no-cache --force-broken-world \
-           python3-ndbm gdbm sqlite-libs readline libncursesw libpanelw ncurses-terminfo-base \
-           libbz2 xz-libs libffi mpdecimal libexpat libheif-dav1d libdav1d \
-           musl-utils scanelf ssl_client \
-    && apk del --no-cache --force-broken-world apk-tools libapk alpine-keys \
+    && sh /tmp/slim-image.sh \
+    && rm /tmp/slim-image.sh \
     && python3 -c "import ssl, zlib, gzip, zipfile, hashlib, uuid, json, csv, http.server, urllib.request, zoneinfo; zoneinfo.ZoneInfo('America/New_York')"
 
 WORKDIR /app

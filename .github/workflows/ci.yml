@@ -44,6 +44,17 @@ jobs:
         run: |
           set -eu
           img=folder-amazon-sync:ci
+          # what slim-image.sh removed is really gone: files and package entries
+          docker run --rm --entrypoint sh "$img" -c '
+            for f in /usr/lib/libsqlite3.so.0 /usr/lib/libexpat.so.1 /usr/lib/libffi.so.8 /usr/lib/libdav1d.so.7 \
+                     /usr/lib/libreadline.so.8 /usr/lib/libncursesw.so.6 /usr/lib/liblzma.so.5 /usr/lib/libbz2.so.1 \
+                     /sbin/apk /usr/bin/ldd /usr/bin/ssl_client; do
+              if [ -e "$f" ]; then echo "still there: $f"; exit 1; fi
+            done
+            for p in sqlite-libs libexpat libffi libdav1d readline libncursesw xz-libs libbz2 apk-tools ssl_client; do
+              if grep -qx "P:$p" /lib/apk/db/installed; then echo "still registered: $p"; exit 1; fi
+            done
+            echo "removed packages are gone"'
           # the app's own modules import without the removed libraries
           docker run --rm --entrypoint python3 -w /app "$img" -c "import folder_sync, dashboard; print('imports ok')"
           # the dashboard starts and answers its health check
