@@ -1,0 +1,1 @@
+function e(e){let t=e,n=0;return{set(e){t=e,n=Date.now()},take(){let r=Date.now()-n<100?t:e;return t=e,r}}}const t={preventScroll:!0,focusVisible:!1};function n(e){e&&typeof document<`u`&&document.activeElement!==e&&e.focus(t)}export{n,e as t};

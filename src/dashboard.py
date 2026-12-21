@@ -41,7 +41,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
-UI_SDK_VERSION = "0.1.0-beta.23"
+UI_SDK_VERSION = "0.1.0-beta.26"
 UI_SDK_PATH = f"/static/ui-sdk-web-{UI_SDK_VERSION}"
 
 MAX_BODY = 64 * 1024  # bytes accepted in a request body

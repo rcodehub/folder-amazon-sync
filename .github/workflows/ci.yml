@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       # Actions are pinned by full commit SHA; update SHA and comment together.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -39,3 +39,95 @@ jobs:
         run: |
           test "$(docker run --rm --entrypoint id folder-amazon-sync:ci -u)" = "10001"
           test "$(docker run --rm --entrypoint cat folder-amazon-sync:ci /app/VERSION)" = "$(cat VERSION)"
+
+      - name: The slimmed image still does everything
+        run: |
+          set -eu
+          img=folder-amazon-sync:ci
+          # the app's own modules import without the removed libraries
+          docker run --rm --entrypoint python3 -w /app "$img" -c "import folder_sync, dashboard; print('imports ok')"
+          # the dashboard starts and answers its health check
+          docker run -d --name fas -e DASHBOARD_PASSWORD=ci-password-12345 "$img"
+          for i in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' fas 2>/dev/null)" = "healthy" ]; then break; fi
+            docker exec fas python3 -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/healthz', timeout=3)" 2>/dev/null && break
+            sleep 2
+          done
+          docker exec fas python3 -c "import urllib.request as u; print('healthz', u.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status)"
+          docker logs fas 2>&1 | tail -5
+          docker rm -f fas >/dev/null
+          # HEIC previews: encode a small HEIC elsewhere, then let the image turn it into a PNG
+          mkdir -p heic && chmod 777 heic
+          python3 - <<'PY'
+          import struct, zlib
+          w, h = 64, 48
+          raw = b"".join(b"\x00" + bytes(c for x in range(w) for c in (x * 4 % 256, y * 5 % 256, 128))
+                         for y in range(h))
+          def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + \
+                chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          open("heic/in.png", "wb").write(png)
+          PY
+          docker run --rm -v "$PWD/heic:/t" alpine:3.25 sh -c \
+            "apk add --no-cache -q libheif-tools libheif-x265 >/dev/null && heif-enc -q 50 -o /t/in.heic /t/in.png"
+          docker run --rm -v "$PWD/heic:/t" --entrypoint heif-thumbnailer "$img" -s 32 /t/in.heic /t/out.png
+          python3 -c "d=open('heic/out.png','rb').read(); assert d[:8]==b'\x89PNG\r\n\x1a\n', d[:8]; print('HEIC preview ok,', len(d), 'bytes')"
+
+      - name: Packages in the image
+        run: |
+          docker run --rm --entrypoint sh folder-amazon-sync:ci -c \
+            "awk -F: '/^P:/{p=\$2} /^V:/{print p\" \"\$2}' /lib/apk/db/installed" | sort | tee packages.txt
+          { echo "### Packages in the image ($(wc -l < packages.txt))"; echo; echo '```'; cat packages.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Everything Trivy knows, unfixed and low included (close to what Docker Hub's scan shows),
+      # for this build and for the published image, side by side. Report only.
+      - name: Full scan of this build
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: folder-amazon-sync:ci
+          format: json
+          output: scan-new.json
+          severity: CRITICAL,HIGH,MEDIUM,LOW,UNKNOWN
+          exit-code: '0'
+
+      - name: Full scan of the published image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/rcodehub/folder-amazon-sync:latest
+          format: json
+          output: scan-published.json
+          severity: CRITICAL,HIGH,MEDIUM,LOW,UNKNOWN
+          exit-code: '0'
+          skip-setup-trivy: true
+
+      - name: Scan comparison
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, collections
+          sevs = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
+          def load(name):
+              if not os.path.exists(name):
+                  return None
+              found = []
+              for res in json.load(open(name)).get("Results") or []:
+                  for v in res.get("Vulnerabilities") or []:
+                      found.append((v.get("Severity", "UNKNOWN"), v["VulnerabilityID"], v["PkgName"],
+                                    v.get("InstalledVersion", ""), v.get("FixedVersion", "") or "no fix yet"))
+              return sorted(set(found), key=lambda x: (sevs.index(x[0]) if x[0] in sevs else 9, x[2], x[1]))
+          new, old = load("scan-new.json"), load("scan-published.json")
+          def counts(rows):
+              c = collections.Counter(r[0] for r in rows)
+              return " · ".join(f"{s.title()} {c[s]}" for s in sevs if c[s]) or "none"
+          print("### Full vulnerability scan (all severities, unfixed included)\n")
+          print(f"- Published image: **{len(old) if old is not None else '?'}** ({counts(old or [])})")
+          print(f"- This build: **{len(new) if new is not None else '?'}** ({counts(new or [])})\n")
+          if new:
+              print("| Severity | Vulnerability | Package | Installed | Fixed in |\n|---|---|---|---|---|")
+              for r in new:
+                  print("| " + " | ".join(r) + " |")
+          if old:
+              gone = sorted({r[1] + " (" + r[2] + ")" for r in old} - {r[1] + " (" + r[2] + ")" for r in (new or [])})
+              if gone:
+                  print(f"\nGone compared with the published image: {', '.join(gone)}")
+          PY

@@ -243,7 +243,7 @@ from before the container started).
 ## UI components
 
 The page uses [@ui-sdk/web](https://www.npmjs.com/package/@ui-sdk/web) web components,
-version `0.1.0-beta.23`, vendored unmodified in `src/static/ui-sdk-web-0.1.0-beta.23/`
+version `0.1.0-beta.26`, vendored unmodified in `src/static/ui-sdk-web-0.1.0-beta.26/`
 (the package's `browser/` folder plus its Apache-2.0 `LICENSE`), so the dashboard works
 without internet access. To update: `npm pack @ui-sdk/web@<version>`, copy `browser/`
 and `LICENSE` into a new folder, and change `UI_SDK_VERSION` in `src/dashboard.py`.

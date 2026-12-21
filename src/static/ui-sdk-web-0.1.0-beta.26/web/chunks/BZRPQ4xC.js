@@ -1,0 +1,1 @@
+import{a as e,c as t,n,r,u as i}from"./CIRhBbQs.js";import{u as a}from"./CxzqTkfz.js";const o={payload:a,behavior:`tooltip`,role:`tooltip`,side:`top`,delay:600,closeDelay:0,focusDelay:0,placement:e,hover:r,focus:n,group:i,resetStyles:t},s={payload:a,behavior:`hoverCard`,delay:600,closeDelay:300,placement:e,hover:r,focus:n,resetStyles:t};export{o as n,s as t};

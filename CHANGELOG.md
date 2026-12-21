@@ -9,6 +9,22 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.9.7] - 2026-12-21
+
+### Security
+- Base image Alpine 3.25.1 (was 3.24.4), with every package upgraded at build time.
+- The image no longer carries what Folder-Amazon-Sync never uses, so their vulnerabilities are
+  gone too: the libraries behind Python modules the app doesn't import (SQLite, readline,
+  ncurses, gdbm, bzip2, xz, libffi, mpdecimal, expat), libheif's AVIF decoder (dav1d; browsers
+  show AVIF themselves, HEIC previews still work) and the package manager and build-time tools
+  (apk-tools, musl-utils, scanelf, ssl_client). A test keeps that list in step with the app.
+
+### Changed
+- Dashboard components: @ui-sdk/web 0.1.0-beta.26 (was beta.23).
+- Release workflows: every GitHub Action on its newest release, pinned by commit SHA. CI now
+  checks the built image (dashboard health, HEIC previews) and compares a full vulnerability
+  scan with the published image.
+
 ## [1.9.6] - 2026-12-21
 
 ### Added
