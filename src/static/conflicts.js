@@ -111,6 +111,7 @@ export function initConflicts({ postJSON, notify }) {
   let lastOpen = null;
   let loading = false;
   let saving = false;
+  let applying = false;
 
   const labelFor = (kind, action) => {
     if (typeof action === "string" && action.startsWith("move:")) {
@@ -348,6 +349,8 @@ export function initConflicts({ postJSON, notify }) {
     $("conflicts-discard").querySelector("button").disabled = !n || saving;
     $("conflicts-bar").toggleAttribute("data-dirty", n > 0);
     const pending = data.conflicts.filter((c) => c.decision).length;
+    $("conflicts-apply").hidden = pending === 0 || n > 0;  // unsaved edits: save them first
+    $("conflicts-apply").querySelector("button").disabled = applying;
     $("conflicts-status").textContent = n
       ? `${plural(n, "unsaved decision", "unsaved decisions")}. Save to carry them out.`
       : pending ? `${plural(pending, "decision", "decisions")} saved, carried out by the sync.` : "Nothing decided yet.";
@@ -398,6 +401,21 @@ export function initConflicts({ postJSON, notify }) {
     }
   }
 
+  async function applyNow() {
+    applying = true;
+    updateBar();
+    try {
+      const { res, body } = await postJSON("/api/conflicts/apply", {});
+      if (res.status === 202) notify("Carrying out the decisions", `${plural(body.decisions, "decision", "decisions")}. Nothing else is synced.`, "success");
+      else if (res.status === 409) notify("A run is in progress", "Press this again after it ends. The decisions stay saved.", "warning");
+      else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
+    } catch (e) {
+      notify("Could not start", "The dashboard server did not answer.", "error");
+    }
+    applying = false;
+    updateBar();
+  }
+
   async function save() {
     saving = true;
     updateBar();
@@ -434,6 +452,7 @@ export function initConflicts({ postJSON, notify }) {
     });
   });
   $("conflicts-save").querySelector("button").addEventListener("click", save);
+  $("conflicts-apply").querySelector("button").addEventListener("click", applyNow);
   $("conflicts-discard").querySelector("button").addEventListener("click", () => { edits = {}; render(); });
   $("conflict-note-open").addEventListener("click", () => {
     $("tabs").value = "conflicts";

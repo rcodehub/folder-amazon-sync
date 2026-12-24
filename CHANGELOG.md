@@ -9,6 +9,11 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.13.0] - 2026-12-24
+
+### Added
+- Conflicts: a "Carry out saved decisions now" button (desktop) and "Carry out now" (phone). It runs only the decisions you already saved, straight away, with no sync of the library. It appears when decisions are saved and nothing is waiting to be saved, and it covers a save that had to wait because a run was busy.
+
 ## [1.12.3] - 2026-12-24
 
 ### Fixed

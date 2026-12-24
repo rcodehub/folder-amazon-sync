@@ -117,6 +117,36 @@ class TestConflictsApi(ConflictCase):
         self.assertEqual(self.runs(), [""])
 
 
+class TestApplySavedDecisions(ConflictCase):
+    def apply(self, headers=None):
+        status, _, body = self.request("POST", "/api/conflicts/apply", headers or self.hdr(), {})
+        return status, json.loads(body)
+
+    def test_needs_login_and_csrf(self):
+        self.assertEqual(self.request("POST", "/api/conflicts/apply", {}, {})[0], 401)
+        self.assertEqual(self.request("POST", "/api/conflicts/apply", self.basic(), {})[0], 403)
+
+    def test_nothing_saved_starts_nothing(self):
+        status, body = self.apply()
+        self.assertEqual(status, 400)
+        self.assertIsNone(self.scheduler.pending)
+
+    def test_runs_only_the_saved_decisions_now(self):
+        self.start_loop()
+        self.scheduler.env["FAKE_SLEEP"] = "1.5"  # the save's own run is still going: carrying out is refused
+        self.post_busy = self.post({"a1": "keep_on_amazon_only"})
+        self.assertEqual(self.post_busy[1]["applied"], "now")
+        self.assertTrue(wait_for(lambda: self.scheduler.snapshot()["current"] is not None))
+        status, body = self.apply()
+        self.assertEqual((status, body["decisions"]), (409, 1))
+        self.assertTrue(wait_for(lambda: self.scheduler.snapshot()["current"] is None, timeout=10))
+        self.scheduler.env["FAKE_SLEEP"] = "0"
+        status, body = self.apply()  # later, with nothing running
+        self.assertEqual((status, body["status"], body["decisions"]), (202, "queued", 1))
+        self.assertTrue(wait_for(lambda: self.runs() == ["true", "true"], timeout=10))
+        self.assertTrue(self.scheduler.snapshot()["last"]["resolve_only"])
+
+
 class TestConflictsStatus(ConflictCase):
     def test_status_and_metrics(self):
         data = json.loads(self.request("GET", "/api/status", self.basic())[2])

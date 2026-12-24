@@ -2871,6 +2871,24 @@ class Handler(BaseHTTPRequestHandler):
             body["applied"] = "now" if result == "queued" else "next run"
             self._log(HTTPStatus.OK)
             return self._json(HTTPStatus.OK, body)
+        if path == "/api/conflicts/apply":
+            identity = self._authorized(form)
+            if identity is None:
+                return
+            # carry out the decisions that are already saved, now, without a sync of everything
+            with self.app.conflict_lock:
+                items, _ = read_conflicts(self.app.config.state_dir)
+                saved = read_decisions(self.app.config.state_dir)
+            decided = sum(1 for c in items if action_fits(c, saved.get(c["id"])))
+            if not decided:
+                self._log(HTTPStatus.BAD_REQUEST)
+                return self._json(HTTPStatus.BAD_REQUEST, {"error": "There are no saved decisions to carry out."})
+            result = self.app.scheduler.request_now(False, "conflict decisions", resolve_only=True)
+            self._log(HTTPStatus.ACCEPTED if result == "queued" else HTTPStatus.CONFLICT)
+            if result == "queued":
+                return self._json(HTTPStatus.ACCEPTED, {"status": "queued", "decisions": decided})
+            return self._json(HTTPStatus.CONFLICT, {"status": result, "decisions": decided,
+                                                    "error": "a run is already in progress or queued"})
         if path == "/api/amazon-rescan":
             identity = self._authorized(form)
             if identity is None:

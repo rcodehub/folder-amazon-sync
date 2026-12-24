@@ -60,6 +60,7 @@ export function initConflicts({ postJSON, notify, showView }) {
   let signature = "";
   let loading = false;
   let saving = false;
+  let applying = false;
   let current = false; // the Conflicts screen is on show
   let lastOpen = null;
   const open = new Set();
@@ -203,6 +204,9 @@ export function initConflicts({ postJSON, notify, showView }) {
     $("m-conflicts-save").querySelector("button").disabled = !n || saving;
     $("m-conflicts-discard").querySelector("button").disabled = !n || saving;
     const pending = data.conflicts.filter((c) => c.decision).length;
+    $("m-conflicts-apply").hidden = pending === 0 || n > 0;  // unsaved edits: save them first
+    $("m-conflicts-apply").querySelector("button").disabled = applying;
+    $("m-conflicts-discard").hidden = !$("m-conflicts-apply").hidden;
     $("m-conflicts-status").textContent = n ? `${plural(n, "unsaved decision", "unsaved decisions")}`
       : pending ? `${plural(pending, "decision", "decisions")} saved` : "Nothing decided yet";
   }
@@ -245,6 +249,21 @@ export function initConflicts({ postJSON, notify, showView }) {
     }
   }
 
+  async function applyNow() {
+    applying = true;
+    updateBar();
+    try {
+      const { res, body } = await postJSON("/api/conflicts/apply", {});
+      if (res.status === 202) notify("Carrying out the decisions", `${plural(body.decisions, "decision", "decisions")}. Nothing else is synced.`, "success");
+      else if (res.status === 409) notify("A run is in progress", "Press this again after it ends.", "warning");
+      else notify("Could not start", body.error || `HTTP ${res.status}`, "error");
+    } catch (e) {
+      notify("Could not start", "The server did not answer.", "error");
+    }
+    applying = false;
+    updateBar();
+  }
+
   async function save() {
     saving = true;
     updateBar();
@@ -272,6 +291,7 @@ export function initConflicts({ postJSON, notify, showView }) {
     filterTimer = setTimeout(() => { filter = e.target.value; render(); }, 200);
   });
   $("m-conflicts-save").querySelector("button").addEventListener("click", save);
+  $("m-conflicts-apply").querySelector("button").addEventListener("click", applyNow);
   $("m-conflicts-discard").querySelector("button").addEventListener("click", () => { edits = {}; render(); });
   $("m-conflicts-back").addEventListener("click", () => showView("status", true));
   $("m-conflicts-link").addEventListener("click", () => showView("conflicts", true));
