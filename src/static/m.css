@@ -203,3 +203,42 @@ ui-segmented-control-item { flex: 1; min-height: 2.75rem; display: inline-flex; 
 
 /* a tablet or a landscape phone: let the bottom bar stay compact */
 @media (min-width: 40.01rem) { main { padding-block-start: 1.5rem; } }
+
+/* ---- conflicts ---- */
+.m-back-row { display: flex; align-items: center; gap: 0.75rem; }
+.m-back { min-height: 2.75rem; padding: 0 0.875rem; border-radius: var(--ui-radius); border: 1px solid var(--ui-border); background: var(--app-panel);
+  color: var(--ui-foreground); font: inherit; font-weight: 600; cursor: pointer; }
+.m-conflict-groups { display: grid; gap: 0.875rem; }
+.m-conflict-group > div > h3 { font-size: 1rem; }
+ui-select { display: block; width: 100%; }
+ui-select-trigger > button { min-height: 3rem; width: 100%; font-size: 1rem; }
+.m-folder { display: grid; gap: 0.5rem; padding-top: 0.75rem; border-top: 1px solid var(--ui-border); }
+.m-folder-toggle { display: flex; align-items: flex-start; gap: 0.5rem; min-height: 2.75rem; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.m-chevron { flex-shrink: 0; width: 0.5rem; height: 0.5rem; margin-top: 0.5rem; border-inline-end: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg); transition: transform 0.15s; }
+.m-folder-toggle[aria-expanded="true"] .m-chevron { transform: rotate(45deg); }
+.m-folder-title { display: grid; min-width: 0; }
+.m-folder-name { font-weight: 600; overflow-wrap: anywhere; }
+.m-folder-body { display: grid; gap: 0.75rem; }
+.m-conflict-list { list-style: none; padding: 0; display: grid; gap: 0.75rem; }
+.m-conflict-row { display: grid; gap: 0.375rem; padding: 0.75rem; border-radius: var(--ui-radius); background: var(--ui-muted); }
+.m-conflict-file { font-weight: 600; overflow-wrap: anywhere; }
+.m-conflict-error { color: var(--app-bad); }
+.m-thumbs { display: flex; gap: 0.5rem; }
+.m-thumb { margin: 0; display: grid; gap: 0.25rem; min-width: 0; flex: 1; }
+.m-thumb img { display: block; width: 100%; max-height: 14rem; object-fit: contain; border-radius: 0.5rem; background: var(--ui-background); }
+.m-noprev { display: grid; place-items: center; min-height: 6rem; padding: 0.5rem; border-radius: 0.5rem; border: 1px dashed var(--ui-border);
+  background: transparent; color: var(--ui-muted-foreground); font: inherit; font-size: 0.875rem; }
+button.m-noprev { cursor: pointer; }
+.m-search { display: block; }
+.m-search input { min-height: 3rem; font-size: 1rem; }
+.m-count { font-weight: 400; color: var(--ui-muted-foreground); margin-inline-start: 0.375rem; }
+
+/* save bar: sits right above the bottom bar while the Conflicts screen is open */
+.m-savebar { position: fixed; inset-inline: 0; bottom: calc(var(--m-nav-h) + env(safe-area-inset-bottom)); z-index: 6; display: flex; align-items: center;
+  justify-content: space-between; gap: 0.75rem; padding: 0.625rem 1rem; background: var(--ui-background); border-top: 1px solid var(--ui-border);
+  box-shadow: 0 -4px 12px rgb(0 0 0 / 0.08); }
+.m-savebar[hidden] { display: none; }
+.m-savebar-buttons { display: flex; gap: 0.5rem; }
+.m-savebar-buttons ui-button > button { width: auto; padding-inline: 1rem; min-height: 2.75rem; }

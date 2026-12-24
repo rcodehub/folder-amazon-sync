@@ -9,6 +9,14 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.11.0] - 2026-12-23
+
+### Added
+- Phone view: Conflicts. Decide about conflicts without the full dashboard: one decision for a
+  whole kind of conflict or a whole folder, or photo by photo with pictures, then Save. It opens
+  from the "Decide" button on the Status page or from More, and uses the same decisions as the
+  Conflicts tab.
+
 ## [1.10.0] - 2026-12-23
 
 ### Added

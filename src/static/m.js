@@ -2,6 +2,8 @@
 // small screen. All data goes in with textContent (never innerHTML), so nothing from the log can
 // become markup. Nothing here changes the full dashboard (app.js); it only uses the same API.
 
+import { initConflicts } from "/static/m-conflicts.js";
+
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
 const uiBase = document.querySelector('script[src$="/web.js"]').src.replace(/web\.js$/, "");
@@ -70,18 +72,20 @@ const setDisabled = (uiButton, disabled) => uiButton.toggleAttribute("disabled",
 
 // ---- sections (bottom bar) -----------------------------------------------------------------
 
-const VIEWS = ["status", "run", "activity", "more"];
+const VIEWS = ["status", "run", "activity", "more", "conflicts"];
 let view = "status";
+let conflicts = null;
 
 function showView(name, push) {
   if (!VIEWS.includes(name)) name = "status";
   view = name;
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
   for (const b of document.querySelectorAll(".m-nav button")) {
-    if (b.dataset.view === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    if (b.dataset.view === (name === "conflicts" ? "status" : name)) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   }
   if (push) history.replaceState(null, "", `#${name}`);
   window.scrollTo({ top: 0 });
+  if (conflicts) conflicts.shown(name === "conflicts");
   if (name === "activity") refresh();  // the log is only fetched while it is on screen
 }
 
@@ -178,8 +182,8 @@ function attention(s) {
   }
   if (s.conflicts_open > 0) {
     items.push({ tone: "warn",
-      text: `${num(s.conflicts_open)} photo${s.conflicts_open === 1 ? "" : "s"} need${s.conflicts_open === 1 ? "s" : ""} a decision (Conflicts tab of the full dashboard).`,
-      link: ["/?view=desktop", "Decide"] });
+      text: `${num(s.conflicts_open)} photo${s.conflicts_open === 1 ? "" : "s"} need${s.conflicts_open === 1 ? "s" : ""} a decision.`,
+      action: ["conflicts", "Decide"] });
   }
   const errors = (s.recent_errors || []).length;
   if (errors) {
@@ -561,6 +565,7 @@ function render(s) {
   renderLast(s);
   renderActivity(s);
   renderMore(s);
+  conflicts.update(s);
   const busy = s.running || !!s.pending || s.stopping;
   for (const id of ACTION_BUTTONS) setDisabled($(id), !s.actions_enabled || busy);
   $("m-actions-note").textContent = !s.actions_enabled ? "" : s.stopping ? "Stopping the current run…"
@@ -682,5 +687,6 @@ themeButton.addEventListener("click", () => { if (window.Theme) window.Theme.mod
 window.addEventListener("fas-theme", showMode);
 showMode();
 
+conflicts = initConflicts({ postJSON, notify, showView });
 showView(location.hash.slice(1), false);
 refresh();

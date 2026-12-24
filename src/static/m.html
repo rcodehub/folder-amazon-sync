@@ -153,6 +153,20 @@
     </div>
   </section>
 
+  <!-- CONFLICTS (opened from the Status page or More; not in the bottom bar) -->
+  <section class="m-view" id="view-conflicts" aria-label="Conflicts" hidden>
+    <div class="m-back-row">
+      <button type="button" class="m-back" id="m-conflicts-back">‹ Back</button>
+      <h2>Conflicts</h2>
+    </div>
+    <p class="m-muted" id="m-conflicts-empty" hidden></p>
+    <p class="m-muted small" id="m-conflicts-help">Pick one decision for a whole kind of conflict or a whole folder, or open a folder to decide photo by photo. Nothing happens until you save.</p>
+    <ui-input class="m-search" id="m-conflicts-search-box">
+      <input id="m-conflicts-filter" type="search" placeholder="Search by folder or file name" aria-label="Search conflicts" autocomplete="off" spellcheck="false">
+    </ui-input>
+    <div id="m-conflicts-groups" class="m-conflict-groups"></div>
+  </section>
+
   <!-- MORE -->
   <section class="m-view" id="view-more" aria-label="More" hidden>
     <section class="m-card">
@@ -169,6 +183,7 @@
       <dl class="m-facts" id="m-storage"></dl>
     </section>
     <div class="m-links">
+      <button type="button" class="m-link" id="m-conflicts-link">Conflicts <span class="m-count" id="m-conflicts-link-count"></span></button>
       <a class="m-link" href="/?view=desktop">Open the full dashboard</a>
       <a class="m-link" id="m-photos-link" href="https://www.amazon.com/photos" target="_blank" rel="noopener noreferrer">Amazon Photos ↗</a>
       <button type="button" class="m-link" id="m-theme">Switch to dark mode</button>
@@ -177,9 +192,17 @@
         <button type="submit" class="m-link">Log out</button>
       </form>
     </div>
-    <p class="m-muted small">The full dashboard has Settings, Conflicts, backup and restore, and Amazon sign-in.</p>
+    <p class="m-muted small">The full dashboard has Settings, backup and restore, and Amazon sign-in.</p>
   </section>
 </main>
+
+<div class="m-savebar" id="m-conflicts-bar" hidden>
+  <span class="m-muted small" id="m-conflicts-status" aria-live="polite"></span>
+  <div class="m-savebar-buttons">
+    <ui-button id="m-conflicts-discard"><button type="button" disabled>Discard</button></ui-button>
+    <ui-button id="m-conflicts-save"><button type="button" data-variant="solid" disabled>Save</button></ui-button>
+  </div>
+</div>
 
 <nav class="m-nav" aria-label="Sections">
   <button type="button" data-view="status" aria-current="page"><span class="m-nav-icon" aria-hidden="true">◉</span><span>Status</span></button>

@@ -89,15 +89,16 @@ class TestPhonePage(MobileCase):
         self.assertEqual(self.get("/m", DESKTOP, session)[0], 200)
 
     def test_page_script_and_style_are_served(self):
-        for path in ("/static/m.js", "/static/m.css"):
+        for path in ("/static/m.js", "/static/m.css", "/static/m-conflicts.js"):
             self.assertEqual(self.request("GET", path)[0], 200, path)
 
     def test_every_element_the_script_uses_exists(self):
         root = Path(__file__).resolve().parent.parent / "src" / "static"
         html = (root / "m.html").read_text()
-        js = (root / "m.js").read_text()
+        js = (root / "m.js").read_text() + (root / "m-conflicts.js").read_text()
         ids = set(re.findall(r'\bid="([^"]+)"', html))
         used = set(re.findall(r'\$\("([^"]+)"\)', js))
+        used |= set(re.findall(r'"(m-conflicts-[a-z-]+)"', js))  # ids listed in arrays
         self.assertEqual(sorted(used - ids), [])
         self.assertEqual(sorted(i for i in ids if len(re.findall(r'\bid="%s"' % re.escape(i), html)) > 1), [])
 
