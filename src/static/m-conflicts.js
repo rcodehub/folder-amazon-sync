@@ -212,7 +212,8 @@ export function initConflicts({ postJSON, notify, showView }) {
     const empty = $("m-conflicts-empty");
     empty.hidden = items.length > 0;
     empty.textContent = items.length ? "" : "No conflicts. Photos deleted on only one side, photos that differ, and photos with a different namesake on Amazon show up here.";
-    for (const id of ["m-conflicts-help", "m-conflicts-search-box"]) $(id).hidden = items.length === 0;
+    $("m-conflicts-help").hidden = items.length === 0;
+    $("m-conflicts-search-box").hidden = items.length === 0;
     const q = filter.trim().toLowerCase();
     const rows = q ? items.filter((c) => String(c.rel).toLowerCase().includes(q)) : items;
     const parts = [];

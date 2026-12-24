@@ -9,6 +9,16 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.12.0] - 2026-12-23
+
+### Added
+- Phone view: sign in to Amazon (and sign out) without the full dashboard, the same steps as on
+  the full dashboard.
+- Phone view: "Clear list" for the errors, "Clear log" (asks first), a dry run mode switch next to
+  the schedule (asks before turning it off), and What's new (the version history).
+- Phone view: what the last run did, by category (uploaded, downloaded, errors, held back, …),
+  each one a tap away from its file list.
+
 ## [1.11.0] - 2026-12-23
 
 ### Added

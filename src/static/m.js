@@ -3,6 +3,7 @@
 // become markup. Nothing here changes the full dashboard (app.js); it only uses the same API.
 
 import { initConflicts } from "/static/m-conflicts.js";
+import { initMore } from "/static/m-more.js";
 
 const $ = (id) => document.getElementById(id);
 const csrf = document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -75,6 +76,7 @@ const setDisabled = (uiButton, disabled) => uiButton.toggleAttribute("disabled",
 const VIEWS = ["status", "run", "activity", "more", "conflicts"];
 let view = "status";
 let conflicts = null;
+let moreTools = null;
 
 function showView(name, push) {
   if (!VIEWS.includes(name)) name = "status";
@@ -147,7 +149,7 @@ function hero(s) {
   if (s.pending) return { tone: "warn", state: "queued", title: "Sync queued", sub: next, next: "" };
   if (!info.active) {
     return { tone: "bad", state: "bad", title: "Not signed in to Amazon",
-      sub: "Nothing is synced until you sign in. Open the full dashboard to sign in.", next: "" };
+      sub: "Nothing is synced until you sign in. Open More to sign in.", next: "" };
   }
   if (last && last.result !== "ok" && !(last.result === "auth" && signedInAfter(s, last))) {
     return { tone: TONE_OF_RESULT[last.result] || "warn", state: "bad", title: "Last run had a problem",
@@ -178,7 +180,7 @@ function attention(s) {
   const items = [];
   const info = s.amazon_login || {};
   if (!info.active && !s.running) {
-    items.push({ tone: "bad", text: "Sign in to Amazon to start syncing.", link: ["/?view=desktop", "Sign in"] });
+    items.push({ tone: "bad", text: "Sign in to Amazon to start syncing.", action: ["more", "Sign in"] });
   }
   if (s.conflicts_open > 0) {
     items.push({ tone: "warn",
@@ -434,11 +436,13 @@ async function loadHeadline(last) {
   if (key === reportKey) return;
   reportKey = key;
   reportHeadline = "";
+  if (!last && moreTools) moreTools.setReport(null);
   if (last) {
     try {
       const res = await fetch("/api/report", { credentials: "same-origin", headers: { Accept: "application/json" } });
       const report = res.ok ? await res.json() : null;
       if (report && !report.none && Array.isArray(report.categories)) reportHeadline = headlineOf(report);
+      if (moreTools) moreTools.setReport(report);
     } catch (e) { /* keep none */ }
   }
   renderLast(lastStatus);
@@ -541,7 +545,7 @@ function renderMore(s) {
   if (info.device_name) rows.push(["Device", info.device_name]);
   if (info.marketplace) rows.push(["Marketplace", `amazon.${info.marketplace}`]);
   setFacts($("m-amazon"), rows);
-  $("m-amazon-hint").textContent = info.active ? "" : "Sign in from the full dashboard (Open the full dashboard, below).";
+  $("m-amazon-hint").textContent = info.active ? "" : "Nothing is synced until you sign in once.";
   if (/^[a-z.]{2,6}$/.test(info.marketplace || "")) $("m-photos-link").href = `https://www.amazon.${info.marketplace}/photos`;
   const names = { photo: "Photos", video: "Videos", other: "Other files" };
   const storage = Object.entries(s.storage || {}).map(([k, v]) => [names[k] || k, `${num(v.count)} · ${v.size}`]);
@@ -566,6 +570,7 @@ function render(s) {
   renderActivity(s);
   renderMore(s);
   conflicts.update(s);
+  moreTools.update(s);
   const busy = s.running || !!s.pending || s.stopping;
   for (const id of ACTION_BUTTONS) setDisabled($(id), !s.actions_enabled || busy);
   $("m-actions-note").textContent = !s.actions_enabled ? "" : s.stopping ? "Stopping the current run…"
@@ -645,8 +650,9 @@ const ACTIONS = {
 
 const confirmDialog = $("m-confirm");
 let confirmGo = null;
-function ask(title, text, go) {
+function ask(title, text, go, yes = "Start") {
   $("m-confirm-title").textContent = title;
+  $("m-confirm-yes").querySelector("button").textContent = yes;
   $("m-confirm-text").textContent = text;
   confirmGo = go;
   confirmDialog.setAttribute("open", "");
@@ -688,5 +694,6 @@ window.addEventListener("fas-theme", showMode);
 showMode();
 
 conflicts = initConflicts({ postJSON, notify, showView });
+moreTools = initMore({ postJSON, notify, ask, refresh });
 showView(location.hash.slice(1), false);
 refresh();
