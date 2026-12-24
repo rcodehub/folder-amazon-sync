@@ -281,6 +281,13 @@ class AmazonNoAccess(AmazonError):
 
 
 NO_ACCESS_CODE = "APP_ID_DOES_NOT_HAVE_ACCESS"
+# Amazon answers 403 for a write on an item in the Amazon trash ("Cannot move a node with status
+# TRASH"). That is about the item, not about the sign-in: the sign-in must not be dropped for it.
+NODE_STATUS_ERROR = re.compile(r"cannot [a-z ]+ a node with status", re.I)
+
+
+def _is_node_state_error(code: int, body: str) -> bool:
+    return code == 403 and bool(NODE_STATUS_ERROR.search(body or ""))
 
 
 # Configuration
@@ -1173,6 +1180,8 @@ def _amazon_call(url: str, *, data=None, method: str | None = None,
             body = _error_body(e)
             if e.code == 403 and NO_ACCESS_CODE in body:
                 raise AmazonNoAccess(e.code, body) from None
+            if _is_node_state_error(e.code, body):
+                raise AmazonError(e.code, body) from None
             if e.code in (401, 403) or 300 <= e.code < 400:
                 # 3xx: Amazon sends expired sessions to the sign-in page
                 raise AmazonAuthError(e.code, body) from None
@@ -2844,6 +2853,17 @@ def place_in_folders(state: dict, tree: _FolderTree) -> int:
         except (AmazonAuthError, StopRequested):
             save_state(state)
             raise
+        except AmazonError as e:
+            if not _is_node_state_error(e.code, e.body):
+                log.error(f"  Moving {rel} into the Amazon folder '{where}' failed: {e}")
+                REPORT.add("errors", rel, f"move into its Amazon folder: {e}")
+                errors += 1
+                continue
+            # the photo is in the Amazon trash: Amazon doesn't move it. It is not an error of this
+            # run and not a reason to retry every run; the Conflicts tab handles photos in the trash
+            log.warning(f"  Not moving {rel} into the Amazon folder '{where}': it is in the Amazon trash")
+            placed[node] = PLACED_ELSEWHERE
+            continue
         except Exception as e:  # noqa: BLE001 - one photo failing must not stop the others
             log.error(f"  Moving {rel} into the Amazon folder '{where}' failed: {e}")
             REPORT.add("errors", rel, f"move into its Amazon folder: {e}")

@@ -96,6 +96,7 @@ class AmazonBackend:
         self.reject_slash_names = False  # Amazon refuses "/" in names (HTTP 400 invalid node name)  # "AVAILABLE" or "-" (no status field): see query()
         self.calls = []  # (method, url, body)
         self.fail_next = []  # (predicate(method, url), status, headers[, body])
+        self.move_refused = set()  # node ids Amazon trashed since the library was read: moving one is a 403
         self.no_access = set()  # node ids another Amazon app owns: 403 APP_ID_DOES_NOT_HAVE_ACCESS
         self.amazon_status = None  # every Amazon call fails with this code
         self.gzip_children = False
@@ -329,6 +330,9 @@ class AmazonBackend:
             node = self.nodes.get(child)
             if node is None or body["fromParent"] not in (node.get("parents") or []):
                 raise HTTPError(url, 404, "nf", {}, io.BytesIO(b"{}"))
+            if node.get("status") == "TRASH" or child in self.move_refused:  # what Amazon answers: 403, but nothing about the sign-in
+                raise HTTPError(url, 403, "Forbidden", {}, io.BytesIO(
+                    b'{"message":"Cannot move a node with status TRASH"}'))
             node["parents"] = [target if p == body["fromParent"] else p for p in node["parents"]]
             self.moves.append((child, body["fromParent"], target))
             return FakeResponse(node)

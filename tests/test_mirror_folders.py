@@ -116,6 +116,25 @@ class TestMoveExistingUploads(MirrorCase):
         self.assertEqual(self.run_sync(**ON), folder_sync.EXIT_OK, self.output)
         self.assertEqual(len(self.backend.moves), 2)
 
+    def test_a_photo_in_the_amazon_trash_is_not_moved_and_does_not_end_the_sign_in(self):
+        """Amazon answers 403 "Cannot move a node with status TRASH". That is about the photo,
+        not the sign-in: the run goes on, the other photos are moved, and it isn't tried again."""
+        self.put("2024/Beach/a.jpg", b"one")
+        self.put("Family/b.jpg", b"two")
+        self.assertEqual(self.run_sync(), folder_sync.EXIT_OK, self.output)  # flat, the old way
+        trashed = self.state()["synced"]["2024/Beach/a.jpg"]
+        self.backend.move_refused.add(trashed)  # trashed on Amazon after the library was last read
+        self.assertEqual(self.run_sync(**ON), folder_sync.EXIT_OK, self.output)
+        self.assertNotIn("Sign in again", self.output)
+        self.assertIn("it is in the Amazon trash", self.output)
+        self.assertEqual(self.where()["Family/b.jpg"], "Family")  # the rest was moved
+        self.assertIn("2024/Beach/a.jpg", self.report()["warnings"]["items"][0][0])
+        self.assertNotIn("errors", self.report())
+        attempts = sum(1 for m, u, _ in self.backend.calls if m == "POST" and "/children" in u and trashed not in u)
+        self.run_sync(**ON)
+        self.assertNotIn("in the Amazon trash", self.output)  # not tried again
+        self.assertEqual(sum(1 for m, u, _ in self.backend.calls if m == "POST" and "/children" in u and trashed not in u), attempts)
+
     def test_a_photo_moved_to_another_folder_here_moves_on_amazon(self):
         self.put("Inbox/a.jpg", b"photo")
         self.run_sync(**ON)

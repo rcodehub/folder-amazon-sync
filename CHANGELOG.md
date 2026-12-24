@@ -9,6 +9,14 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.12.2] - 2026-12-24
+
+### Fixed
+- A photo in the Amazon trash no longer ends the run with "sign-in expired". Amazon answers
+  `403 Cannot move a node with status TRASH` when a photo is moved into its Amazon folder after it
+  was trashed on Amazon; that was treated like a revoked sign-in and aborted the run. It is now a
+  warning for that photo (it is left where it is and not tried again), and the run goes on.
+
 ## [1.12.1] - 2026-12-23
 
 ### Changed
