@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="csrf-token" content="{{csrf}}">
+<meta name="color-scheme" content="light dark">
+<!-- no nonce: ui-sdk then adopts constructed style sheets, which style-src 'self' allows -->
+<meta property="csp-nonce">
+<title>Folder-Amazon-Sync</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="{{ui}}/web.css">
+<link rel="stylesheet" href="/static/m.css">
+<script type="module" src="{{ui}}/web.js"></script>
+<script type="module" src="/static/m.js"></script>
+</head>
+<body>
+<header class="m-top">
+  <span class="m-logo" aria-hidden="true"></span>
+  <div class="m-title">
+    <h1>Folder-Amazon-Sync</h1>
+    <p class="m-sub" id="m-version"></p>
+  </div>
+  <span class="m-badge" id="m-badge" hidden></span>
+</header>
+
+<main>
+  <p class="m-note m-bad" id="m-conn" role="alert" hidden>Cannot reach the server. Retrying…</p>
+
+  <!-- STATUS -->
+  <section class="m-view" id="view-status" aria-label="Status">
+    <div class="m-hero" id="m-hero" data-tone="idle">
+      <div class="m-hero-row">
+        <span class="m-dot" id="m-dot" aria-hidden="true"></span>
+        <h2 id="m-hero-title">Loading…</h2>
+      </div>
+      <p class="m-hero-sub" id="m-hero-sub" aria-live="polite"></p>
+      <p class="m-hero-next" id="m-hero-next"></p>
+    </div>
+
+    <div class="m-attention" id="m-attention"></div>
+
+    <section class="m-card" id="m-progress-card" aria-labelledby="m-progress-title" hidden>
+      <div class="m-card-head">
+        <h2 id="m-progress-title">Sync running</h2>
+        <span class="m-live" id="m-live" data-state="live"><span class="m-live-dot" aria-hidden="true"></span><span id="m-live-text">Live</span></span>
+      </div>
+      <p class="m-steps" id="m-steps" hidden></p>
+      <ui-progress id="m-progress">
+        <ui-progress-label id="m-progress-label">Starting…</ui-progress-label>
+        <ui-progress-value></ui-progress-value>
+        <ui-progress-track><ui-progress-indicator></ui-progress-indicator></ui-progress-track>
+      </ui-progress>
+      <p class="m-now" id="m-now" hidden></p>
+      <p class="m-muted" id="m-progress-detail"></p>
+      <dl class="m-stats-inline" id="m-progress-stats"></dl>
+      <ol class="m-activity" id="m-progress-activity" aria-label="Latest activity" hidden></ol>
+      <div class="m-buttons">
+        <ui-button id="m-pause"><button type="button">Pause</button></ui-button>
+        <ui-alert-dialog id="m-stop-dialog">
+          <ui-alert-dialog-trigger id="m-stop-trigger"><button type="button" data-variant="destructive">Stop</button></ui-alert-dialog-trigger>
+          <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+          <ui-alert-dialog-content hidden>
+            <ui-alert-dialog-title>Stop this run?</ui-alert-dialog-title>
+            <ui-alert-dialog-description>The run stops at the next safe point. Everything done so far is kept.</ui-alert-dialog-description>
+            <div class="m-dialog-buttons">
+              <ui-alert-dialog-close><button type="button">Keep running</button></ui-alert-dialog-close>
+              <ui-alert-dialog-close id="m-stop-confirm" value="confirm" action><button type="button" data-variant="destructive">Stop</button></ui-alert-dialog-close>
+            </div>
+          </ui-alert-dialog-content>
+        </ui-alert-dialog>
+      </div>
+      <p class="m-muted" id="m-control-note" aria-live="polite"></p>
+    </section>
+
+    <section class="m-card" id="m-last-card" aria-labelledby="m-last-title">
+      <div class="m-card-head">
+        <h2 id="m-last-title">Last run</h2>
+        <span class="m-muted" id="m-last-when"></span>
+      </div>
+      <p class="m-result" id="m-result" data-result="none"><span class="m-result-dot" aria-hidden="true"></span><span id="m-result-text">No run yet</span></p>
+      <p class="m-headline" id="m-headline" hidden></p>
+      <div class="m-tiles" id="m-tiles"></div>
+      <ul class="m-held" id="m-held" hidden></ul>
+    </section>
+  </section>
+
+  <!-- RUN -->
+  <section class="m-view" id="view-run" aria-label="Run" hidden>
+    <p class="m-muted" id="m-actions-note" aria-live="polite"></p>
+    <div class="m-action m-action-main">
+      <div class="m-action-text">
+        <h3>Sync now</h3>
+        <p id="m-sync-desc">Upload new and changed photos to Amazon Photos.</p>
+      </div>
+      <ui-button id="a-sync" disabled><button type="button" data-variant="solid">Sync now</button></ui-button>
+    </div>
+    <div class="m-action">
+      <div class="m-action-text">
+        <h3>Dry run</h3>
+        <p>See what a sync would do, without changing anything.</p>
+      </div>
+      <ui-button id="a-dry" disabled><button type="button">Dry run</button></ui-button>
+    </div>
+    <h2 class="m-section">More actions</h2>
+    <div class="m-action">
+      <div class="m-action-text">
+        <h3>Download from Amazon</h3>
+        <p>Bring photos that are only on Amazon into your folder, once.</p>
+      </div>
+      <ui-button id="a-download" disabled><button type="button">Download</button></ui-button>
+    </div>
+    <div class="m-action">
+      <div class="m-action-text">
+        <h3>Re-upload missing</h3>
+        <p>Check every photo against Amazon and upload the missing ones again.</p>
+      </div>
+      <ui-button id="a-repair" disabled><button type="button">Check</button></ui-button>
+    </div>
+    <div class="m-action">
+      <div class="m-action-text">
+        <h3>Verify contents</h3>
+        <p>Compare every photo with its Amazon copy. Reads the whole folder.</p>
+      </div>
+      <ui-button id="a-verify" disabled><button type="button">Verify</button></ui-button>
+    </div>
+    <div class="m-action">
+      <div class="m-action-text">
+        <h3>Albums from Amazon folders</h3>
+        <p>Make an album for every folder in Amazon's Folders tab. Preview first.</p>
+      </div>
+      <div class="m-buttons-col">
+        <ui-button id="a-albums-preview" disabled><button type="button">Preview</button></ui-button>
+        <ui-button id="a-albums" disabled><button type="button">Make albums</button></ui-button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ACTIVITY -->
+  <section class="m-view" id="view-activity" aria-label="Activity" hidden>
+    <ui-segmented-control id="m-activity-switch" default-value="errors" aria-label="Show">
+      <ui-segmented-control-indicator></ui-segmented-control-indicator>
+      <ui-segmented-control-item value="errors">Errors <span class="m-count" id="m-error-count"></span></ui-segmented-control-item>
+      <ui-segmented-control-item value="log">Log</ui-segmented-control-item>
+    </ui-segmented-control>
+    <div id="m-errors-box">
+      <p class="m-muted" id="m-errors-empty">No errors or warnings in the recent log.</p>
+      <ol class="m-errors" id="m-errors"></ol>
+    </div>
+    <div id="m-log-box" hidden>
+      <p class="m-muted small">The newest lines of the sync log.</p>
+      <div class="m-log" id="m-log" role="log" aria-label="Sync log lines"><p class="m-muted">Loading…</p></div>
+    </div>
+  </section>
+
+  <!-- MORE -->
+  <section class="m-view" id="view-more" aria-label="More" hidden>
+    <section class="m-card">
+      <h2>Schedule</h2>
+      <dl class="m-facts" id="m-schedule"></dl>
+    </section>
+    <section class="m-card">
+      <h2>Amazon</h2>
+      <dl class="m-facts" id="m-amazon"></dl>
+      <p class="m-muted" id="m-amazon-hint"></p>
+    </section>
+    <section class="m-card" id="m-storage-card" hidden>
+      <h2>Amazon storage</h2>
+      <dl class="m-facts" id="m-storage"></dl>
+    </section>
+    <div class="m-links">
+      <a class="m-link" href="/?view=desktop">Open the full dashboard</a>
+      <a class="m-link" id="m-photos-link" href="https://www.amazon.com/photos" target="_blank" rel="noopener noreferrer">Amazon Photos ↗</a>
+      <button type="button" class="m-link" id="m-theme">Switch to dark mode</button>
+      <form method="post" action="/logout" id="m-logout" hidden>
+        <input type="hidden" name="csrf" value="{{csrf}}">
+        <button type="submit" class="m-link">Log out</button>
+      </form>
+    </div>
+    <p class="m-muted small">The full dashboard has Settings, Conflicts, backup and restore, and Amazon sign-in.</p>
+  </section>
+</main>
+
+<nav class="m-nav" aria-label="Sections">
+  <button type="button" data-view="status" aria-current="page"><span class="m-nav-icon" aria-hidden="true">◉</span><span>Status</span></button>
+  <button type="button" data-view="run"><span class="m-nav-icon" aria-hidden="true">⟳</span><span>Run</span></button>
+  <button type="button" data-view="activity"><span class="m-nav-icon" aria-hidden="true">≡</span><span>Activity</span><span class="m-nav-count" id="m-nav-count" hidden></span></button>
+  <button type="button" data-view="more"><span class="m-nav-icon" aria-hidden="true">⋯</span><span>More</span></button>
+</nav>
+
+<ui-alert-dialog id="m-confirm">
+  <ui-alert-dialog-backdrop hidden></ui-alert-dialog-backdrop>
+  <ui-alert-dialog-content hidden>
+    <ui-alert-dialog-title id="m-confirm-title">Start?</ui-alert-dialog-title>
+    <ui-alert-dialog-description id="m-confirm-text"></ui-alert-dialog-description>
+    <div class="m-dialog-buttons">
+      <ui-alert-dialog-close><button type="button">Cancel</button></ui-alert-dialog-close>
+      <ui-alert-dialog-close id="m-confirm-yes" value="confirm" action><button type="button" data-variant="solid">Start</button></ui-alert-dialog-close>
+    </div>
+  </ui-alert-dialog-content>
+</ui-alert-dialog>
+</body>
+</html>

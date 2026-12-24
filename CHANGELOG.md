@@ -9,6 +9,15 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.10.0] - 2026-12-23
+
+### Added
+- Phone view at `/m`: status at a glance, run actions with confirmations, progress with Pause and
+  Stop, recent errors and the log, schedule and Amazon sign-in. Phones that open the dashboard are
+  sent there automatically; tablets and computers keep the full dashboard. "Open the full
+  dashboard" (phone) and "Phone view" (full dashboard) switch between them; the choice for the
+  full dashboard is remembered in a cookie that "Phone view" clears.
+
 ## [1.9.7] - 2026-12-21
 
 ### Security

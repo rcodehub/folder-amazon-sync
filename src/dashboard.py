@@ -64,6 +64,10 @@ SYNC_MODULE = "folder_sync"  # its device-login steps power the "Sign in to Amaz
 LOGIN_TTL = 15 * 60  # a started Amazon sign-in can be finished for this long
 MAX_LOGIN_ADDRESS = 8192  # the pasted maplanding address
 COOKIE_NAME = "fas_session"
+VIEW_COOKIE = "fas_view"  # "desktop" = stay on the full dashboard (set by /?view=desktop, cleared by /m)
+# Phones get the phone view at "/". Tablets (iPad, Android without "Mobile") and computers keep the full dashboard.
+PHONE_AGENT = re.compile(r"Mobi|iPhone|iPod|Windows Phone", re.I)
+TABLET_AGENT = re.compile(r"iPad|Tablet|Kindle|Silk", re.I)
 
 EXIT_MEANINGS = {
     0: ("ok", "Success"),
@@ -2695,12 +2699,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._redirect("/")
             return self._page("login.html", {"error": ""})
         if path == "/":
+            if parse_qs(urlsplit(self.path).query).get("view", [""])[0] == "desktop":
+                # the phone view's "Open the full dashboard": remember it for this browser
+                return self._redirect("/", {"Set-Cookie": f"{VIEW_COOKIE}=desktop; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"})
             identity = self._require_auth(html=True)
             if identity is None:
                 return
+            if self._wants_phone_view():
+                return self._redirect("/m")
             return self._page("index.html", {
                 "csrf": self.app.csrf_token(identity),
             })
+        if path == "/m":
+            identity = self._require_auth(html=True)
+            if identity is None:
+                return
+            # opening the phone view on purpose also ends an earlier "full dashboard" choice
+            return self._page("m.html", {"csrf": self.app.csrf_token(identity)}, headers={
+                "Set-Cookie": f"{VIEW_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
         if path == "/api/preview":
             if self._require_auth() is None:
                 return
@@ -3132,12 +3148,19 @@ class Handler(BaseHTTPRequestHandler):
         ctype = CONTENT_TYPES.get(file.suffix, "application/octet-stream")
         return self._send(HTTPStatus.OK, body, ctype, cache=UI_SDK_PATH in path)
 
-    def _page(self, name, values, status=HTTPStatus.OK):
+    def _page(self, name, values, status=HTTPStatus.OK, headers=None):
         template = (STATIC_DIR / name).read_text(encoding="utf-8")
         values = {**values, "ui": UI_SDK_PATH}
         for key, value in values.items():
             template = template.replace("{{" + key + "}}", _html_escape(str(value)))
-        self._send(status, self._scrub(template), "text/html; charset=utf-8")
+        self._send(status, self._scrub(template), "text/html; charset=utf-8", headers)
+
+    def _wants_phone_view(self):
+        """True for a phone that has not chosen the full dashboard (cookie set by /?view=desktop)."""
+        if self._cookie(VIEW_COOKIE) == "desktop":
+            return False
+        agent = self.headers.get("User-Agent", "")
+        return bool(PHONE_AGENT.search(agent)) and not TABLET_AGENT.search(agent)
 
     def _scrub(self, data):
         """Last line of defence: no configured secret value leaves in any response."""

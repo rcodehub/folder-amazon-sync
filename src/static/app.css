@@ -248,6 +248,10 @@ main {
 .version-button:hover { color: var(--ui-foreground); background: var(--ui-muted); }
 .version-button:focus-visible { outline: 2px solid var(--ui-ring-border); outline-offset: 2px; }
 .version-button:empty { display: none; }
+.phone-link { display: inline-flex; align-items: center; align-self: center; font-size: 0.875rem; padding: 0.25rem 0.75rem;
+  border: 1px solid var(--ui-border); border-radius: 999px; color: var(--ui-muted-foreground); text-decoration: none; }
+.phone-link:hover { color: var(--ui-foreground); background: var(--ui-muted); }
+.phone-link:focus-visible { outline: 2px solid var(--ui-ring-border); outline-offset: 2px; }
 .changelog-dialog { width: min(40rem, calc(100vw - 2rem)); }
 .changelog-list { max-height: min(60vh, 34rem); overflow-y: auto; padding-right: 0.25rem; display: grid; gap: 1.25rem;
   overscroll-behavior: contain; }
