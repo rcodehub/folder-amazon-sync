@@ -9,6 +9,14 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.12.3] - 2026-12-24
+
+### Fixed
+- A two-way sync no longer downloads photos that are in the Amazon trash. Moving a photo to the
+  trash does not always show up in Amazon's "changed since" answer, so the library index kept it
+  as available. The trash is now read whenever its size differs from the last run (one cheap count
+  per run otherwise) and its photos are left out of the index.
+
 ## [1.12.2] - 2026-12-24
 
 ### Fixed

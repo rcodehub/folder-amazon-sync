@@ -29,7 +29,7 @@ class IndexCase(FolderTestCase):
         return out
 
     def listing_filters(self):
-        return [f for f in self.filters() if "contentType" in f]
+        return [f for f in self.filters() if "contentType" in f and "status:(TRASH*)" not in f]
 
     def index(self):
         return json.loads((self.state_dir / "amazon_index.json").read_text())
@@ -78,6 +78,25 @@ class TestIndex(IndexCase):
         self.run_and_reset()
         self.assertNotIn(other, self.index()["nodes"])
         self.assertIn("1 removed since the last read", self.output)
+
+    def test_trashed_without_showing_up_as_changed_is_not_downloaded(self):
+        """Trashing doesn't always change a photo's modifiedDate, so "changed since" misses it; a
+        two-way sync must not download the photo from the Amazon trash."""
+        self.run_and_reset()
+        gone = self.backend.add_remote("IMG_5.jpg", PHONE)
+        for node in self.backend.nodes.values():
+            node["modifiedDate"] = "2020-01-01T00:00:00.000Z"
+        self.backend.nodes[gone]["status"] = "TRASH"  # no touch(): nothing "changed"
+        index = self.index()
+        index["nodes"][gone] = {"id": gone, "name": "IMG_5.jpg", "kind": "FILE", "status": "AVAILABLE",
+                                "parents": ["root"], "contentProperties": {"md5": "x", "size": 1, "contentType": "image/jpeg"}}
+        (self.state_dir / "amazon_index.json").write_text(json.dumps(index))
+        self.assertEqual(self.run_and_reset(), folder_sync.EXIT_OK, self.output)
+        self.assertFalse((self.src / "IMG_5.jpg").exists())
+        self.assertIn("1 photo(s) are in the Amazon trash and are left out", self.output)
+        self.assertNotIn(gone, self.index()["nodes"])
+        self.run_and_reset()  # the trash is only read again when its size changes
+        self.assertEqual(len([f for f in self.filters() if "TRASH" in f]), 1)  # just the count
 
     def test_full_read_after_the_set_days(self):
         self.run_and_reset()

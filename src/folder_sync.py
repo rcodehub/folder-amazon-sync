@@ -3518,7 +3518,30 @@ def _changed_listing(index: dict, types: str) -> dict[str, dict]:
         _LISTING_PROGRESS.clear()
     if added or removed:
         log.info(f"Amazon Photos library: {added} new, {removed} removed since the last read")
+    _drop_trashed(index, types)
     return {i: dict(n) for i, n in index["nodes"].items()}
+
+
+def _drop_trashed(index: dict, types: str) -> None:
+    """Photos moved to the Amazon trash do not always show up as "changed since": the index would
+    keep them as available (and a two-way sync would download them again). The trash is read
+    whenever its size differs from the last time; photos found in it leave the index."""
+    filters = [f"kind:(FILE*) AND contentProperties.contentType:({prefix}*) AND status:(TRASH*)"
+               for prefix, wanted in (("image", "IMAGE"), ("video", "VIDEO")) if wanted in SYNC_TYPES]
+    try:
+        count = sum(_node_count(f) for f in filters)
+        if count == index.get("trash_count"):
+            return
+        ids = {n["id"] for f in filters for n in list_nodes_windowed(f) if isinstance(n, dict) and n.get("id")}
+    except (AmazonAuthError, StopRequested):
+        raise
+    except Exception as e:  # noqa: BLE001 - the next run asks again
+        log.warning(f"Could not read the Amazon trash to leave its photos out ({e})")
+        return
+    dropped = sum(index["nodes"].pop(i, None) is not None for i in ids)
+    index["trash_count"] = count
+    if dropped:
+        log.info(f"Amazon Photos library: {dropped} photo(s) are in the Amazon trash and are left out")
 
 
 def _full_listing() -> dict[str, dict]:
