@@ -9,6 +9,12 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.12.1] - 2026-12-23
+
+### Changed
+- Phone view, Amazon sign-in: the steps now explain how to get the full address on a phone
+  (browser menu, Share, Copy link), since phone browsers often show only the site name.
+
 ## [1.12.0] - 2026-12-23
 
 ### Added
