@@ -363,6 +363,11 @@ SETTINGS_SCHEMA = (
     _s("VERSION_CHECK", "integrations", "Check for updates", "bool", "true",
        "Ask GitHub every 12 hours whether a newer release exists. Nothing is installed automatically."),
     _s("METRICS", "integrations", "Prometheus metrics", "bool", "false", "Serve /metrics on the dashboard port."),
+    _s("DASHBOARD_ALLOWED_HOSTS", "integrations", "Extra names the dashboard answers to", "text", "",
+       "Only matters while the dashboard has no password. Without one it answers to IP addresses, one-word "
+       "names such as tower, and local names (.local, .lan, .home, .ts.net for Tailscale). Add other names "
+       "here, comma-separated, e.g. photos.example.com, *.home.example.com. With a password every name works.",
+       max=500),
 )
 SETTINGS_BY_KEY = {f["key"]: f for f in SETTINGS_SCHEMA}
 SETTINGS_SECTIONS = (
@@ -373,7 +378,7 @@ SETTINGS_SECTIONS = (
 # applied by the dashboard itself as soon as they are saved; everything else from the next run
 LIVE_SETTINGS = frozenset({"SYNC_INTERVAL_HOURS", "METRICS",
                            "VERSION_CHECK", "AP_TLD", "AP_USER_AGENT", "TRANSFER_WINDOW", "TRANSFER_TIMEZONE",
-                           "HEALTHCHECK_URL"})
+                           "HEALTHCHECK_URL", "DASHBOARD_ALLOWED_HOSTS"})
 
 
 def _bool_text(value):

@@ -9,6 +9,11 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.13.2] - 2026-12-28
+
+### Added
+- Settings, Integrations: "Extra names the dashboard answers to" (`DASHBOARD_ALLOWED_HOSTS`). Applies at once, no restart.
+
 ## [1.13.1] - 2026-12-28
 
 ### Fixed
