@@ -588,8 +588,8 @@ def ignored_variables(environ, saved):
 # Without a password the dashboard is open to the LAN. A web page on the internet could still
 # reach it through DNS rebinding (its own name pointed at this server's address), so an open
 # dashboard only answers to names a LAN uses: an IP address, a one-word name such as "tower",
-# a local suffix, or a name listed in DASHBOARD_ALLOWED_HOSTS (e.g. a reverse proxy's name).
-LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".localhost")
+# a local suffix (including Tailscale's .ts.net, which only your tailnet can resolve), or a name listed in DASHBOARD_ALLOWED_HOSTS (e.g. a reverse proxy's name).
+LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain", ".localhost", ".ts.net")
 
 
 def parse_allowed_hosts(text):

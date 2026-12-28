@@ -9,6 +9,11 @@ The oldest entries (0.1.0) describe how it started: as a folder-only spin-off of
 [rcodehub/immich-amazon-sync](https://github.com/rcodehub/immich-amazon-sync), whose Amazon
 Photos code goes back to [vanessa/immich-amazon-sync](https://github.com/vanessa/immich-amazon-sync).
 
+## [1.13.1] - 2026-12-28
+
+### Fixed
+- A dashboard without a password now answers to Tailscale names (`*.ts.net`), which only your own tailnet can resolve. They used to be refused with "Set a password, or add this name to DASHBOARD_ALLOWED_HOSTS".
+
 ## [1.13.0] - 2026-12-24
 
 ### Added

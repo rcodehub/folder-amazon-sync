@@ -172,7 +172,7 @@ class TestOpenDashboardHostCheck(DashboardCase):
 
     def test_local_names_only(self):
         for host in ("192.168.1.20:8080", "127.0.0.1", "[::1]:8080", "tower:8080", "tower.local",
-                     "photos.lan", "nas.home.arpa:8080"):
+                     "photos.lan", "nas.home.arpa:8080", "tower.tail1234.ts.net", "tower.tail1234.ts.net:8080"):
             with self.subTest(host=host):
                 self.assertEqual(self.request("GET", "/api/status", {"Host": host})[0], 200)
         for host in ("evil.example.com", "evil.example.com:8080", "1.2.3.4.nip.io"):

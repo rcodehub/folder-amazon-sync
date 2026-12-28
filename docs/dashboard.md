@@ -87,8 +87,8 @@ rest of the 5 minutes. Request bodies are capped (64 KiB, 256 KiB for the webhoo
 
 Without a password, the dashboard only answers to names a LAN uses, against DNS rebinding (a web
 page on the internet pointing its own name at this server): an IP address, a one-word name
-(`tower`), names ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain`
-or `.localhost`, and the names in `DASHBOARD_ALLOWED_HOSTS` (comma separated, `*.example.com`
+(`tower`), names ending in `.local`, `.lan`, `.home`, `.internal`, `.home.arpa`, `.localdomain`,
+`.localhost`, `.ts.net` (Tailscale), and the names in `DASHBOARD_ALLOWED_HOSTS` (comma separated, `*.example.com`
 allowed). Other names get `403`. `/healthz` and the webhook are exempt; with a password any name works.
 Responses carry a strict Content-Security-Policy (`script-src 'self'`, no inline
 script), `X-Frame-Options: DENY`, `nosniff` and `Cache-Control: no-store`.
